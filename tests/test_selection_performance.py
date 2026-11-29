@@ -10,7 +10,7 @@ import pytest
 SOURCE = Path(__file__).resolve().parents[1] / "tidoc/web/app.js"
 
 
-def run_selection(script, *, railway=False):
+def run_selection(script, *, railway=False, prelude=""):
     node = shutil.which("node")
     if not node:
         pytest.skip("需要 Node 执行前端源码")
@@ -28,6 +28,7 @@ function makeNode(id = '') {
     },
     setAttribute(name, value) { attrs.set(name, value); },
     getAttribute(name) { return attrs.get(name) ?? null; },
+    addEventListener() {},
     querySelector() { return this.label ??= makeNode(); },
     querySelectorAll() { return []; },
   };
@@ -43,6 +44,7 @@ const sandbox = {document, assert, makeNode, setTimeout, clearTimeout, console, 
   window: {matchMedia: () => ({}), addEventListener() {}},
 };
 vm.createContext(sandbox);
+vm.runInContext(process.argv[4] || '', sandbox);
 for (const name of ['qr-ticket.js', 'bindle-ui.js', 'payment-ai-ui.js', ...(process.argv[3] === 'railway' ? ['railway-ui.js'] : []), 'app.js']) {
   vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), name), 'utf8'), sandbox, {filename: name});
 }
@@ -57,7 +59,7 @@ vm.runInContext(`
 `, sandbox);
 vm.runInContext(process.argv[2], sandbox);
 """
-    result = subprocess.run([node, "-e", harness, str(SOURCE), script, "railway" if railway else ""],
+    result = subprocess.run([node, "-e", harness, str(SOURCE), script, "railway" if railway else "", prelude],
                             capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 

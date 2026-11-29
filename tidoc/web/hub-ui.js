@@ -4,7 +4,7 @@ const HubUI = (() => {
     submitted: '待审核',
     needs_fix: '待修改',
     updated: '待复核',
-    locked: '已锁定',
+    locked: '已审核',
     withdrawn: '已撤回',
   };
   const SPACE_STATUS_LABELS = {
@@ -33,6 +33,13 @@ const HubUI = (() => {
   let expandedReportBatchId = '';
   const cachedReports = new Map();
   const reportLoading = new Set();
+  const quickReviewInFlight = new Set();
+  const quickPushInFlight = new Set();
+  const nextSubmissionId = () => (
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '')
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+  );
   const SYNC_LABELS = {
     manual: '手动同步', idle: '待同步', syncing: '同步中', synced: '已同步', stopped: '已停止',
     conflict: '待核对', partial: '部分未上传', error: '同步失败', paused: '已暂停', offline: '等待连接',
@@ -42,7 +49,7 @@ const HubUI = (() => {
     error: { label: '失败', tone: 'error' },
     pull_conflict: { label: '待拉取核对', tone: 'warn' },
     conflict: { label: '版本冲突', tone: 'warn' },
-    locked: { label: '已锁定', tone: 'warn' },
+    locked: { label: '已审核锁定', tone: 'warn' },
     duplicate: { label: '重复发票', tone: 'error' },
     other_space: { label: '关联其他批次', tone: 'warn' },
     space_closed: { label: '批次已截止', tone: 'muted' },
@@ -64,12 +71,33 @@ const HubUI = (() => {
     return state.connected && state.role === 'admin';
   }
 
+  // 「未进批次」看板不是批次；聚焦本地批次但未共享时也没有可审核的条目。
+  function batchReviewAvailable() {
+    if (!isAdmin()) return false;
+    if (typeof State === 'undefined') return false;
+    if (String(State.batchFilter || '') === 'unbatched') return false;
+    const filter = String(State.batchFilter || '');
+    // 没有 app.js 的 actualBatchId 时（例如单独加载 hub-ui.js）按批次筛选值判断。
+    const batchId = typeof actualBatchId === 'function'
+      ? actualBatchId()
+      : (filter === 'archived' || filter.startsWith('__') ? '' : filter);
+    if (!batchId) return true;
+    const batch = (State.batches || []).find((item) => item.id === batchId)
+      || (State.currentBatch?.id === batchId ? State.currentBatch : null);
+    return !!batch && !!batchInfo(batch);
+  }
+
+  function syncBatchReviewVisibility() {
+    const btn = typeof $ === 'function' ? $('#batchHubReviewBtn') : null;
+    if (!btn) return;
+    btn.classList.toggle('hidden', !batchReviewAvailable());
+  }
+
   function applyVisibility() {
     const topBtn = $('#hubBtn');
-    const batchBtn = $('#batchHubPushBtn');
     const reviewChip = $('#hubReviewChip');
     if (topBtn) topBtn.classList.toggle('hidden', !state.connected);
-    if (batchBtn) batchBtn.classList.toggle('hidden', !state.connected);
+    syncBatchReviewVisibility();
     if (reviewChip) reviewChip.classList.toggle('hidden', !state.connected);
     if (!state.connected) {
       const reviewSelect = $('#filterHubReview');
@@ -117,6 +145,8 @@ const HubUI = (() => {
       }
     }
     renderBatchBar();
+    // 批次关联在上一步才取到，批量审核按钮需按最新的共享批次状态重新判断。
+    syncBatchReviewVisibility();
     return state;
   }
 
@@ -208,6 +238,35 @@ const HubUI = (() => {
     }
   }
 
+  function scopedReviewCounts(batch, shared) {
+    const fallback = {
+      submittedCount: Number(shared.submitted_count || 0),
+      needsFixCount: Number(shared.needs_fix_count || 0),
+      updatedCount: Number(shared.updated_count || 0),
+      lockedCount: Number(shared.locked_count || 0),
+    };
+    if (
+      typeof State === 'undefined'
+      || !batch?.id
+      || State.hubScopeBatchId !== batch.id
+      || !Array.isArray(State.hubScopeEntries)
+    ) {
+      return fallback;
+    }
+    const counts = { submittedCount: 0, needsFixCount: 0, updatedCount: 0, lockedCount: 0 };
+    for (const entry of State.hubScopeEntries) {
+      const hub = entry?.hub;
+      if (!matchesCurrentHub(hub)) continue;
+      if (shared.space_id && hub.space_id && hub.space_id !== shared.space_id) continue;
+      if (!isAdmin() && state.user_id && hub.owner_user_id && hub.owner_user_id !== state.user_id) continue;
+      if (hub.review_state === 'submitted') counts.submittedCount++;
+      else if (hub.review_state === 'needs_fix') counts.needsFixCount++;
+      else if (hub.review_state === 'updated') counts.updatedCount++;
+      else if (hub.review_state === 'locked') counts.lockedCount++;
+    }
+    return counts;
+  }
+
   function renderBatchBar() {
     const bar = typeof $ === 'function' ? $('#hubBatchBar') : null;
     if (!bar) return;
@@ -231,19 +290,24 @@ const HubUI = (() => {
     const timeText = status === 'syncing' ? '' : formatSyncTime(shared.last_sync);
     const spaceLabel = shared.space_name && shared.space_name !== batch.name ? `共享「${shared.space_name}」` : '';
     const upgradePart = shared.reimbursement_needs_upgrade ? '共享进度需升级服务端' : '';
-    const needsFixCount = Number(shared.needs_fix_count || 0);
-    const updatedCount = Number(shared.updated_count || 0);
-    const submittedCount = Number(shared.submitted_count || 0);
-    const lockedCount = Number(shared.locked_count || 0);
+    const {
+      needsFixCount,
+      updatedCount,
+      submittedCount,
+      lockedCount,
+    } = scopedReviewCounts(batch, shared);
     const activeFilter = activeHubReviewFilter();
     const metaParts = [
       spaceLabel,
       modeText,
       timeText ? `上次 ${timeText}` : '',
       submittedCount ? `待审核 ${submittedCount}` : '',
-      lockedCount ? `已锁定 ${lockedCount}` : '',
+      lockedCount ? `已审核 ${lockedCount}` : '',
       upgradePart,
     ].filter(Boolean);
+    const metaTitle = lockedCount
+      ? `${metaParts.join(' · ')}（已审核条目材料已锁定，管理员可在详情或右键恢复待审核）`
+      : metaParts.join(' · ');
     let rawMsg = (shared.message || '').trim();
     if (status === 'stopped' && rawMsg.startsWith('已停止')) {
       const inner = rawMsg.match(/^已停止（(.+)）$/);
@@ -270,11 +334,13 @@ const HubUI = (() => {
     let primaryActions = '';
     if (needsFixCount > 0 || activeFilter === 'needs_fix') {
       const selected = activeFilter === 'needs_fix';
-      primaryActions += `<button type="button" class="btn small ghost" data-hub-needs-fix aria-pressed="${selected}">${selected ? '显示全部条目' : `待修改 ${needsFixCount}`}</button>`;
+      const tip = selected ? '已筛选「待修改」，再次点击恢复全部审核状态（保留其他筛选）' : '筛选当前范围内的待修改条目（保留其他筛选）';
+      primaryActions += `<button type="button" class="btn small ghost" data-hub-needs-fix aria-pressed="${selected}" title="${esc(tip)}">待修改 ${needsFixCount}</button>`;
     }
     if (updatedCount > 0 || activeFilter === 'updated') {
       const selected = activeFilter === 'updated';
-      primaryActions += `<button type="button" class="btn small ghost" data-hub-updated aria-pressed="${selected}">${selected ? '显示全部条目' : `待复核 ${updatedCount}`}</button>`;
+      const tip = selected ? '已筛选「待复核」，再次点击恢复全部审核状态（保留其他筛选）' : '筛选当前范围内的待复核条目（保留其他筛选）';
+      primaryActions += `<button type="button" class="btn small ghost" data-hub-updated aria-pressed="${selected}" title="${esc(tip)}">待复核 ${updatedCount}</button>`;
     }
     if (shared.can_stop) {
       primaryActions += `<button type="button" class="btn small ghost" data-hub-bar-stop ${shared.stopping ? 'disabled' : ''}>${shared.stopping ? '停止中…' : '停止'}</button>`;
@@ -311,7 +377,7 @@ const HubUI = (() => {
           counts.status_updated ? `<span class="hub-batch-detail-chip is-ok">审核状态 ${counts.status_updated}</span>` : '',
           counts.unchanged ? `<span class="hub-batch-detail-chip">已是最新 ${counts.unchanged}</span>` : '',
           counts.conflict ? `<span class="hub-batch-detail-chip is-warn">冲突 ${counts.conflict}</span>` : '',
-          counts.locked ? `<span class="hub-batch-detail-chip is-warn">已锁定 ${counts.locked}</span>` : '',
+          counts.locked ? `<span class="hub-batch-detail-chip is-warn">已审核锁定 ${counts.locked}</span>` : '',
           counts.duplicate ? `<span class="hub-batch-detail-chip is-error">重复发票 ${counts.duplicate}</span>` : '',
           counts.other_space ? `<span class="hub-batch-detail-chip is-warn">关联其他批次 ${counts.other_space}</span>` : '',
           counts.remote_unavailable ? `<span class="hub-batch-detail-chip is-warn">无法读取 ${counts.remote_unavailable}</span>` : '',
@@ -356,7 +422,7 @@ const HubUI = (() => {
       <div class="hub-batch-bar-status">
         <span class="hub-batch-pill is-${esc(status)}">${uiIcon('cloud', 11)}<span>${esc(label)}</span></span>
         ${msgText ? `<span class="hub-batch-bar-msg">${esc(msgText)}</span>` : ''}
-        ${metaParts.length ? `<span class="hub-batch-bar-meta">${esc(metaParts.join(' · '))}</span>` : ''}
+        ${metaParts.length ? `<span class="hub-batch-bar-meta" title="${esc(metaTitle)}">${esc(metaParts.join(' · '))}</span>` : ''}
       </div>
       <div class="hub-batch-bar-actions">${primaryActions}</div>
     </div>${detailHtml}`;
@@ -390,10 +456,15 @@ const HubUI = (() => {
       btn.addEventListener('click', () => openBatchSharing(batch));
     });
     bar.querySelectorAll('[data-hub-report-push]').forEach((btn) => {
-      btn.addEventListener('click', () => openPushDialog([btn.dataset.hubReportPush], {
-        preferredSpaceId: shared.space_id || '',
-        onDone: async () => { await refreshState(); await loadBatchReport(batch.id); },
-      }));
+      btn.addEventListener('click', () => pushSingleEntryToSpace(
+        btn.dataset.hubReportPush,
+        shared.space_id || '',
+        shared.space_name || batch.name || '',
+        {
+          button: btn,
+          onDone: async () => { await refreshState(); await loadBatchReport(batch.id); },
+        },
+      ));
     });
   }
 
@@ -621,6 +692,21 @@ const HubUI = (() => {
     return !!(state.connected && hub && hub.remote_entry_id && (!hub.server_url || hub.server_url === state.server_url));
   }
 
+  function canQuickApprove(entry) {
+    const hub = entry?.hub;
+    return isAdmin() && matchesCurrentHub(hub) && ['submitted', 'needs_fix', 'updated'].includes(hub.review_state);
+  }
+
+  function canQuickReturn(entry) {
+    const hub = entry?.hub;
+    return isAdmin() && matchesCurrentHub(hub) && ['submitted', 'updated'].includes(hub.review_state);
+  }
+
+  function canRevertReview(entry) {
+    const hub = entry?.hub;
+    return isAdmin() && matchesCurrentHub(hub) && hub.review_state === 'locked';
+  }
+
   function badgeHtml(entry) {
     const hub = entry?.hub;
     if (!matchesCurrentHub(hub)) return '';
@@ -634,7 +720,7 @@ const HubUI = (() => {
       return `<span class="badge hub-updated" data-tooltip="${esc(`${space} 已重新提交，等待汇总人复核`)}">待复核</span>`;
     }
     if (st === 'locked') {
-      return `<span class="badge hub-locked" data-tooltip="${esc(`${space} 已被审核锁定`)}">已锁定</span>`;
+      return `<span class="badge hub-locked" data-tooltip="${esc(`${space} 已审核通过并锁定，队员不可修改；管理员可恢复待审核`)}">已审核</span>`;
     }
     if (st === 'withdrawn') {
       return `<span class="badge hub-withdrawn" data-tooltip="${esc(`${space} 已撤回`)}">已撤回</span>`;
@@ -652,56 +738,117 @@ const HubUI = (() => {
     const hub = entry?.hub;
     if (!matchesCurrentHub(hub)) return '';
     const label = REVIEW_LABELS[hub.review_state] || hub.review_state || '已同步';
+    const canApprove = canQuickApprove(entry);
+    const canRevert = canRevertReview(entry);
     const canPush = state.connected && (hub.review_state !== 'locked' || isAdmin());
     const canReview = isAdmin() && hub.review_state !== 'withdrawn';
     const canWithdraw = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
     const localName = entry.profile_name || State.profiles?.find(p => p.id === entry.profile_id)?.name || '';
+    const badgeTip = hub.review_state === 'locked'
+      ? '已审核通过并锁定，队员不可修改；管理员可恢复待审核'
+      : '';
+    const pushTitle = hub.space_name
+      ? `将本条修改与新材料直接上传到共享区「${hub.space_name}」`
+      : '将本条修改与新材料直接上传到当前共享区';
     return `<div class="hub-detail-bar is-${esc(hub.review_state || 'submitted')}">
       <div class="hub-detail-copy">
         <b>共享区 · ${esc(hub.space_name || '已关联')}</b>
-        <span class="badge hub-${esc(hub.review_state || 'submitted')}">${esc(label)}</span>
+        <span class="badge hub-${esc(hub.review_state || 'submitted')}"${badgeTip ? ` title="${esc(badgeTip)}"` : ''}>${esc(label)}</span>
         ${hub.owner_name && hub.owner_name !== localName ? `<span class="hub-detail-meta">共享报账人 ${esc(hub.owner_name)}</span>` : ''}
         ${hub.review_note ? `<div class="hub-detail-note">审核意见：${esc(hub.review_note)}</div>` : ''}
       </div>
       <div class="hub-detail-actions">
-        ${canPush ? '<button type="button" class="btn small ghost" data-hub-detail-push>上传更新</button>' : ''}
+        ${canApprove ? '<button type="button" class="btn small primary" data-hub-detail-approve title="审核通过并锁定（通过后队员不可修改，管理员可恢复待审核）">审核通过</button>' : ''}
+        ${canApprove ? '<button type="button" class="btn small ghost" data-hub-detail-return title="退回给队员修改并填写原因">退回修改</button>' : ''}
+        ${canRevert ? '<button type="button" class="btn small ghost" data-hub-detail-revert title="解除锁定并恢复为待审核，允许队员修改或重新审查">恢复待审核</button>' : ''}
+        ${canPush ? `<button type="button" class="btn small ghost" data-hub-detail-push title="${esc(pushTitle)}">上传更新</button>` : ''}
         ${canReview ? '<button type="button" class="btn small ghost" data-hub-detail-review>审核状态</button>' : ''}
         ${canWithdraw ? '<button type="button" class="btn small ghost" data-hub-detail-withdraw>撤回</button>' : ''}
       </div>
     </div>`;
   }
 
+  function entrySharedBatch(entry) {
+    if (!state.connected || !entry) return null;
+    if (Array.isArray(entry.batches)) {
+      for (const b of entry.batches) {
+        if (!b?.id) continue;
+        const shared = batchInfo(b);
+        if (shared && shared.space_id) return { batch: b, shared };
+      }
+      return null;
+    }
+    const active = activeBatchObject();
+    if (active) {
+      const shared = batchInfo(active);
+      if (shared && shared.space_id) return { batch: active, shared };
+    }
+    return null;
+  }
+
   function detailHeaderAction(entry, onChanged) {
     if (!state.connected || matchesCurrentHub(entry?.hub) || typeof document === 'undefined' || !document.createElement) return null;
+    const target = entrySharedBatch(entry);
+    if (!target) return null;
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'modal-head-action';
     button.setAttribute('data-hub-detail-push', '');
-    button.setAttribute('aria-label', '上传到共享区');
-    button.dataset.tooltip = '上传到共享区';
+    button.setAttribute('aria-label', '上传到当前共享区');
+    button.dataset.tooltip = `直接上传到共享批次「${target.shared.space_name || target.batch.name}」`;
     button.innerHTML = uiIcon('cloudUpload', 15) || uiIcon('cloud', 15);
-    button.onclick = () => openPushDialog([entry.id], {
-      preferredSpaceId: entry.hub?.space_id || '',
-      onDone: onChanged,
-    });
+    button.onclick = () => pushSingleEntryToSpace(
+      entry.id,
+      target.shared.space_id,
+      target.shared.space_name || target.batch.name || '',
+      { button, onDone: onChanged, isUpdate: false },
+    );
     return button;
   }
 
-  function bindDetailBanner(body, entry, onChanged) {
+  function bindDetailBanner(body, entry, onChanged, { beforeAction } = {}) {
+    const runWithFlush = async (fn) => {
+      if (typeof beforeAction === 'function') {
+        const ok = await beforeAction();
+        if (ok === false) return;
+      }
+      return fn();
+    };
+    const approveBtn = body.querySelector('[data-hub-detail-approve]');
+    if (approveBtn) {
+      approveBtn.onclick = () => quickApproveEntry(entry, {
+        button: approveBtn,
+        onDone: onChanged,
+        beforeSubmit: beforeAction,
+      });
+    }
+    const returnBtn = body.querySelector('[data-hub-detail-return]');
+    if (returnBtn) {
+      returnBtn.onclick = () => runWithFlush(() => openReturnDialog(entry, { onDone: onChanged }));
+    }
+    const revertBtn = body.querySelector('[data-hub-detail-revert]');
+    if (revertBtn) {
+      revertBtn.onclick = () => quickRevertReview(entry, {
+        button: revertBtn,
+        onDone: onChanged,
+        beforeSubmit: beforeAction,
+      });
+    }
     const pushBtn = body.querySelector('[data-hub-detail-push]');
     if (pushBtn) {
-      pushBtn.onclick = () => openPushDialog([entry.id], {
-        preferredSpaceId: entry.hub?.space_id || '',
+      pushBtn.onclick = () => pushEntryUpdate(entry, {
+        button: pushBtn,
         onDone: onChanged,
+        beforeSubmit: beforeAction,
       });
     }
     const reviewBtn = body.querySelector('[data-hub-detail-review]');
     if (reviewBtn) {
-      reviewBtn.onclick = () => openReviewDialog(entry, { onDone: onChanged });
+      reviewBtn.onclick = () => runWithFlush(() => openReviewDialog(entry, { onDone: onChanged }));
     }
     const withdrawBtn = body.querySelector('[data-hub-detail-withdraw]');
     if (withdrawBtn) {
-      withdrawBtn.onclick = () => withdrawEntryFlow(entry, { onDone: onChanged });
+      withdrawBtn.onclick = () => runWithFlush(() => withdrawEntryFlow(entry, { onDone: onChanged }));
     }
   }
 
@@ -857,7 +1004,7 @@ const HubUI = (() => {
             Number(sp.submitted_count) ? `<span class="hub-stat">待审核 ${Number(sp.submitted_count)}</span>` : '',
             Number(sp.needs_fix_count) ? `<span class="badge hub-needs-fix">待修改 ${Number(sp.needs_fix_count)}</span>` : '',
             Number(sp.updated_count) ? `<span class="badge hub-updated">待复核 ${Number(sp.updated_count)}</span>` : '',
-            Number(sp.locked_count) ? `<span class="badge hub-locked">已锁定 ${Number(sp.locked_count)}</span>` : '',
+            Number(sp.locked_count) ? `<span class="badge hub-locked" title="已审核通过并锁定">已审核 ${Number(sp.locked_count)}</span>` : '',
           ].filter(Boolean).join('');
           return `<div class="hub-space-row" data-space-id="${esc(sp.id)}">
             <div class="hub-space-info">
@@ -955,174 +1102,289 @@ const HubUI = (() => {
     await loadSpaces();
   }
 
-  async function openPushDialog(entryIds, { preferredSpaceId = '', onDone } = {}) {
-    const ids = [...new Set((entryIds || []).filter(Boolean))];
-    if (!ids.length) { toast('请先选择要上传的条目', 'err'); return; }
+  async function pushSingleEntryToSpace(
+    entryId,
+    spaceId,
+    spaceName = '',
+    { button = null, onDone, beforeSubmit, isUpdate = true } = {},
+  ) {
     if (!state.connected) {
       toast('尚未连接共享区，请先在设置中配置', 'err');
       await openSettings();
-      return;
+      return false;
     }
-    const progress = taskProgress('正在读取共享批次…');
-    let spaces = [];
+    if (!entryId || !spaceId) {
+      toast('请先将条目放入已共享的批次，再上传到共享区', 'err');
+      return false;
+    }
+    if (quickPushInFlight.has(entryId)) return false;
+
+    const startEpoch = sessionEpoch;
+    quickPushInFlight.add(entryId);
+    const origText = button ? button.textContent : '';
+    const origDisabled = button ? !!button.disabled : false;
+    if (button) {
+      button.disabled = true;
+      if (window.TidocUI?.setBusy) window.TidocUI.setBusy(button, true, '上传中…');
+      else button.textContent = '上传中…';
+    }
     try {
-      const res = await Api.hubListSpaces(false);
-      // 管理员允许向已截止空间推送补充/审核更新；普通队员仅可上传至开放中的空间。
-      spaces = (res.spaces || []).filter((sp) => (isAdmin() ? sp.status !== 'archived' : sp.status === 'active'));
+      if (typeof beforeSubmit === 'function') {
+        const ok = await beforeSubmit();
+        if (ok === false) return false;
+      }
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+      const prepared = await Api.hubPreparePush(spaceId, [entryId]);
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+      const res = await Api.hubPushEntries(spaceId, [entryId], spaceName || '', prepared.plan_id);
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+
+      if (res.pushed?.length || res.unchanged?.length) {
+        await refreshState();
+        if (startEpoch !== sessionEpoch || !state.connected) return false;
+        if (onDone) await onDone(res);
+        else await refreshEntries();
+        toast(res.pushed?.length ? (isUpdate ? '已上传更新到共享区' : '已上传到共享区') : '共享区已是最新，无需上传', 'ok');
+        return true;
+      }
+      if (res.conflicts?.length) {
+        const errText = res.conflicts[0].error || '共享区条目已更新，请先拉取合并后再上传更新。';
+        const cBody = el('div', '', `
+          <div class="diagnostic-section is-warning hub-push-result">
+            <b>共享区版本有更新</b>
+            <div>${esc(errText)}</div>
+          </div>`);
+        let cm;
+        const pullBtn = mkBtn('立即拉取合并', 'primary', () => {
+          cm.close();
+          openPullPreview({ id: spaceId, name: spaceName || '共享批次' }, { onDone });
+        });
+        cm = modal({
+          title: '需要核对版本变化',
+          compact: true,
+          body: cBody,
+          footer: [mkBtn('关闭', 'ghost', () => cm.close()), pullBtn],
+        });
+        return false;
+      }
+      if (res.locked?.length) {
+        await refreshState();
+        if (startEpoch !== sessionEpoch || !state.connected) return false;
+        if (onDone) await onDone(res);
+        else await refreshEntries();
+        toast(res.locked[0].error || '条目已被审核锁定，无法上传更新', 'err');
+        return false;
+      }
+      const errMsg = res.duplicates?.[0]?.error || res.failed?.[0]?.error || '上传失败，请重试';
+      toast(errMsg, 'err');
+      return false;
     } catch (e) {
-      progress.close();
-      toast(e.message, 'err');
-      return;
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+      toast(e?.message || '上传失败', 'err');
+      return false;
+    } finally {
+      quickPushInFlight.delete(entryId);
+      if (button && (!('isConnected' in button) || button.isConnected)) {
+        if (window.TidocUI?.setBusy) window.TidocUI.setBusy(button, false);
+        else button.textContent = origText;
+        button.disabled = origDisabled;
+      }
     }
-    progress.close();
-    if (!spaces.length) {
-      toast('暂无可上传的共享批次，请联系负责人新建', 'err');
-      return;
-    }
-
-    const defaultSpaceId = spaces.some((s) => s.id === preferredSpaceId)
-      ? preferredSpaceId
-      : (spaces.some((s) => s.id === state.last_space_id) ? state.last_space_id : spaces[0].id);
-
-    const labels = new Map(State.entries.map((entry) => [
-      entry.id, [entry.seller, entry.invoice_no].filter(Boolean).join(' · ') || entry.title,
-    ]));
-    const body = el('div', 'hub-push-dialog');
-    body.innerHTML = `
-      <div class="form-row">
-        <label for="hubPushSpace">上传到哪个共享批次</label>
-        <select id="hubPushSpace">
-          ${spaces.map((sp) => `<option value="${esc(sp.id)}" ${sp.id === defaultSpaceId ? 'selected' : ''}>${esc(sp.name)}${sp.status === 'closed' ? '（已截止）' : ''}</option>`).join('')}
-        </select>
-      </div>
-      <p class="hub-inline-note">已选 <b>${ids.length}</b> 条 · 相同材料自动跳过，收款账号与密钥仅留本机</p>
-      <div id="hubPushStatus" role="status"></div>
-      <div id="hubPushResult"></div>`;
-
-    const select = body.querySelector('#hubPushSpace');
-    const status = body.querySelector('#hubPushStatus');
-    const box = body.querySelector('#hubPushResult');
-    const outcomes = new Map();
-    const groups = {
-      pushed: '已上传',
-      unchanged: '无需上传',
-      failed: '失败',
-      conflicts: '版本冲突',
-      duplicates: '重复发票',
-      locked: '已锁定',
-    };
-    let uploaded = 0;
-    let unchanged = 0;
-    let busy = false;
-    let stopRequested = false;
-    let space;
-    const cancelBtn = mkBtn('取消', 'ghost', () => {
-      if (!busy) {
-        m.close();
-        return;
-      }
-      stopRequested = true;
-      cancelBtn.disabled = true;
-      status.textContent = '正在完成当前条目，随后停止。';
-    });
-    const pushBtn = mkBtn('开始上传', 'primary', async () => {
-      if (busy) return;
-      space ||= spaces.find((s) => s.id === select.value);
-      if (!space) return;
-      const pending = ids.filter((id) => !outcomes.has(id) || outcomes.get(id).group === 'failed');
-      if (!pending.length) return;
-
-      busy = true;
-      stopRequested = false;
-      select.disabled = true;
-      closeBtn.disabled = true;
-      pushBtn.disabled = true;
-      pushBtn.textContent = '上传中…';
-      cancelBtn.textContent = '停止上传';
-      box.innerHTML = '';
-      status.textContent = '正在检查共享区中已有的条目…';
-      let prepared, prepareError = '';
-      try {
-        prepared = await Api.hubPreparePush(space.id, pending);
-      } catch (e) {
-        prepareError = e.message;
-      }
-      // 停止请求截断后续提交，进行中的条目照常完成。
-      for (const [index, id] of pending.entries()) {
-        if (stopRequested || !prepared) break;
-        status.textContent = `正在处理本轮第 ${index + 1} / ${pending.length} 条 · 已上传 ${uploaded} / ${ids.length} 条${unchanged ? `，跳过 ${unchanged} 条` : ''}`;
-        try {
-          const res = await Api.hubPushEntries(space.id, [id], space.name, prepared.plan_id);
-          const group = Object.keys(groups).find((key) => res[key]?.length);
-          if (group === 'pushed') uploaded++;
-          if (group === 'unchanged') unchanged++;
-          outcomes.set(id, group
-            ? { ...res[group][0], group }
-            : { group: 'failed', error: '未收到这条记录的上传结果，请重试。' });
-        } catch (e) {
-          outcomes.set(id, { group: 'failed', error: e.message });
-          break;
-        }
-      }
-      const unprocessed = ids.length - outcomes.size;
-      const counts = { failed: 0, conflicts: 0, duplicates: 0, locked: 0 };
-      for (const { group } of outcomes.values()) {
-        if (group !== 'pushed' && group !== 'unchanged') counts[group]++;
-      }
-      const summary = [
-        uploaded || !unchanged ? `已上传 ${uploaded} 条` : '',
-        unchanged ? `无需上传 ${unchanged} 条` : '',
-        ...Object.keys(counts).filter((key) => counts[key]).map((key) => `${groups[key]} ${counts[key]} 条`),
-        unprocessed ? `未处理 ${unprocessed} 条` : '',
-      ].filter(Boolean).join('，');
-
-      cancelBtn.disabled = true;
-      status.textContent = '';
-      if (uploaded + unchanged === ids.length) {
-        m.close();
-        toast(summary, 'ok');
-      } else {
-        const issueItems = ids.map((id, i) => {
-          const item = outcomes.get(id);
-          if (!item || item.group === 'pushed' || item.group === 'unchanged') return '';
-          const label = labels.get(id) || `第 ${i + 1} 条`;
-          return `<li><b>${esc(label)} · ${groups[item.group]}</b><div>${esc(item.error)}</div></li>`;
-        }).join('');
-        box.innerHTML = `<div class="diagnostic-section is-warning hub-push-result">
-          <b role="status">${stopRequested && unprocessed ? '已停止。' : ''}${esc(summary)}。</b>
-          ${prepareError ? `<div>${esc(prepareError)}</div>` : ''}
-          ${issueItems ? `<ul class="diagnostic-list">${issueItems}</ul>` : ''}
-          ${counts.conflicts ? '<button type="button" class="btn small" id="hubConflictPullNow">立即拉取合并</button>' : ''}
-        </div>`;
-        box.querySelector('#hubConflictPullNow')?.addEventListener('click', () => openPullPreview(space));
-        const remaining = unprocessed + counts.failed;
-        pushBtn.classList.toggle('hidden', !remaining);
-        pushBtn.disabled = !remaining;
-        pushBtn.textContent = unprocessed ? `继续上传（${remaining} 条）` : `重试失败条目（${remaining} 条）`;
-        cancelBtn.textContent = '关闭';
-        cancelBtn.disabled = false;
-        closeBtn.disabled = false;
-        busy = false;
-        (remaining ? pushBtn : cancelBtn).focus();
-      }
-      try { await refreshEntries(); }
-      catch (e) { toast(e.message, 'err'); }
-      if (uploaded + unchanged === ids.length) onDone?.();
-    });
-
-    const m = modal({
-      title: '上传到共享区',
-      guard: () => !busy,
-      body,
-      footer: [cancelBtn, pushBtn],
-    });
-    const closeBtn = m.mask.querySelector('.modal-close');
   }
 
-  async function openReviewDialog(entry, { onDone } = {}) {
+  async function pushEntryUpdate(entry, opts = {}) {
+    if (!entry?.id) return false;
+    const hub = entry.hub;
+    if (matchesCurrentHub(hub) && hub?.space_id) {
+      return pushSingleEntryToSpace(entry.id, hub.space_id, hub.space_name || '', {
+        ...opts,
+        isUpdate: hub.review_state !== 'withdrawn',
+      });
+    }
+    const target = entrySharedBatch(entry);
+    if (target) {
+      return pushSingleEntryToSpace(entry.id, target.shared.space_id, target.shared.space_name || target.batch.name || '', {
+        ...opts,
+        isUpdate: false,
+      });
+    }
+    toast('请先将条目放入已共享的批次，再上传到共享区', 'err');
+    return false;
+  }
+
+  async function confirmAndWithdrawBeforeBatchLeave(entryIds, targetBatchId = '') {
+    const ids = [...new Set((entryIds || []).filter(Boolean))];
+    if (!ids.length) return true;
+    const entryMap = new Map((typeof State !== 'undefined' && Array.isArray(State.entries) ? State.entries : []).map((e) => [e.id, e]));
+    const loaded = await Promise.all(ids.map(async (id) => {
+      let entry = entryMap.get(id) || null;
+      if ((!entry || !entry.batches) && typeof Api.getEntry === 'function') {
+        try { entry = await Api.getEntry(id); } catch (e) {}
+      }
+      let curBatchId = entry?.batches?.[0]?.id || '';
+      if (!curBatchId && typeof Api.batchesOfEntry === 'function') {
+        try {
+          const rows = await Api.batchesOfEntry(id);
+          curBatchId = rows?.[0]?.id || '';
+        } catch (e) {}
+      }
+      return { id, entry, curBatchId };
+    }));
+    const nextBatchId = targetBatchId || '';
+    const leavingShared = loaded.filter(({ entry, curBatchId }) => (
+      curBatchId
+      && curBatchId !== nextBatchId
+      && entry?.hub?.remote_entry_id
+      && entry.hub.review_state !== 'withdrawn'
+    ));
+    if (!leavingShared.length) return true;
+
+    if (!state.connected) {
+      toast('有条目已上传到共享区，请先连接共享区后再移出（移出需同步撤回）', 'err');
+      return false;
+    }
+    if (leavingShared.some(({ entry }) => entry.hub.server_url && entry.hub.server_url !== state.server_url)) {
+      toast('部分条目关联了其他共享服务器，请切换到对应账号后再移出', 'err');
+      return false;
+    }
+    if (!isAdmin() && leavingShared.some(({ entry }) => entry.hub.review_state === 'locked')) {
+      toast('包含「已审核」锁定的条目，不能移出共享批次；请先联系管理员恢复待审核', 'err');
+      return false;
+    }
+
+    const hasLockedAdmin = isAdmin() && leavingShared.some(({ entry }) => entry.hub.review_state === 'locked');
+    const actionLabel = nextBatchId ? '移到其他批次' : '移出当前批次';
+    const previewNames = leavingShared.slice(0, 5).map(({ entry }) => {
+      const title = [entry.seller, entry.invoice_no].filter(Boolean).join(' · ') || '未命名条目';
+      const space = entry.hub?.space_name ? `（${entry.hub.space_name}）` : '';
+      return `<li><b>${esc(title)}</b>${esc(space)}</li>`;
+    }).join('');
+    const extraCount = leavingShared.length > 5 ? `<li class="hub-inline-note">另有 ${leavingShared.length - 5} 条…</li>` : '';
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      let busy = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      const body = el('div', 'hub-push-dialog');
+      body.innerHTML = `
+        <p>以下 <b>${leavingShared.length}</b> 条已上传到共享区，${actionLabel}后将同时从原共享批次撤回（其他人将不再看到）。</p>
+        ${hasLockedAdmin ? '<p class="hub-inline-note">其中包含「已审核」条目，管理员撤回后将一并解除锁定。</p>' : ''}
+        <ul class="diagnostic-list">${previewNames}${extraCount}</ul>
+        <div id="hubLeaveWithdrawStatus" role="status"></div>`;
+      const statusEl = body.querySelector('#hubLeaveWithdrawStatus');
+      const cancelBtn = mkBtn('取消', 'ghost', () => {
+        if (busy) return;
+        m.close();
+        done(false);
+      });
+      const confirmBtn = mkBtn(nextBatchId ? '撤回并移动' : '撤回并移出', 'primary', async () => {
+        if (busy) return;
+        busy = true;
+        cancelBtn.disabled = true;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = '撤回中…';
+        let withdrawnAny = false;
+        try {
+          for (const [index, { entry }] of leavingShared.entries()) {
+            statusEl.textContent = `正在从共享区撤回第 ${index + 1} / ${leavingShared.length} 条…`;
+            await Api.hubWithdrawEntry(entry.id);
+            withdrawnAny = true;
+          }
+          await refreshState();
+          m.close();
+          done(true);
+        } catch (e) {
+          if (withdrawnAny) {
+            try { await refreshState(); } catch (_) {}
+          }
+          busy = false;
+          cancelBtn.disabled = false;
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = nextBatchId ? '撤回并移动' : '撤回并移出';
+          statusEl.textContent = e?.message || '从共享区撤回失败，未移动条目';
+          toast(statusEl.textContent, 'err');
+        }
+      });
+      const m = modal({
+        title: '移出共享批次并撤回',
+        compact: true,
+        guard: () => !busy,
+        onClose: () => done(false),
+        body,
+        footer: [cancelBtn, confirmBtn],
+      });
+    });
+  }
+
+  async function quickReviewEntry(entry, targetState, { button = null, onDone, beforeSubmit } = {}) {
+    if (!isAdmin()) { toast('仅管理员可以修改审核状态', 'err'); return false; }
+    const hub = entry?.hub;
+    if (!matchesCurrentHub(hub)) { toast('该条目尚未关联当前共享区', 'err'); return false; }
+    if (hub.review_state === 'withdrawn') { toast('已撤回条目不支持直接修改审核状态', 'err'); return false; }
+    if (targetState === 'locked' && hub.review_state === 'locked') return false;
+    if (targetState === 'submitted' && hub.review_state !== 'locked') return false;
+    if (quickReviewInFlight.has(entry.id)) return false;
+
+    const startEpoch = sessionEpoch;
+    quickReviewInFlight.add(entry.id);
+    const origText = button ? button.textContent : '';
+    const origDisabled = button ? !!button.disabled : false;
+    if (button) {
+      button.disabled = true;
+      if (window.TidocUI?.setBusy) window.TidocUI.setBusy(button, true, targetState === 'locked' ? '通过中…' : '恢复中…');
+      else button.textContent = targetState === 'locked' ? '通过中…' : '恢复中…';
+    }
+    try {
+      if (typeof beforeSubmit === 'function') {
+        const ok = await beforeSubmit();
+        if (ok === false) return false;
+      }
+      if (startEpoch !== sessionEpoch || !state.connected || !isAdmin()) return false;
+      const submissionId = nextSubmissionId();
+      const res = await Api.hubReviewEntry(entry.id, targetState, '', true, submissionId);
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+      await refreshState();
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+      if (onDone) await onDone(res);
+      else await refreshEntries();
+      toast(targetState === 'locked' ? '已审核通过并锁定' : '已恢复待审核', 'ok');
+      return true;
+    } catch (e) {
+      if (startEpoch !== sessionEpoch || !state.connected) return false;
+      if (e.code === 'review_unconfirmed') {
+        toast(e.message || '审核提交结果未确认，请打开「审核状态」核对或重试', 'err');
+      } else {
+        toast(e.message || '审核操作失败', 'err');
+      }
+      return false;
+    } finally {
+      quickReviewInFlight.delete(entry.id);
+      if (button && (!('isConnected' in button) || button.isConnected)) {
+        if (window.TidocUI?.setBusy) window.TidocUI.setBusy(button, false);
+        else button.textContent = origText;
+        button.disabled = origDisabled;
+      }
+    }
+  }
+
+  function quickApproveEntry(entry, opts = {}) {
+    return quickReviewEntry(entry, 'locked', opts);
+  }
+
+  function quickRevertReview(entry, opts = {}) {
+    return quickReviewEntry(entry, 'submitted', opts);
+  }
+
+  async function openReturnDialog(entry, { onDone } = {}) {
     if (!isAdmin()) { toast('仅管理员可以修改审核状态', 'err'); return; }
     const hub = entry?.hub;
-    if (!hub || !hub.remote_entry_id) { toast('该条目尚未关联共享区', 'err'); return; }
+    if (!matchesCurrentHub(hub)) { toast('该条目尚未关联当前共享区', 'err'); return; }
+    if (hub.review_state === 'withdrawn') { toast('已撤回条目不能退回修改', 'err'); return; }
+    if (hub.review_state === 'locked') { toast('已审核条目请先恢复待审核后再退回', 'err'); return; }
 
     const openCheckTexts = (entry.check_lines || [])
       .filter((line) => !line.reviewed && line.text)
@@ -1131,11 +1393,129 @@ const HubUI = (() => {
     const body = el('div', 'hub-review-dialog');
     body.innerHTML = `
       <div class="form-row">
+        <div class="hub-review-label-row">
+          <label for="hubReturnNote">退回原因（必填）</label>
+          ${openCheckTexts.length ? '<button type="button" class="link-btn" id="hubFillCheckHints">填入本条识别提醒</button>' : ''}
+        </div>
+        <textarea id="hubReturnNote" rows="3" placeholder="例如：付款截图为订单页，请更换为微信/支付宝支付账单截图">${esc(hub.review_note || '')}</textarea>
+      </div>
+      <label class="hub-inline-check" style="margin-top:8px">
+        <input type="checkbox" id="hubReturnPushLocal" checked/>
+        同时将本机修改与补充材料推回共享区
+      </label>
+      <p class="hub-review-status-msg hidden" id="hubReviewStatusMsg" role="status"></p>`;
+
+    const noteEl = body.querySelector('#hubReturnNote');
+    const pushEl = body.querySelector('#hubReturnPushLocal');
+    const statusMsgEl = body.querySelector('#hubReviewStatusMsg');
+    const fillBtn = body.querySelector('#hubFillCheckHints');
+
+    let submissionId = '';
+    const resetSubmission = () => {
+      submissionId = '';
+      if (statusMsgEl) {
+        statusMsgEl.textContent = '';
+        statusMsgEl.classList.add('hidden');
+      }
+      if (!busy && saveBtn) saveBtn.textContent = '确认退回修改';
+    };
+
+    fillBtn?.addEventListener('click', () => {
+      const hintText = openCheckTexts.join('；');
+      noteEl.value = noteEl.value.trim() ? `${noteEl.value.trim()}\n${hintText}` : hintText;
+      resetSubmission();
+      noteEl.focus();
+    });
+    noteEl?.addEventListener('input', resetSubmission);
+    pushEl?.addEventListener('change', resetSubmission);
+
+    let busy = false;
+    let m;
+    const setInputsDisabled = (disabled) => {
+      [noteEl, pushEl, fillBtn].forEach((node) => { if (node) node.disabled = disabled; });
+    };
+    const saveBtn = mkBtn('确认退回修改', 'primary', async () => {
+      if (busy) return;
+      const reviewNote = noteEl.value.trim();
+      if (!reviewNote) {
+        if (statusMsgEl) {
+          statusMsgEl.textContent = '请填写退回原因后再提交。';
+          statusMsgEl.classList.remove('hidden');
+        }
+        toast('请填写退回原因', 'err');
+        noteEl.focus();
+        return;
+      }
+      const startEpoch = sessionEpoch;
+      const pushLocal = pushEl.checked;
+      if (!submissionId) submissionId = nextSubmissionId();
+      busy = true;
+      setInputsDisabled(true);
+      window.TidocUI?.setBusy(saveBtn, true, '提交中…');
+      let retryMode = false;
+      try {
+        const res = await Api.hubReviewEntry(entry.id, 'needs_fix', reviewNote, pushLocal, submissionId);
+        m.close();
+        if (startEpoch !== sessionEpoch || !state.connected) return;
+        await refreshState();
+        if (startEpoch !== sessionEpoch || !state.connected) return;
+        if (onDone) await onDone(res);
+        else await refreshEntries();
+        toast(res.message || '已退回修改', 'ok');
+      } catch (e) {
+        if (startEpoch !== sessionEpoch || !state.connected) { m.close(); return; }
+        if (e.code === 'review_unconfirmed') {
+          retryMode = true;
+          if (statusMsgEl) {
+            statusMsgEl.textContent = e.message || '审核提交结果未确认，请点击「重试确认」核对结果。';
+            statusMsgEl.classList.remove('hidden');
+          }
+        } else {
+          submissionId = '';
+        }
+        toast(e.message, 'err');
+      } finally {
+        busy = false;
+        const alive = m.mask ? m.mask.isConnected : !m.closed;
+        if (alive) {
+          setInputsDisabled(false);
+          window.TidocUI?.setBusy(saveBtn, false);
+          if (retryMode) saveBtn.textContent = '重试确认';
+        }
+      }
+    });
+
+    m = modal({
+      title: '退回修改',
+      compact: true,
+      guard: () => !busy,
+      body,
+      footer: [mkBtn('取消', 'ghost', () => { if (!busy) m.close(); }), saveBtn],
+    });
+    noteEl?.focus();
+  }
+
+  async function openReviewDialog(entry, { onDone, initialState = '' } = {}) {
+    if (!isAdmin()) { toast('仅管理员可以修改审核状态', 'err'); return; }
+    const hub = entry?.hub;
+    if (!hub || !hub.remote_entry_id) { toast('该条目尚未关联共享区', 'err'); return; }
+
+    const openCheckTexts = (entry.check_lines || [])
+      .filter((line) => !line.reviewed && line.text)
+      .map((line) => line.text);
+
+    const selectedState = ['needs_fix', 'submitted', 'locked'].includes(initialState)
+      ? initialState
+      : (hub.review_state === 'locked' ? 'locked' : (hub.review_state === 'updated' ? 'submitted' : 'needs_fix'));
+
+    const body = el('div', 'hub-review-dialog');
+    body.innerHTML = `
+      <div class="form-row">
         <label for="hubReviewState">审核状态</label>
         <select id="hubReviewState">
-          <option value="needs_fix" ${hub.review_state === 'needs_fix' || hub.review_state === 'submitted' ? 'selected' : ''}>退回修改（队员拉取后可见提醒并重传）</option>
-          <option value="submitted" ${hub.review_state === 'updated' ? 'selected' : ''}>待审核（保持或恢复待审核状态）</option>
-          <option value="locked" ${hub.review_state === 'locked' ? 'selected' : ''}>审核锁定（归档保护，防止队员再改）</option>
+          <option value="needs_fix" ${selectedState === 'needs_fix' ? 'selected' : ''}>退回修改（队员拉取后可见提醒并重传）</option>
+          <option value="submitted" ${selectedState === 'submitted' ? 'selected' : ''}>待审核（保持或恢复待审核，允许队员修改）</option>
+          <option value="locked" ${selectedState === 'locked' ? 'selected' : ''}>审核通过并锁定（通过后队员不可再改，管理员可恢复待审核）</option>
         </select>
       </div>
       <div class="form-row">
@@ -1143,7 +1523,7 @@ const HubUI = (() => {
           <label for="hubReviewNote">退回原因 / 审核说明</label>
           ${openCheckTexts.length ? '<button type="button" class="link-btn" id="hubFillCheckHints">填入本条识别提醒</button>' : ''}
         </div>
-        <textarea id="hubReviewNote" rows="3" placeholder="例如：付款截图为订单页，请更换为微信/支付宝支付账单截图">${esc(hub.review_note || '')}</textarea>
+        <textarea id="hubReviewNote" rows="3" placeholder="退回修改时必填原因；例如：付款截图为订单页，请更换为微信/支付宝支付账单截图">${esc(hub.review_note || '')}</textarea>
       </div>
       <label class="hub-inline-check" style="margin-top:8px">
         <input type="checkbox" id="hubReviewPushLocal" checked/>
@@ -1158,11 +1538,6 @@ const HubUI = (() => {
     const fillBtn = body.querySelector('#hubFillCheckHints');
 
     let submissionId = '';
-    const nextSubmissionId = () => (
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID().replace(/-/g, '')
-        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
-    );
     const resetSubmission = () => {
       submissionId = '';
       if (statusMsgEl) {
@@ -1191,6 +1566,16 @@ const HubUI = (() => {
       if (busy) return;
       const reviewState = stateEl.value;
       const reviewNote = noteEl.value.trim();
+      if (reviewState === 'needs_fix' && !reviewNote) {
+        if (statusMsgEl) {
+          statusMsgEl.textContent = '退回修改时请填写退回原因。';
+          statusMsgEl.classList.remove('hidden');
+        }
+        toast('请填写退回原因', 'err');
+        noteEl.focus();
+        return;
+      }
+      const startEpoch = sessionEpoch;
       const pushLocal = pushEl.checked;
       if (!submissionId) submissionId = nextSubmissionId();
       busy = true;
@@ -1200,11 +1585,14 @@ const HubUI = (() => {
       try {
         const res = await Api.hubReviewEntry(entry.id, reviewState, reviewNote, pushLocal, submissionId);
         m.close();
+        if (startEpoch !== sessionEpoch || !state.connected) return;
         await refreshState();
+        if (startEpoch !== sessionEpoch || !state.connected) return;
         if (onDone) await onDone(res);
         else await refreshEntries();
         toast(res.message || '已更新审核状态', 'ok');
       } catch (e) {
+        if (startEpoch !== sessionEpoch || !state.connected) { m.close(); return; }
         if (e.code === 'review_unconfirmed') {
           retryMode = true;
           if (statusMsgEl) {
@@ -1231,6 +1619,342 @@ const HubUI = (() => {
       guard: () => !busy,
       body,
       footer: [mkBtn('取消', 'ghost', () => { if (!busy) m.close(); }), saveBtn],
+    });
+  }
+
+  async function openBatchReviewDialog(entryIds, { initialAction = 'locked' } = {}) {
+    if (!isAdmin()) { toast('仅管理员可以批量审核', 'err'); return; }
+    const ids = [...new Set((entryIds || []).filter(Boolean))];
+    if (!ids.length) { toast('请先选择要审核的条目', 'err'); return; }
+
+    const visibleMap = new Map((State.entries || []).map((item) => [item.id, item]));
+    const hiddenIds = ids.filter((id) => !visibleMap.has(id));
+    const resolved = new Map();
+    ids.forEach((id) => {
+      if (visibleMap.has(id)) resolved.set(id, visibleMap.get(id));
+    });
+    if (hiddenIds.length && typeof Api.getEntry === 'function') {
+      const progress = taskProgress('正在读取所选条目状态…');
+      try {
+        await Promise.all(hiddenIds.map(async (id) => {
+          try {
+            const entry = await Api.getEntry(id);
+            if (entry) resolved.set(id, entry);
+          } catch (_) {}
+        }));
+      } finally {
+        progress.close();
+      }
+    }
+
+    const ACTION_META = {
+      locked: {
+        label: '审核通过并锁定',
+        verb: '通过',
+        doneLabel: '已审核通过并锁定',
+        hint: '通过后将锁定材料（队员不可再改，管理员可恢复待审核），并清除旧退回意见。',
+        eligible: (st) => ['submitted', 'needs_fix', 'updated'].includes(st),
+        skipLabel: (st) => (st === 'locked' ? '已审核' : (st === 'withdrawn' ? '已撤回' : '不适用')),
+      },
+      needs_fix: {
+        label: '退回修改',
+        verb: '退回',
+        doneLabel: '已退回修改',
+        hint: '退回后队员同步可见审核意见，修改重传后进入待复核；已审核条目需先恢复待审核。',
+        eligible: (st) => ['submitted', 'needs_fix', 'updated'].includes(st),
+        skipLabel: (st) => (st === 'locked' ? '已审核' : (st === 'withdrawn' ? '已撤回' : '不适用')),
+      },
+      submitted: {
+        label: '恢复待审核',
+        verb: '恢复',
+        doneLabel: '已恢复待审核',
+        hint: '解除锁定并恢复为待审核，允许队员继续修改或重新审查。',
+        eligible: (st) => st === 'locked',
+        skipLabel: (st) => (st === 'withdrawn' ? '已撤回' : '未锁定'),
+      },
+    };
+
+    let action = ACTION_META[initialAction] ? initialAction : 'locked';
+    const summarizeAction = (act) => {
+      const meta = ACTION_META[act];
+      const targets = [];
+      const skips = { alreadyLocked: 0, notLocked: 0, withdrawn: 0, unlinked: 0, missing: 0 };
+      ids.forEach((id) => {
+        const entry = resolved.get(id);
+        if (!entry) { skips.missing++; return; }
+        const hub = entry.hub;
+        if (!matchesCurrentHub(hub)) { skips.unlinked++; return; }
+        const st = hub.review_state || '';
+        if (meta.eligible(st)) {
+          targets.push(entry);
+        } else if (st === 'withdrawn') {
+          skips.withdrawn++;
+        } else if (st === 'locked') {
+          skips.alreadyLocked++;
+        } else {
+          skips.notLocked++;
+        }
+      });
+      const skipParts = [];
+      if (skips.alreadyLocked) skipParts.push(`已审核 ${skips.alreadyLocked} 条`);
+      if (skips.notLocked) skipParts.push(`未锁定 ${skips.notLocked} 条`);
+      if (skips.withdrawn) skipParts.push(`已撤回 ${skips.withdrawn} 条（需重新上传）`);
+      if (skips.unlinked) skipParts.push(`未关联当前共享区 ${skips.unlinked} 条`);
+      if (skips.missing) skipParts.push(`已删除 ${skips.missing} 条`);
+      return { targets, skips, skipParts };
+    };
+
+    const body = el('div', 'hub-review-dialog');
+    body.innerHTML = `
+      <div class="hub-batch-review-modes" role="radiogroup" aria-label="批量审核动作">
+        <label><input type="radio" name="hubBatchReviewAction" value="locked" ${action === 'locked' ? 'checked' : ''}/>审核通过并锁定</label>
+        <label><input type="radio" name="hubBatchReviewAction" value="needs_fix" ${action === 'needs_fix' ? 'checked' : ''}/>退回修改</label>
+        <label><input type="radio" name="hubBatchReviewAction" value="submitted" ${action === 'submitted' ? 'checked' : ''}/>恢复待审核</label>
+      </div>
+      <div class="hub-batch-approve-summary" id="hubBatchApproveSummary"></div>
+      <div class="form-row hidden" id="hubBatchNoteRow">
+        <label for="hubBatchReturnNote">统一退回原因（必填）</label>
+        <textarea id="hubBatchReturnNote" rows="2" placeholder="例如：请补全付款截图后再提交"></textarea>
+      </div>
+      <div class="hub-batch-approve-status" id="hubBatchApproveStatus" role="status"></div>
+      <div id="hubBatchApproveResult"></div>`;
+
+    const summaryEl = body.querySelector('#hubBatchApproveSummary');
+    const noteRowEl = body.querySelector('#hubBatchNoteRow');
+    const noteEl = body.querySelector('#hubBatchReturnNote');
+    const statusEl = body.querySelector('#hubBatchApproveStatus');
+    const resultEl = body.querySelector('#hubBatchApproveResult');
+    const modeInputs = [...body.querySelectorAll('[name="hubBatchReviewAction"]')];
+
+    let plan = summarizeAction(action);
+    let busy = false;
+    let started = false;
+    let stopRequested = false;
+    let accountChanged = false;
+    const outcomes = new Map();
+    const submissionIds = new Map();
+
+    const entryLabel = (entry) => [entry.seller, entry.invoice_no].filter(Boolean).join(' · ') || entry.title || entry.id;
+
+    const renderPlan = () => {
+      plan = summarizeAction(action);
+      const meta = ACTION_META[action];
+      const hiddenPart = hiddenIds.length ? `（含当前筛选外 ${hiddenIds.length} 条）` : '';
+      summaryEl.innerHTML = `
+        <div>已选 <b>${ids.length}</b> 条${esc(hiddenPart)}，本次可${esc(meta.verb)} <b>${plan.targets.length}</b> 条</div>
+        ${plan.skipParts.length ? `<div class="hub-batch-approve-skip">将跳过：${esc(plan.skipParts.join('、'))}</div>` : ''}
+        <div class="hub-batch-approve-skip">${esc(meta.hint)}</div>`;
+      noteRowEl.classList.toggle('hidden', action !== 'needs_fix');
+      if (!started) {
+        submitBtn.textContent = `${meta.verb} ${plan.targets.length} 条`;
+        submitBtn.disabled = !plan.targets.length;
+        submitBtn.classList.remove('hidden');
+        statusEl.textContent = '';
+        resultEl.innerHTML = '';
+      }
+    };
+
+    const setModeLocked = (locked) => {
+      modeInputs.forEach((inp) => { inp.disabled = locked; });
+      if (noteEl) noteEl.disabled = locked;
+    };
+
+    modeInputs.forEach((inp) => {
+      inp.onchange = () => {
+        if (started || !inp.checked) return;
+        action = inp.value;
+        renderPlan();
+      };
+    });
+
+    let m;
+    const cancelBtn = mkBtn('取消', 'ghost', () => {
+      if (!busy) { m.close(); return; }
+      stopRequested = true;
+      cancelBtn.disabled = true;
+      statusEl.textContent = '正在完成已发出的请求，随后停止…';
+    });
+
+    const submitBtn = mkBtn('通过 0 条', 'primary', async () => {
+      if (busy || accountChanged) return;
+      const meta = ACTION_META[action];
+      const reviewNote = action === 'needs_fix' ? (noteEl?.value || '').trim() : '';
+      if (action === 'needs_fix' && !reviewNote) {
+        statusEl.textContent = '请填写统一退回原因后再提交。';
+        toast('请填写退回原因', 'err');
+        noteEl?.focus();
+        return;
+      }
+      const pending = plan.targets.filter((entry) => {
+        const cur = outcomes.get(entry.id);
+        return !cur || cur.status !== 'ok';
+      });
+      if (!pending.length) return;
+
+      const startEpoch = sessionEpoch;
+      started = true;
+      busy = true;
+      stopRequested = false;
+      setModeLocked(true);
+      const closeBtn = m?.mask?.querySelector('.modal-close');
+      if (closeBtn) closeBtn.disabled = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = `${meta.verb}中…`;
+      cancelBtn.textContent = '停止';
+      cancelBtn.disabled = false;
+      resultEl.innerHTML = '';
+
+      let attemptedThisRound = 0;
+      const updateProgress = () => {
+        if (startEpoch !== sessionEpoch || !state.connected) return;
+        let okCount = 0;
+        let failCount = 0;
+        for (const item of outcomes.values()) {
+          if (item.status === 'ok') okCount++;
+          else failCount++;
+        }
+        statusEl.textContent = `已处理 ${okCount + failCount} / ${plan.targets.length} 条 · 成功 ${okCount} 条${failCount ? `，失败/未确认 ${failCount} 条` : ''}`;
+      };
+      updateProgress();
+
+      let cursor = 0;
+      const workerCount = Math.min(3, pending.length);
+      const runWorker = async () => {
+        while (true) {
+          if (stopRequested || accountChanged) return;
+          if (startEpoch !== sessionEpoch || !state.connected || !isAdmin()) {
+            accountChanged = true;
+            return;
+          }
+          const idx = cursor++;
+          if (idx >= pending.length) return;
+          const entry = pending[idx];
+          let subId = submissionIds.get(entry.id);
+          if (!subId) {
+            subId = nextSubmissionId();
+            submissionIds.set(entry.id, subId);
+          }
+          attemptedThisRound++;
+          try {
+            await Api.hubReviewEntry(entry.id, action, reviewNote, true, subId);
+            if (startEpoch !== sessionEpoch || !state.connected) {
+              accountChanged = true;
+              return;
+            }
+            outcomes.set(entry.id, { status: 'ok' });
+          } catch (e) {
+            if (startEpoch !== sessionEpoch || !state.connected) {
+              accountChanged = true;
+              return;
+            }
+            if (e.code === 'review_unconfirmed') {
+              // 保留同一 submissionId，供用户手动点击重试确认，绝不盲目自动重试。
+              outcomes.set(entry.id, { status: 'unconfirmed', error: e.message || '审核提交结果未确认，请重试确认' });
+            } else {
+              submissionIds.delete(entry.id);
+              const isConflict = e.status === 409 || e.code === 'conflict' || /冲突/.test(e.message || '');
+              outcomes.set(entry.id, {
+                status: isConflict ? 'conflict' : 'failed',
+                error: e.message || '提交失败',
+              });
+            }
+          }
+          updateProgress();
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+      if (startEpoch !== sessionEpoch || !state.connected) {
+        accountChanged = true;
+      }
+
+      if (accountChanged) {
+        busy = false;
+        statusEl.textContent = '共享区账号或连接已变更，已停止后续提交。';
+        submitBtn.classList.add('hidden');
+        cancelBtn.textContent = '关闭';
+        cancelBtn.disabled = false;
+        if (closeBtn) closeBtn.disabled = false;
+        return;
+      }
+
+      let okCount = 0;
+      let unconfirmedCount = 0;
+      let conflictCount = 0;
+      let failedCount = 0;
+      for (const item of outcomes.values()) {
+        if (item.status === 'ok') okCount++;
+        else if (item.status === 'unconfirmed') unconfirmedCount++;
+        else if (item.status === 'conflict') conflictCount++;
+        else failedCount++;
+      }
+      const remaining = plan.targets.length - okCount;
+
+      if (attemptedThisRound > 0) {
+        try {
+          await refreshState();
+          if (startEpoch === sessionEpoch && state.connected) await refreshEntries();
+        } catch (e) {
+          toast(e.message, 'err');
+        }
+      }
+
+      if (startEpoch !== sessionEpoch || !state.connected) {
+        accountChanged = true;
+        busy = false;
+        statusEl.textContent = '共享区账号或连接已变更，已停止后续提交。';
+        submitBtn.classList.add('hidden');
+        cancelBtn.textContent = '关闭';
+        cancelBtn.disabled = false;
+        if (closeBtn) closeBtn.disabled = false;
+        return;
+      }
+
+      busy = false;
+      if (remaining === 0) {
+        m.close();
+        toast(`${meta.doneLabel} ${okCount} 条`, 'ok');
+        return;
+      }
+
+      const summaryParts = [
+        okCount ? `成功 ${okCount} 条` : '',
+        unconfirmedCount ? `未确认 ${unconfirmedCount} 条` : '',
+        conflictCount ? `冲突 ${conflictCount} 条` : '',
+        failedCount ? `失败 ${failedCount} 条` : '',
+        (plan.targets.length - outcomes.size) ? `未处理 ${plan.targets.length - outcomes.size} 条` : '',
+      ].filter(Boolean).join('，');
+      const issueRows = plan.targets.map((entry) => {
+        const item = outcomes.get(entry.id);
+        if (item?.status === 'ok') return '';
+        const tag = !item ? '未处理'
+          : (item.status === 'unconfirmed' ? '未确认' : (item.status === 'conflict' ? '版本冲突' : '失败'));
+        const detail = item?.error || '已停止，未发送';
+        return `<li><b>${esc(entryLabel(entry))} · ${esc(tag)}</b><div>${esc(detail)}</div></li>`;
+      }).join('');
+      statusEl.textContent = '';
+      resultEl.innerHTML = `<div class="diagnostic-section is-warning hub-push-result">
+        <b role="status">${stopRequested ? '已停止。' : ''}${esc(summaryParts)}。</b>
+        ${issueRows ? `<ul class="diagnostic-list">${issueRows}</ul>` : ''}
+      </div>`;
+      submitBtn.classList.remove('hidden');
+      submitBtn.disabled = false;
+      submitBtn.textContent = (plan.targets.length - outcomes.size)
+        ? `继续${meta.verb}（${remaining} 条）`
+        : `重试失败/未确认（${remaining} 条）`;
+      cancelBtn.textContent = '关闭';
+      cancelBtn.disabled = false;
+      if (closeBtn) closeBtn.disabled = false;
+    });
+
+    renderPlan();
+    m = modal({
+      title: '批量审核',
+      compact: true,
+      guard: () => !busy,
+      body,
+      footer: [cancelBtn, submitBtn],
     });
   }
 
@@ -2147,7 +2871,12 @@ const HubUI = (() => {
     openBatchReport,
     openBatchChanges,
     isAdmin,
+    batchReviewAvailable,
+    syncBatchReviewVisibility,
     matchesCurrentHub,
+    canQuickApprove,
+    canQuickReturn,
+    canRevertReview,
     refreshState,
     summaryText,
     badgeHtml,
@@ -2162,8 +2891,14 @@ const HubUI = (() => {
     openDeleteUserDialog,
     openWorkspace,
     openPullPreview,
-    openPushDialog,
+    entrySharedBatch,
+    pushEntryUpdate,
+    confirmAndWithdrawBeforeBatchLeave,
+    quickApproveEntry,
+    quickRevertReview,
+    openReturnDialog,
     openReviewDialog,
+    openBatchReviewDialog,
     withdrawEntryFlow,
   };
 })();

@@ -871,7 +871,32 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     # ------------------------------------------------------------ 条目管理
     @_guard
     def list_entries(self, filters=None):
-        filters = filters or {}
+        filters = dict(filters or {})
+        if filters.get("hub_review_state"):
+            cfg = self._hub_config()
+            token = self._hub_token()
+            server_url = str(cfg.get("server_url") or "").strip()
+            user_id = str(cfg.get("user_id") or "").strip()
+            role = str(cfg.get("role") or "").strip()
+            if not server_url or not token:
+                return []
+            filters.setdefault("hub_server_url", server_url)
+            if role != "admin" and user_id:
+                filters.setdefault("hub_owner_user_id", user_id)
+            batch_id = str(filters.get("batch_id") or "").strip()
+            if batch_id and not filters.get("hub_space_id"):
+                from .services.hub_batch_sync import _read_batch_links
+                links, _ = _read_batch_links(self.db.conn)
+                rec = links.get(batch_id)
+                if isinstance(rec, dict):
+                    if (
+                        str(rec.get("server_url") or "") == server_url
+                        and str(rec.get("user_id") or "") == user_id
+                        and rec.get("space_id")
+                    ):
+                        filters["hub_space_id"] = str(rec["space_id"])
+                    else:
+                        return []
         entries = self.entries.list(**filters)
         from .services.ocr import sync_ocr_states
         pending_ids, recognized_ids = sync_ocr_states(self.entries, self.ocr, entries)

@@ -9,7 +9,6 @@ from decimal import Decimal
 from tidoc.api import Api
 from tidoc.db import TYPE_INSPECTION, TYPE_INVOICE_PDF
 from tidoc.engine.models import ParsedInvoice, ParsedItem
-from tidoc.services.hub_sync import HubClient, HubError
 from tidoc_hub.server import HubConfig, create_server
 
 from . import bridge
@@ -69,24 +68,6 @@ def _seed_reviews(reviewer, member, member_profile, space_id, work_dir):
     return ids
 
 
-def _seed_upload(api, profile, work_dir, hub_url, token):
-    rows = [("示例五金商行", "128.50"), ("示例文具店", "42.80"),
-            ("示例线材商行", "89.10"), ("示例办公用品店", "310.00")]
-    entries = [_add_entry(api, profile, work_dir, number, *row)
-               for number, row in enumerate(rows, start=201)]
-    client = HubClient(hub_url, token)
-    upload = client.upload_blob
-
-    def simulated_disconnect(url, file_path, headers):
-        if file_path == api.data_root.attachments_dir / entries[1][1]:
-            raise HubError("上传附件 发票_202.pdf 失败：连接中断，请重试。")
-        return upload(url, file_path, headers)
-
-    client.upload_blob = simulated_disconnect
-    api._hub_client = lambda: client
-    return [entry_id for entry_id, _ in entries]
-
-
 def _seed_item_difference(reviewer, member, member_profile, space_id):
     item = ParsedItem("示例波纹管", "示例波纹管", "米", Decimal("3"), Decimal("18.00"))
     invoice = ParsedInvoice(
@@ -124,9 +105,7 @@ def make_server(work_dir, scene, sprite_titles, sprite_heights, sprite_width):
         invite = reviewer.hub_create_invite("member", 1)["invite"]["code"]
         member.hub_join(hub_url, invite, "示例队员", "示例审核人")
 
-        if scene.startswith("hub-upload-"):
-            ids = _seed_upload(member_api, member_profile, work_dir, hub_url, member_api._hub_token())
-        elif scene == "hub-item-diff":
+        if scene == "hub-item-diff":
             ids = _seed_item_difference(reviewer, member, member_profile, space_id)
         else:
             ids = _seed_reviews(reviewer, member, member_profile, space_id, work_dir)
@@ -167,13 +146,24 @@ def make_server(work_dir, scene, sprite_titles, sprite_heights, sprite_width):
             _, other_token = hub.db.create_user("示例队员", role="member")
             member.hub_connect_token(hub_url, other_token)
 
+        if scene in {"hub-admin-review", "hub-batch-review"}:
+            extra_id = _add_entry(member._api, member_profile, work_dir, 104, "示例耗材商行", "215.00")[0]
+            member.hub_push_entries(space_id, [extra_id], SPACE_NAME)
+            reviewer.hub_apply_pull(space_id)
+            rev_by_inv = {reviewer.get_entry(e["id"])["invoice_no"]: e["id"] for e in reviewer_api.entries.list()}
+            reviewer.hub_review_entry(rev_by_inv["26999000000000000104"], "locked", "", False)
+            ids = [e["id"] for e in reviewer_api.entries.list()]
+
         batch_id = ""
         if scene in {"hub-batch-settings", "hub-shared-batch", "hub-batch-menu", "hub-account-mismatch", "hub-member-returned"}:
             batch_id = member.create_batch(SPACE_NAME, "", ids)["id"]
             member.hub_link_batch(batch_id, space_id, False)
+        elif scene in {"hub-admin-review", "hub-batch-review"}:
+            batch_id = reviewer.create_batch(SPACE_NAME, "", ids)["id"]
+            reviewer.hub_link_batch(batch_id, space_id, False)
 
         web = bridge.make_server(
-            reviewer_api if scene in {"hub-member-setup", "hub-roster-sync", "hub-member-management"} else member_api, sprite_titles, sprite_heights, sprite_width,
+            reviewer_api if scene in {"hub-member-setup", "hub-roster-sync", "hub-member-management", "hub-admin-review", "hub-batch-review"} else member_api, sprite_titles, sprite_heights, sprite_width,
             hub_shot={"spaceId": space_id, "entryIds": ids, "batchId": batch_id},
         )
         yield web

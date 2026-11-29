@@ -25,6 +25,7 @@ const State = {
   scopeOptions: null,
   railwayOptions: null,
   groupBy: 'none',       // 'none' | 'profile' | 'title' | 'tag' | 'passenger' | 'corridor' —— 列表分组浏览
+  groupByExplicit: false, // 用户是否自己选过分组；未选过时多个报账人默认按报账人分组
   sortDir: 'desc',       // 'asc' | 'desc' —— 换排序字段时回到该字段的常用方向
   tagFilter: '',         // 工具栏筛选：按标签
   notesFilter: '',       // 高级筛选：'' | 'yes' | 'no'（有 / 无记账备注）
@@ -33,6 +34,8 @@ const State = {
   batches: [],           // 批次列表缓存
   unbatchedCount: 0,     // 未进任何批次的条目数
   currentBatch: null,    // 当前批次详情（含批次级催办备注）
+  hubScopeBatchId: '',   // 当前已计算共享审核计数的批次 id
+  hubScopeEntries: null, // 当前批次回落到共享审核筛选前的范围条目（用于跟随筛选范围统计数量）
   allTags: [],           // 全库用过的标签
   multiClaimantMode: false,
   paymentAiEnabled: false,   // 添加付款截图时自动识别
@@ -174,6 +177,14 @@ const AUTO_UPDATE_KEY = 'tidoc.update.autoCheck';
 // 带 -beta.1 之类后缀的是测试版（预发布）。
 const isPrerelease = (version) => String(version || '').replace(/^v/, '').split('+')[0].includes('-');
 const SHOW_CREATED_AT_KEY = 'tidoc.cards.showCreatedAt';
+// 视图状态（上次查看的批次、分组与排序）保存到 SQLite 通用偏好，localStorage 只作兜底。
+const VIEW_BATCH_FILTER_KEY = 'tidoc.view.batchFilter';
+const VIEW_GROUP_BY_KEY = 'tidoc.view.groupBy';
+const VIEW_GROUP_BY_EXPLICIT_KEY = 'tidoc.view.groupByExplicit';
+const VIEW_SORT_KEY = 'tidoc.view.sort';
+const VIEW_SORT_DIR_KEY = 'tidoc.view.sortDir';
+const VIEW_GROUP_BY_MODES = ['none', 'profile', 'title', 'tag', 'passenger', 'corridor'];
+const VIEW_SORT_FIELDS = ['updated', 'created', 'date', 'amount', 'seller', 'travel_date'];
 const PendingLaunchFiles = [];
 let launchFileCheckRunning = false;
 let launchFileCheckAgain = false;
@@ -433,7 +444,11 @@ async function init() {
   await AdapterUI.setup();
   await AdapterUI.initializeViewPreference();
   await loadWorkflowPreferences();
+  await loadViewPreferences();
   await loadProfiles();
+  // 先取批次列表，校验上次查看的批次是否还在，再按恢复后的筛选拉条目。
+  preloadedBatchListing = await loadBatches();
+  if (preloadedBatchListing) validateRestoredBatchFilter();
   await refreshEntries();
   await refreshTagOptions();
   showSearchHintIfEmpty();
@@ -1008,6 +1023,68 @@ async function loadWorkflowPreferences() {
   await loadQrTipPreference();
 }
 
+// 视图状态写入后不阻塞界面；测试可等待 flushViewPreferences() 确认落盘。
+const pendingViewWrites = [];
+function persistViewPreference(key, value) {
+  const text = String(value == null ? '' : value);
+  try { localStorage.setItem(key, text); } catch (e) {}
+  const write = (async () => {
+    try { await Api.setAppPreference(key, text); } catch (e) {}
+  })();
+  pendingViewWrites.push(write);
+  if (pendingViewWrites.length > 24) pendingViewWrites.splice(0, pendingViewWrites.length - 24);
+  return write;
+}
+
+function flushViewPreferences() {
+  return Promise.all(pendingViewWrites.slice());
+}
+
+// 以 SQLite 偏好为准，读不到时退回 localStorage；两者都没有时返回默认值。
+async function readViewPreference(key, fallback = '') {
+  let local = '';
+  try { local = localStorage.getItem(key) || ''; } catch (e) {}
+  try {
+    const stored = await Api.appPreference(key, local || fallback);
+    return stored || local || fallback;
+  } catch (e) {
+    return local || fallback;
+  }
+}
+
+function applySortPreference(field) {
+  const select = $('#sortSelect');
+  if (!select || !VIEW_SORT_FIELDS.includes(field)) return false;
+  if (typeof select.querySelector === 'function' && !select.querySelector(`option[value="${field}"]`)) return false;
+  select.value = field;
+  return true;
+}
+
+// 恢复上次查看的批次、分组与排序；先于批次和条目请求执行，避免先显示全量再跳转。
+async function loadViewPreferences() {
+  const [batchFilter, groupBy, groupByExplicit, sort, sortDir] = await Promise.all([
+    readViewPreference(VIEW_BATCH_FILTER_KEY),
+    readViewPreference(VIEW_GROUP_BY_KEY),
+    readViewPreference(VIEW_GROUP_BY_EXPLICIT_KEY),
+    readViewPreference(VIEW_SORT_KEY),
+    readViewPreference(VIEW_SORT_DIR_KEY),
+  ]);
+  State.batchFilter = String(batchFilter || '');
+  State.groupByExplicit = groupByExplicit === '1';
+  State.groupBy = State.groupByExplicit && VIEW_GROUP_BY_MODES.includes(groupBy) ? groupBy : 'none';
+  // 没有铁路模块时「乘车人」「往返」分组不可用，直接退回不分组。
+  if ((State.groupBy === 'passenger' || State.groupBy === 'corridor') && typeof RailwayUI === 'undefined') {
+    State.groupBy = 'none';
+  }
+  const restoredSort = applySortPreference(sort) ? sort : '';
+  const savedDir = sortDir === 'asc' || sortDir === 'desc' ? sortDir : '';
+  // 排序字段没有恢复时按默认字段的方向，避免带着别的字段的方向。
+  State.sortDir = restoredSort ? (savedDir || SORT_DEFAULT_DIR[restoredSort] || 'desc') : 'desc';
+  syncSortDirButton();
+  syncGroupingControls();
+  // 铁路分组与「乘车时间」是否可用要等列表范围确定后再由 RailwayUI 校准，启动时不提前重置。
+}
+
 // 启动时套用用户在设置里选的默认抬头 / 密度
 function applyPreferences() {
   applyTheme(localStorage.getItem(THEME_KEY));
@@ -1142,15 +1219,23 @@ async function loadProfiles() {
     try { await Api.setAppPreference(MULTI_CLAIMANT_KEY, '1'); } catch (e) {}
     toast('已自动开启代填模式', 'ok');
   }
+  const groupingChanged = reconcileGroupingForProfiles();
   renderProfileSelects();
   // 卡片上的报账人徽标只在有多个报账人时显示；人数跨过 1 个与多个的界线时，已显示的卡片要跟着刷新。
-  if (hadLoaded && State.entries.length && (previousCount > 1) !== (State.profiles.length > 1)) renderEntries();
+  if (hadLoaded && State.entries.length
+    && ((previousCount > 1) !== (State.profiles.length > 1) || groupingChanged)) renderEntries();
   if (!State.profiles.length) {
     openProfileManager(true);
     return;
   }
   const def = State.profiles.find((p) => p.is_default) || State.profiles[0];
   State.currentProfileId = def.id;
+}
+
+function setProfileChipHidden(profiles) {
+  const select = $('#filterProfile');
+  const hidden = profiles.length <= 1 && !(select?.value || '') && State.groupBy !== 'profile';
+  select?.closest?.('.chip-select')?.classList.toggle('hidden', hidden);
 }
 
 function applyProfileOptions(scopeOpts = State.scopeOptions, viewEntries = null) {
@@ -1168,11 +1253,26 @@ function applyProfileOptions(scopeOpts = State.scopeOptions, viewEntries = null)
   sel.innerHTML = '<option value="">全部</option>' +
     profiles.map((p) => `<option value="${esc(p.id)}"${p.id === nextVal ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
   sel.value = nextVal;
-  sel.closest?.('.chip-select')?.classList.toggle('hidden', profiles.length <= 1 && !nextVal && State.groupBy !== 'profile');
+  setProfileChipHidden(profiles);
 }
 
 function renderProfileSelects() {
   applyProfileOptions(State.scopeOptions, State.viewTypesKnown ? State.entries : null);
+}
+
+// 两个及以上报账人时默认按报账人分组；用户自己选过分组就保持原选择。
+function reconcileGroupingForProfiles() {
+  const previous = State.groupBy;
+  if (State.profiles.length > 1) {
+    if (!State.groupByExplicit && State.groupBy === 'none') State.groupBy = 'profile';
+  } else if (State.groupBy === 'profile') {
+    State.groupBy = 'none';
+    if (State.groupByExplicit) persistViewPreference(VIEW_GROUP_BY_KEY, 'none');
+  }
+  if (State.groupBy === previous) return false;
+  syncGroupingControls();
+  if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
+  return true;
 }
 
 function syncStaticAdvancedOptions(entries) {
@@ -1368,7 +1468,7 @@ let entryRefreshSequence = 0;
 let renderedListKey = '';
 async function refreshEntries() {
   const sequence = ++entryRefreshSequence;
-  let currentBatch = null, entries = [], recognitionNotice = null, batchListing = null, listKey = '';
+  let currentBatch = null, entries = [], recognitionNotice = null, batchListing = null, hubScopeEntries = null, listKey = '';
   // 后端忙时切换批次或搜索可能要等一会儿；稍等仍未返回就把列表标成刷新中，不让旧列表看起来像结果。
   const list = $('#entryList');
   const busyTimer = setTimeout(() => {
@@ -1384,31 +1484,43 @@ async function refreshEntries() {
     // 先按整批抬头更新选项，避免上一个批次的抬头把新批次筛空。
     const filters = currentFilters();
     listKey = JSON.stringify([filters, State.quickView, State.groupBy]);
-    [currentBatch, entries, recognitionNotice, batchListing] = await Promise.all([
+    const needHubScopeList = !!(batchId && filters.hub_review_state && typeof HubUI !== 'undefined' && HubUI.isConnected());
+    const startupListing = preloadedBatchListing;
+    preloadedBatchListing = null;
+    [currentBatch, entries, recognitionNotice, batchListing, hubScopeEntries] = await Promise.all([
       batchRequest,
       Api.listEntries(filters),
       Api.invoiceRecognitionNotice(),
-      Api.listBatches(true).catch((error) => {
+      startupListing ? Promise.resolve(startupListing) : Api.listBatches(true).catch((error) => {
         if (sequence === entryRefreshSequence) toast(`批次统计刷新失败：${error.message}`, 'err');
         return null;
       }),
+      needHubScopeList ? Api.listEntries({ ...filters, hub_review_state: undefined }) : null,
     ]);
     if (State.quickView === 'incomplete') {
       entries = entries.filter((e) => (e.completeness?.status || e.status) !== 'complete');
+      if (hubScopeEntries) {
+        hubScopeEntries = hubScopeEntries.filter((e) => (e.completeness?.status || e.status) !== 'complete');
+      }
     }
     entries = applyCheckCategory(entries);
+    if (hubScopeEntries) hubScopeEntries = applyCheckCategoryFilter(hubScopeEntries);
   } catch (e) {
     if (sequence !== entryRefreshSequence) return;
     toast(e.message, 'err');
     currentBatch = null;
     entries = [];
+    hubScopeEntries = null;
   }
   finally {
     clearTimeout(busyTimer);
     if (sequence === entryRefreshSequence) list.classList.remove('is-refreshing');
   }
   if (sequence !== entryRefreshSequence) return;
+  const loadedBatchId = actualBatchId();
   State.currentBatch = currentBatch;
+  State.hubScopeBatchId = loadedBatchId;
+  State.hubScopeEntries = loadedBatchId ? (hubScopeEntries || entries) : null;
   // 批次汇总取完整成员的统计，不随搜索或「待补充」筛选缩小，也不沿用补材料前的数字。
   if (batchListing) applyBatchListing(batchListing);
   State.entries = entries;
@@ -1428,6 +1540,15 @@ async function refreshEntries() {
 
 // 「识别提醒」视图默认只列还有待核对提醒的条目，按类别统计条目数，一张发票有几类提醒就计入几类；
 // 「已核对」列出核对过至少一条提醒的条目，方便回看和撤销。
+function applyCheckCategoryFilter(entries) {
+  if (State.quickView !== 'warning') return entries;
+  if (State.checkCategory === 'reviewed') {
+    return entries.filter((e) => (e.check_lines || []).some((line) => line.reviewed));
+  }
+  const open = entries.filter((e) => (e.check_open || []).length);
+  return State.checkCategory ? open.filter((e) => e.check_open.includes(State.checkCategory)) : open;
+}
+
 function applyCheckCategory(entries) {
   if (State.quickView !== 'warning') {
     State.checkCategoryCounts = null;
@@ -1568,10 +1689,14 @@ function updateSelectionBar() {
   const clearBtn = $('#clearSelBtn');
   const hideClear = !hasSelection || (allSelected && !hiddenSelected);
   if (clearBtn.classList.contains('hidden') !== hideClear) clearBtn.classList.toggle('hidden', hideClear);
-  ['clearSelBtn', 'addToBatchBtn', 'tagBtn', 'changeProfileBtn', 'batchReviewBtn', 'batchReparseBtn', 'batchOcrBtn', 'batchVerificationBtn', 'batchSummaryBtn', 'batchExportBtn', 'batchHubPushBtn', 'batchPrintBtn', 'batchDeleteBtn'].forEach((id) => {
+  ['clearSelBtn', 'addToBatchBtn', 'tagBtn', 'changeProfileBtn', 'batchReviewBtn', 'batchReparseBtn', 'batchOcrBtn', 'batchVerificationBtn', 'batchSummaryBtn', 'batchExportBtn', 'batchHubReviewBtn', 'batchPrintBtn', 'batchDeleteBtn'].forEach((id) => {
     const btn = $('#' + id);
     if (btn && btn.disabled === hasSelection) btn.disabled = !hasSelection;
   });
+  // 批量审核只对管理员且当前在共享批次内有效；未进批次或本地批次未共享时隐藏。
+  if (typeof HubUI !== 'undefined' && typeof HubUI.syncBatchReviewVisibility === 'function') {
+    HubUI.syncBatchReviewVisibility();
+  }
 }
 
 const REIMB_STAGE_LABELS = {
@@ -1690,19 +1815,19 @@ async function refreshEntryCard(entryId, currentDetail = null) {
   const entry = listEntryFromDetail(detail);
   const index = State.entries.findIndex((item) => item.id === entryId);
   if (index < 0) return;
+  const removedByView = (State.quickView === 'incomplete' && (entry.completeness?.status || entry.status) === 'complete')
+    || (State.quickView === 'modified' && !entryHasManualChanges(entry))
+    || (State.quickView === 'ocr_pending' && !entry.ocr_pending);
+  if (Array.isArray(State.hubScopeEntries) && State.hubScopeEntries !== State.entries) {
+    const scopeIdx = State.hubScopeEntries.findIndex((item) => item.id === entryId);
+    if (scopeIdx >= 0) {
+      if (removedByView) State.hubScopeEntries.splice(scopeIdx, 1);
+      else State.hubScopeEntries[scopeIdx] = entry;
+    }
+  }
   State.entries[index] = entry;
 
-  if (State.quickView === 'incomplete' && (entry.completeness?.status || entry.status) === 'complete') {
-    State.entries.splice(index, 1);
-    renderEntries();
-    return;
-  }
-  if (State.quickView === 'modified' && !entryHasManualChanges(entry)) {
-    State.entries.splice(index, 1);
-    renderEntries();
-    return;
-  }
-  if (State.quickView === 'ocr_pending' && !entry.ocr_pending) {
+  if (removedByView) {
     State.entries.splice(index, 1);
     renderEntries();
     return;
@@ -1893,6 +2018,14 @@ function entryCard(e) {
   // 详情和材料共用操作网格，按实际数量排齐；按钮文案随卡片宽度收短。
   const detailAction = '<button class="entry-detail-action" data-card-action="detail" aria-label="打开详情" data-tooltip="打开详情">' +
     '<span class="detail-label-full">打开详情</span><span class="detail-label-short">详情</span></button>';
+  const hubApproveAction = typeof HubUI !== 'undefined' && typeof HubUI.canQuickApprove === 'function' && HubUI.canQuickApprove(e)
+    ? '<button class="entry-hub-approve-action" data-card-action="hub-approve" aria-label="审核通过并锁定" data-tooltip="审核通过并锁定（通过后队员不可修改，管理员可恢复待审核）">' +
+      '<span class="detail-label-full">审核通过</span><span class="detail-label-short">通过</span></button>'
+    : '';
+  const hubReturnAction = typeof HubUI !== 'undefined' && typeof HubUI.canQuickReturn === 'function' && HubUI.canQuickReturn(e)
+    ? '<button class="entry-hub-return-action" data-card-action="hub-return" aria-label="退回修改" data-tooltip="退回给队员修改并填写原因">' +
+      '<span class="detail-label-full">退回修改</span><span class="detail-label-short">退回</span></button>'
+    : '';
   const paymentCount = Number(e.attachment_types?.payment_screenshot || 0);
   const paymentActionLabel = paymentCount > 1
     ? `付款<span class="payment-count">×${paymentCount}</span>`
@@ -1919,13 +2052,15 @@ function entryCard(e) {
   right.innerHTML = `
     <div class="entry-total">${fmtMoney(e.total)}</div>
     ${paidDiff ? `<div class="entry-paid diff">实付 <b>${fmtMoney(paidCur)}</b><span>差异</span></div>` : ''}
-    <div class="entry-inline-actions with-detail">${detailAction}${commonActions}${showPhysicalAction ? physicalAction : ''}</div>`;
+    <div class="entry-inline-actions with-detail">${detailAction}${hubApproveAction}${hubReturnAction}${commonActions}${showPhysicalAction ? physicalAction : ''}</div>`;
   right.querySelectorAll('[data-card-action]').forEach((b) => {
     b.onclick = async (ev) => {
       ev.stopPropagation();
       if (ev.detail > 1) { ev.preventDefault(); return; }
       const action = b.dataset.cardAction;
       if (action === 'detail') await openEntryDetail(e.id);
+      else if (action === 'hub-approve') await HubUI.quickApproveEntry(e, { button: b });
+      else if (action === 'hub-return') await HubUI.openReturnDialog(e);
       else if (action === 'invoice') await quickAddAttachment(e.id, 'invoice_pdf');
       else if (action === 'paid') await quickPaidFlow(e);
       else if (action === 'pay') await quickAddAttachment(e.id, 'payment_screenshot');
@@ -2414,11 +2549,19 @@ function syncGroupingControls() {
   });
 }
 
-function setEntryGrouping(mode) {
-  if (!['none', 'title', 'profile', 'tag', 'passenger', 'corridor'].includes(mode)) return;
+function setEntryGrouping(mode, { persist = true } = {}) {
+  if (!VIEW_GROUP_BY_MODES.includes(mode)) return;
   State.groupBy = mode;
+  // 只有用户自己切换分组时才算显式选择，之后不再被默认规则覆盖。
+  if (persist) {
+    State.groupByExplicit = true;
+    persistViewPreference(VIEW_GROUP_BY_KEY, mode);
+    persistViewPreference(VIEW_GROUP_BY_EXPLICIT_KEY, '1');
+  }
   syncGroupingControls();
   if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
+  // 只按报账人分组时即使只有一个报账人也保留筛选下拉，方便直接取消该分组。
+  setProfileChipHidden(State.profiles);
   renderEntries();
 }
 
@@ -2476,6 +2619,25 @@ function updateQuickViewButtons() {
   $$('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === State.quickView));
 }
 
+function resetNonBatchFilters() {
+  ['filterCheck', 'filterProfile', 'filterTitle', 'filterKeyword', 'filterAmountMin', 'filterAmountMax', 'filterDateFrom', 'filterDateTo', 'filterTag', 'filterHubReview', 'filterNotes', 'filterPaymentCount'].forEach((id) => {
+    const n = $('#' + id);
+    if (n) n.value = '';
+  });
+  State.quickView = 'all';
+  State.checkCategory = '';
+  updateQuickViewButtons();
+  State.activeTitle = '';
+  if (typeof RailwayUI !== 'undefined') {
+    const type = $('#filterInvoiceType'); if (type) type.value = '';
+    RailwayUI.clearConditions();
+  }
+  State.tagFilter = '';
+  State.notesFilter = '';
+  State.paymentCountFilter = '';
+  showSearchHintIfEmpty();
+}
+
 function setHubReviewFilter(reviewState = '') {
   const next = String(reviewState || '').trim();
   const select = $('#filterHubReview');
@@ -2507,9 +2669,9 @@ function setQuickView(v, checkCategory = '') {
 }
 
 function showSearchHintIfEmpty() {
-  const hasText = !!$('#filterKeyword').value;
+  const hasText = !!$('#filterKeyword')?.value;
   const kb = $('#searchKbd');
-  kb.hidden = hasText;
+  if (kb) kb.hidden = hasText;
   const clear = $('#searchClear');
   if (clear) clear.classList.toggle('hidden', !hasText);
 }
@@ -2595,13 +2757,29 @@ function toggleSelectAllVisible() {
   selectAllVisible();
 }
 // ------------------------------------------------------------------ 批次（运营组）
+// 启动时先取一次批次列表用于校验恢复的批次视图，首次拉条目时直接复用。
+let preloadedBatchListing = null;
 async function loadBatches() {
   try {
     const result = await Api.listBatches(true);
     applyBatchListing(result);
+    return result;
   } catch (e) {
     toast(`批次统计刷新失败：${e.message}`, 'err');
+    return null;
   }
+}
+
+// 上次查看的批次可能已被删除；只保留仍存在的批次和「未进批次」「已归档」两个范围。
+function validateRestoredBatchFilter() {
+  const id = State.batchFilter;
+  if (!id || id === UNBATCHED_BATCH_ID || id === ARCHIVED_BATCH_ID) return false;
+  if (State.batches.some((batch) => batch.id === id)) return false;
+  State.batchFilter = '';
+  State.currentBatch = null;
+  persistViewPreference(VIEW_BATCH_FILTER_KEY, '');
+  renderBatchFolders();
+  return true;
 }
 
 function applyBatchListing(result) {
@@ -2829,7 +3007,10 @@ function focusBatch(batchId) {
   } else {
     State.batchFilter = requested;
   }
+  persistViewPreference(VIEW_BATCH_FILTER_KEY, State.batchFilter);
   State.currentBatch = null;
+  State.hubScopeBatchId = '';
+  State.hubScopeEntries = null;
   applyTitleOptions(State.batches.find((batch) => batch.id === actualBatchId()));
   syncFilterControlStates();
   State.selected.clear();
@@ -3188,6 +3369,9 @@ async function newBatchFlow(presetIds) {
       const name = body.querySelector('#bName').value.trim();
       if (!name) { toast('请填批次名称', 'err'); return; }
       try {
+        if (ids.length && typeof HubUI !== 'undefined' && typeof HubUI.confirmAndWithdrawBeforeBatchLeave === 'function') {
+          if (!(await HubUI.confirmAndWithdrawBeforeBatchLeave(ids, ''))) return;
+        }
         const b = await Api.createBatch(name, body.querySelector('#bNote').value, ids);
         m.close(); await loadBatches(); focusBatch(b.id);
         toast(`批次「${name}」已创建`, 'ok');
@@ -3246,6 +3430,13 @@ async function addSelectionToBatch(idsArg) {
     const target = activeBatches.find((batch) => batch.id === targetId);
     applyBtn.disabled = true;
     try {
+      if (typeof HubUI !== 'undefined' && typeof HubUI.confirmAndWithdrawBeforeBatchLeave === 'function') {
+        const ok = await HubUI.confirmAndWithdrawBeforeBatchLeave(ids, targetId);
+        if (!ok) {
+          applyBtn.disabled = false;
+          return;
+        }
+      }
       const sourceView = actualBatchId();
       await Api.setEntriesBatch(ids, targetId);
       m.close();
@@ -4192,6 +4383,9 @@ function openEntryMenu(x, y, e, options) {
   item(actualBatchId() ? '移出当前批次' : '批次', async () => {
     if (actualBatchId()) {
       try {
+        if (typeof HubUI !== 'undefined' && typeof HubUI.confirmAndWithdrawBeforeBatchLeave === 'function') {
+          if (!(await HubUI.confirmAndWithdrawBeforeBatchLeave([e.id], ''))) return;
+        }
         const r = await Api.removeEntriesFromBatch(actualBatchId(), [e.id]);
         State.selected.delete(e.id);
         await refreshEntries();
@@ -4202,12 +4396,29 @@ function openEntryMenu(x, y, e, options) {
     await addSelectionToBatch([e.id]);
   }, { icon: actualBatchId() ? 'folderOutput' : 'folder' });
   if (HubUI.isConnected()) {
-    sep();
-    item('上传到共享区', () => HubUI.openPushDialog([e.id], { preferredSpaceId: HubUI.matchesCurrentHub(e.hub) ? (e.hub?.space_id || '') : '' }), { icon: 'cloud' });
-    if (HubUI.matchesCurrentHub(e.hub) && HubUI.isAdmin() && e.hub.review_state !== 'withdrawn') {
+    const hubLinked = HubUI.matchesCurrentHub(e.hub) && e.hub?.space_id && e.hub?.review_state !== 'withdrawn';
+    const inSharedBatch = typeof HubUI.entrySharedBatch === 'function' ? HubUI.entrySharedBatch(e) : null;
+    const canPushItem = (hubLinked && (e.hub?.review_state !== 'locked' || HubUI.isAdmin()))
+      || (!hubLinked && !!inSharedBatch);
+    const canReviewItem = HubUI.matchesCurrentHub(e.hub) && HubUI.isAdmin() && e.hub.review_state !== 'withdrawn';
+    const canWithdrawItem = HubUI.matchesCurrentHub(e.hub) && e.hub.review_state !== 'withdrawn'
+      && (e.hub.review_state !== 'locked' || HubUI.isAdmin());
+    if (canPushItem || canReviewItem || canWithdrawItem) sep();
+    if (hubLinked && (e.hub?.review_state !== 'locked' || HubUI.isAdmin())) {
+      item('上传更新到共享区', () => HubUI.pushEntryUpdate(e), { icon: 'cloud' });
+    } else if (!hubLinked && inSharedBatch) {
+      item('上传到当前共享区', () => HubUI.pushEntryUpdate(e), { icon: 'cloud' });
+    }
+    if (canReviewItem) {
+      if (typeof HubUI.canQuickApprove === 'function' && HubUI.canQuickApprove(e)) {
+        item('审核通过并锁定', () => HubUI.quickApproveEntry(e), { icon: 'checkCircle' });
+        item('退回修改…', () => HubUI.openReturnDialog(e), { icon: 'rotateCcw' });
+      } else if (typeof HubUI.canRevertReview === 'function' && HubUI.canRevertReview(e)) {
+        item('恢复待审核', () => HubUI.quickRevertReview(e), { icon: 'rotateCcw' });
+      }
       item('共享区审核状态', () => HubUI.openReviewDialog(e), { icon: 'checkCircle' });
     }
-    if (HubUI.matchesCurrentHub(e.hub) && e.hub.review_state !== 'withdrawn' && (e.hub.review_state !== 'locked' || HubUI.isAdmin())) {
+    if (canWithdrawItem) {
       item('从共享区撤回', () => HubUI.withdrawEntryFlow(e), { icon: 'rotateCcw' });
     }
   }
@@ -4393,9 +4604,21 @@ function bindEvents() {
   $('#filterTitle').onchange = () => { State.activeTitle = $('#filterTitle').value; relist(); };
   $('#filterCheck').onchange = relistFromAdvanced;
   $('#filterProfile').onchange = relist;
-  $('#sortSelect').onchange = () => { State.sortDir = SORT_DEFAULT_DIR[$('#sortSelect').value] || 'desc'; syncSortDirButton(); relist(); };
+  $('#sortSelect').onchange = () => {
+    const field = $('#sortSelect').value;
+    State.sortDir = SORT_DEFAULT_DIR[field] || 'desc';
+    persistViewPreference(VIEW_SORT_KEY, field);
+    persistViewPreference(VIEW_SORT_DIR_KEY, State.sortDir);
+    syncSortDirButton();
+    relist();
+  };
   syncSortDirButton();
-  $('#sortDirBtn').onclick = () => { State.sortDir = State.sortDir === 'asc' ? 'desc' : 'asc'; syncSortDirButton(); relist(); };
+  $('#sortDirBtn').onclick = () => {
+    State.sortDir = State.sortDir === 'asc' ? 'desc' : 'asc';
+    persistViewPreference(VIEW_SORT_DIR_KEY, State.sortDir);
+    syncSortDirButton();
+    relist();
+  };
   $$('[data-group-by]').forEach((button) => {
     button.onclick = () => toggleEntryGrouping(button.dataset.groupBy);
   });
@@ -4468,7 +4691,7 @@ function bindEvents() {
   $('#batchVerificationBtn').onclick = () => openBatchVerification([...State.selected]);
   $('#batchSummaryBtn').onclick = () => exportSummary([...State.selected]);
   $('#batchExportBtn').onclick = () => doExport([...State.selected]);
-  $('#batchHubPushBtn').onclick = () => HubUI.openPushDialog([...State.selected]);
+  $('#batchHubReviewBtn').onclick = () => HubUI.openBatchReviewDialog([...State.selected]);
   $('#batchPrintBtn').onclick = () => openPrintDialog([...State.selected]);
   $('#batchDeleteBtn').onclick = batchDelete;
 
@@ -4479,6 +4702,7 @@ function bindEvents() {
       State.quickView = 'all';
       updateQuickViewButtons();
     }
+    if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
     relist();
   });
   $('#filterNotes').onchange = () => { State.notesFilter = $('#filterNotes').value; relistFromAdvanced(); };
@@ -4515,22 +4739,14 @@ function bindEvents() {
 }
 
 function clearAllFilters() {
-  ['filterCheck', 'filterProfile', 'filterTitle', 'filterKeyword', 'filterAmountMin', 'filterAmountMax', 'filterDateFrom', 'filterDateTo', 'filterTag', 'filterHubReview', 'filterNotes', 'filterPaymentCount'].forEach((id) => { const n = $('#' + id); if (n) n.value = ''; });
-  State.quickView = 'all';
-  State.checkCategory = '';
-  updateQuickViewButtons();
-  State.activeTitle = '';
-  if (typeof RailwayUI !== 'undefined') {
-    const type = $('#filterInvoiceType'); if (type) type.value = '';
-    RailwayUI.clearConditions();
-  }
+  resetNonBatchFilters();
   State.batchFilter = '';
-  State.tagFilter = '';
-  State.notesFilter = '';
-  State.paymentCountFilter = '';
-  showSearchHintIfEmpty();
+  persistViewPreference(VIEW_BATCH_FILTER_KEY, '');
+  State.hubScopeBatchId = '';
+  State.hubScopeEntries = null;
   syncFilterControlStates();
   renderBatchFolders();
+  if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
   refreshEntries();
 }
 
@@ -6631,26 +6847,48 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
     </div>`;
   }
 
+  const pendingDetailSaves = new Set();
+  const trackDetailSave = (fn) => {
+    const p = Promise.resolve().then(fn);
+    pendingDetailSaves.add(p);
+    const cleanup = () => pendingDetailSaves.delete(p);
+    p.then(cleanup, cleanup);
+    return p;
+  };
+  const flushDetailSaves = async () => {
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && body.contains(activeEl)
+        && activeEl.matches('[data-edit], .locked-input, .cell-input')) {
+      activeEl.blur();
+    }
+    while (pendingDetailSaves.size) {
+      const results = await Promise.all([...pendingDetailSaves]);
+      if (results.some((ok) => ok === false)) return false;
+    }
+    return State.activeDetailEntryId === entryId;
+  };
+
   setupMaterialDrop(body.querySelector('#materialDrop'), entryId, async () => {
     toast('材料已添加', 'ok');
     await reopenEntryDetail(mm, entryId, { affectsStatus: true });
   });
   HubUI.bindDetailBanner(body, e, async () => {
     await reopenEntryDetail(mm, entryId, { affectsStatus: true });
-  });
+  }, { beforeAction: flushDetailSaves });
 
-  // ---- editable fields (paid_amount, actual_item_name, notes)
-  body.querySelector('#deProfile').onchange = async (ev) => {
+  // ---- 报账人
+  body.querySelector('#deProfile').onchange = (ev) => trackDetailSave(async () => {
     try {
       await Api.updateEntryProfile(entryId, ev.target.value, State.currentProfileId);
       toast('报账人已更新', 'ok');
       await reopenEntryDetail(mm, entryId, { relist: true });
-    } catch (err) { toast(err.message, 'err'); }
-  };
+      return true;
+    } catch (err) { toast(err.message, 'err'); return false; }
+  });
 
   // ---- editable fields (paid_amount, actual_item_name, notes)
   body.querySelectorAll('[data-edit]').forEach((inp) => {
-    inp.onchange = async () => {
+    inp.onchange = () => trackDetailSave(async () => {
       try {
         const field = inp.dataset.edit;
         await Api.updateField(entryId, field, inp.value, State.currentProfileId);
@@ -6660,8 +6898,9 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
           notes: field === 'notes',
           affectsStatus: field === 'paid_amount',
         });
-      } catch (err) { toast(err.message, 'err'); }
-    };
+        return true;
+      } catch (err) { toast(err.message, 'err'); return false; }
+    });
   });
 
   // ---- locked fields: click-to-edit inline
@@ -6674,17 +6913,18 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
       inp.focus();
       inp.select();
     };
-    const commit = async () => {
+    const commit = () => trackDetailSave(async () => {
       wrap.classList.remove('locked-editing');
       const nv = inp.value.trim();
       const ov = e[field] || '';
-      if (nv === ov) return;
+      if (nv === ov) return true;
       try {
         await Api.correctLocked(entryId, field, nv, State.currentProfileId);
         toast('已修改并记下', 'ok');
         await reopenEntryDetail(mm, entryId, { relist: true });
-      } catch (err) { toast(err.message, 'err'); }
-    };
+        return true;
+      } catch (err) { toast(err.message, 'err'); return false; }
+    });
     inp.onblur = commit;
     inp.onkeydown = (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); }
@@ -6712,18 +6952,19 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
     const itemId = parseInt(tr.dataset.itemId, 10);
     const field = inp.dataset.itemField;
     let origVal = inp.value;
-    const commit = async () => {
+    const commit = () => trackDetailSave(async () => {
       td.classList.remove('editing');
       const nv = inp.value.trim();
-      if (nv === origVal) return;
+      if (nv === origVal) return true;
       try {
         await Api.updateItem(itemId, { [field]: nv });
         origVal = nv;
         td.querySelector('.cell-val').textContent = nv || '\u2014';
         toast('已保存', 'ok');
         await syncEntryAfterChange(entryId, { searchable: true });
-      } catch (err) { toast(err.message, 'err'); }
-    };
+        return true;
+      } catch (err) { toast(err.message, 'err'); return false; }
+    });
     inp.onblur = commit;
     inp.onkeydown = (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); inp.blur(); }

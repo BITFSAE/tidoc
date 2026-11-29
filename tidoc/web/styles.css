@@ -2929,8 +2929,36 @@ details.settings-block { padding-top:0; padding-bottom:0; }
 /* 协同共享区 */
 .badge.hub-needs-fix { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-line); }
 .badge.hub-updated { background: var(--primary-soft); color: var(--primary); }
-.badge.hub-locked,
+.badge.hub-locked { background: var(--found-soft); color: var(--found-ink); border: 1px solid var(--found-line); }
 .badge.hub-withdrawn { background: var(--paper-2); color: var(--ink-soft); }
+.entry-inline-actions button.entry-hub-approve-action {
+  color: var(--found-ink); border-color: var(--found-line); background: var(--found-soft);
+}
+.entry-inline-actions button.entry-hub-approve-action:hover:not(:disabled) {
+  border-color: var(--found); color: var(--found-ink); background: var(--found-soft);
+}
+.entry-inline-actions button.entry-hub-return-action {
+  color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft);
+}
+.entry-inline-actions button.entry-hub-return-action:hover:not(:disabled) {
+  border-color: var(--warn); color: var(--warn); background: var(--warn-soft);
+}
+.entry-inline-actions button.entry-hub-approve-action:disabled,
+.entry-inline-actions button.entry-hub-return-action:disabled { opacity: .6; cursor: wait; }
+.entry-list[data-density="compact"] .entry-inline-actions.with-detail > .entry-hub-approve-action,
+.entry-list[data-density="compact"] .entry-inline-actions.with-detail > .entry-hub-return-action { display: inline-flex; }
+.hub-batch-review-modes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.hub-batch-review-modes label {
+  display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--panel-raised); font-size: 12.5px; cursor: pointer;
+}
+.hub-batch-review-modes label:has(input:checked) {
+  border-color: var(--primary-line); background: var(--primary-soft); color: var(--primary); font-weight: 500;
+}
+.hub-batch-review-modes label:has(input:disabled) { opacity: .6; cursor: not-allowed; }
+.hub-batch-approve-summary { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; font-size: 13px; color: var(--ink); }
+.hub-batch-approve-skip { font-size: 12px; color: var(--ink-soft); }
+.hub-batch-approve-status { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-soft); min-height: 1.4em; }
 .hub-review-note {
   margin-top: 4px; font-size: 11.5px; line-height: 1.45; color: var(--warn);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

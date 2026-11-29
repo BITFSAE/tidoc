@@ -345,11 +345,12 @@ assert.doesNotMatch(barEl.innerHTML, /<span class="hub-batch-bar-msg">已是最�
 """)
 
 
-def test_unlinked_entry_detail_uses_subtle_header_icon_instead_of_banner():
+def test_unlinked_entry_detail_uses_subtle_header_icon_only_inside_shared_batch():
     run_hub(r"""
+links = { batch: { space_id: 'nov', space_name: '十一月', auto_sync: false } };
 await run('HubUI.refreshState()');
-const unlinked = { id: 'e-local', seller: '商店', hub: null };
-assert.equal(run(`HubUI.detailBannerHtml(${JSON.stringify(unlinked)})`), '');
+const unbatched = { id: 'e-local', seller: '商店', batches: [], hub: null };
+assert.equal(run(`HubUI.detailBannerHtml(${JSON.stringify(unbatched)})`), '');
 run(`globalThis.document.createElement = () => {
   const attrs = new Map();
   return {
@@ -359,9 +360,15 @@ run(`globalThis.document.createElement = () => {
     onclick: null,
   };
 }`);
-const btn = run(`HubUI.detailHeaderAction(${JSON.stringify(unlinked)}, () => {})`);
+// Entry outside any shared batch gets no single-entry upload icon.
+assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(unbatched)}, () => {})`), null);
+
+// Unlinked entry inside a shared batch gets a direct header icon for that batch's shared space.
+const inSharedBatch = { id: 'e-in-shared', seller: '商店', batches: [{ id: 'batch', name: '采购' }], hub: null };
+const btn = run(`HubUI.detailHeaderAction(${JSON.stringify(inSharedBatch)}, () => {})`);
 assert.ok(btn && btn.className === 'modal-head-action');
-assert.equal(btn.getAttribute('aria-label'), '上传到共享区');
+assert.equal(btn.getAttribute('aria-label'), '上传到当前共享区');
+
 const linked = { id: 'e-hub', hub: { remote_entry_id: 'r1', server_url: 'http://local.test', space_name: '十一月', review_state: 'submitted' } };
 assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(linked)}, () => {})`), null);
 assert.match(run(`HubUI.detailBannerHtml(${JSON.stringify(linked)})`), /hub-detail-bar/);
@@ -476,9 +483,9 @@ assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 2</);
 assert.match(barEl.innerHTML, /data-hub-updated[^>]*>待复核 3</);
 assert.doesNotMatch(barEl.innerHTML, /hub-batch-bar-meta[^<]*(待修改|待复核)/);
 assert.match(barEl.innerHTML, /待审核 1/);
-assert.match(barEl.innerHTML, /已锁定 4/);
+assert.match(barEl.innerHTML, /已审核 4/);
 
-// Toggle 待复核 via setHubReviewFilter when available, preserving other filters.
+// Toggle 待复核 via setHubReviewFilter, preserving other filters and keeping count label.
 let activeFilter = '';
 context.setHubReviewFilter = (val) => {
   calls.push(['setHubFilter', val]);
@@ -505,9 +512,26 @@ updatedClick();
 assert.deepEqual(calls.at(-1), ['setHubFilter', 'updated']);
 barEl.dataset.renderKey = '';
 await run('HubUI.renderBatchBar()');
-assert.match(barEl.innerHTML, /data-hub-updated aria-pressed="true">显示全部条目/);
+assert.match(barEl.innerHTML, /data-hub-updated aria-pressed="true"[^>]*>待复核 3</);
 updatedClick();
 assert.deepEqual(calls.at(-1), ['setHubFilter', '']);
+
+// When State.hubScopeEntries is populated for the active batch, sync bar counts follow the filtered scope.
+context.State.hubScopeBatchId = 'batch';
+context.State.hubScopeEntries = [
+  {id: 's1', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', review_state: 'submitted'}},
+  {id: 's2', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', space_id: 'nov', review_state: 'needs_fix'}},
+  {id: 's3', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', space_id: 'other-space', review_state: 'needs_fix'}},
+  {id: 's4', hub: {remote_entry_id: 'r4', server_url: 'http://local.test', space_id: 'nov', review_state: 'locked'}},
+];
+barEl.dataset.renderKey = '';
+await run('HubUI.renderBatchBar()');
+assert.match(barEl.innerHTML, /待审核 1/);
+assert.match(barEl.innerHTML, /已审核 1/);
+assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 1</);
+assert.doesNotMatch(barEl.innerHTML, /data-hub-updated/);
+context.State.hubScopeBatchId = '';
+context.State.hubScopeEntries = null;
 
 // openReviewDialog handles review_unconfirmed with same submissionId and avoids double refresh.
 const origModal = context.modal;
@@ -526,6 +550,16 @@ context.Api.hubReviewEntry = async (_eid, _st, _note, _push, subId) => {
 };
 context.__onDoneCalls = 0;
 await run(`HubUI.openReviewDialog({id:'e1', hub:{remote_entry_id:'r1', server_url:'http://local.test', review_state:'updated', review_note:''}}, {onDone: async () => { globalThis.__onDoneCalls++; }})`);
+assert.match(dialog.body.innerHTML, /审核通过并锁定/);
+// Selecting needs_fix without reason is blocked before hitting API.
+dialog.body.querySelector('#hubReviewState').value = 'needs_fix';
+dialog.body.querySelector('#hubReviewNote').value = '   ';
+await dialog.footer[1].onclick();
+assert.equal(reviewAttempts, 0);
+assert.match(notices.at(-1), /退回原因/);
+// Selecting locked submits and handles review_unconfirmed with same submissionId.
+dialog.body.querySelector('#hubReviewState').value = 'locked';
+dialog.body.querySelector('#hubReviewNote').value = '';
 const statusEl = dialog.body.querySelector('#hubReviewStatusMsg');
 await dialog.footer[1].onclick();
 assert.notEqual(dialog.closed, true);
@@ -548,35 +582,456 @@ document.querySelector = (sel) => {
   return n;
 };
 if (!document.querySelectorAll) document.querySelectorAll = () => [];
-globalThis.refreshEntries = async () => {};
+let refreshCount = 0;
+globalThis.refreshEntries = async () => { refreshCount++; };
 globalThis.renderBatchFolders = () => {};
+let railwayCleared = 0;
+globalThis.RailwayUI = {
+  active: () => railwayCleared === 0,
+  appendFilters: (f) => { if (railwayCleared === 0) f.passenger_name = '张三'; },
+  clearConditions: () => { railwayCleared++; },
+  syncControls: () => {},
+};
 globalThis.HubUI = {
   isConnected: () => true,
   renderBatchBar() {},
 };
+State.batchFilter = 'batch-1';
+State.groupBy = 'profile';
+State.sortDir = 'asc';
+State.selected = new Set(['e1']);
 $('#filterProfile').value = 'prof-1';
 $('#filterKeyword').value = '餐费';
+$('#filterAmountMin').value = '100';
+$('#filterCheck').value = 'warning';
+State.tagFilter = '电控';
+State.notesFilter = 'yes';
+State.paymentCountFilter = 'none';
 State.quickView = 'incomplete';
+
+// Ordinary review filter keeps all other filters (combinable).
 setHubReviewFilter('updated');
 assert.equal($('#filterHubReview').value, 'updated');
 let filters = currentFilters();
 assert.equal(filters.hub_review_state, 'updated');
 assert.equal(filters.profile_id, 'prof-1');
 assert.equal(filters.keyword, '餐费');
+assert.equal(filters.batch_id, 'batch-1');
 assert.equal(State.quickView, 'incomplete');
 assert.equal(hasAnyFilter(), true);
 
-// Clearing review filter keeps other filters.
+// Clearing review filter restores all review states while preserving other active filters and batch.
+const beforeRefresh = refreshCount;
 setHubReviewFilter('');
+assert.equal(refreshCount, beforeRefresh + 1, '应只刷新一次');
 filters = currentFilters();
 assert.equal(filters.hub_review_state, undefined);
+assert.equal(filters.batch_id, 'batch-1');
 assert.equal(filters.profile_id, 'prof-1');
 assert.equal(filters.keyword, '餐费');
+assert.equal(filters.amount_min, '100');
+assert.equal(filters.check_status, 'warning');
+assert.deepEqual(filters.tags, ['电控']);
+assert.equal(filters.has_notes, 'yes');
+assert.equal(filters.payment_count, 'none');
+assert.equal(filters.passenger_name, '张三');
+assert.equal(State.quickView, 'incomplete');
+assert.equal(State.groupBy, 'profile');
+assert.equal(State.sortDir, 'asc');
+assert.deepEqual([...State.selected], ['e1']);
+assert.equal(railwayCleared, 0);
 
-// Direct submitted / locked filter & clearAllFilters reset.
+// Direct locked filter & clearAllFilters reset (clearAllFilters DOES clear batchFilter).
 setHubReviewFilter('locked');
 assert.equal(currentFilters().hub_review_state, 'locked');
 clearAllFilters();
 assert.equal($('#filterHubReview').value, '');
+assert.equal(State.batchFilter, '');
 assert.equal(currentFilters().hub_review_state, undefined);
+""")
+
+
+def test_quick_single_review_return_revert_and_member_isolation():
+    run_hub(r"""
+// 1. Member sees no admin review actions and batch review button stays hidden.
+const approveBtnEl = Object.assign(el(), {
+  hidden: true,
+  classList: {
+    toggle(cls, force) { if (cls === 'hidden') approveBtnEl.hidden = !!force; },
+    add() {}, remove() {},
+  },
+});
+context.$ = (selector) => {
+  if (selector === '#hubBatchBar') return barEl;
+  if (selector === '#batchHubReviewBtn') return approveBtnEl;
+  return null;
+};
+settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', role: 'member'};
+await run('HubUI.refreshState()');
+assert.equal(approveBtnEl.hidden, true);
+const subEntry = {id: 'e1', seller: '商店A', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', review_state: 'submitted', review_note: '旧意见'}};
+assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(subEntry)})`), false);
+assert.equal(run(`HubUI.canQuickReturn(${JSON.stringify(subEntry)})`), false);
+assert.equal(run(`HubUI.canRevertReview(${JSON.stringify(subEntry)})`), false);
+
+// 2. Admin sees quick actions for eligible current-hub entries only.
+settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', role: 'admin'};
+// 本地批次未关联共享区时批量审核按钮同样隐藏。
+links = {};
+await run('HubUI.refreshState()');
+assert.equal(approveBtnEl.hidden, true);
+// 切到共享批次后恢复显示。
+links = {batch: {space_id: 'nov', space_name: '十一月'}};
+await run('HubUI.refreshState()');
+assert.equal(approveBtnEl.hidden, false);
+// 「未进批次」看板没有可审核的共享条目，隐藏按钮。
+context.State.batchFilter = 'unbatched';
+await run('HubUI.refreshState()');
+assert.equal(approveBtnEl.hidden, true);
+// 回到共享批次继续核对单条快捷审核条件。
+context.State.batchFilter = 'batch';
+await run('HubUI.refreshState()');
+assert.equal(approveBtnEl.hidden, false);
+const lockedEntry = {id: 'e2', seller: '商店B', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', review_state: 'locked'}};
+const withdrawnEntry = {id: 'e3', seller: '商店C', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', review_state: 'withdrawn'}};
+const otherServerEntry = {id: 'e4', seller: '商店D', hub: {remote_entry_id: 'r4', server_url: 'http://other.test', review_state: 'submitted'}};
+assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(subEntry)})`), true);
+assert.equal(run(`HubUI.canQuickReturn(${JSON.stringify(subEntry)})`), true);
+assert.equal(run(`HubUI.canRevertReview(${JSON.stringify(lockedEntry)})`), true);
+assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(lockedEntry)})`), false);
+assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(withdrawnEntry)})`), false);
+assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(otherServerEntry)})`), false);
+assert.match(run(`HubUI.badgeHtml(${JSON.stringify(lockedEntry)})`), />已审核</);
+
+// 3. Direct quickApproveEntry clears old return note, guards duplicates, and respects beforeSubmit=false.
+let resolveReview;
+const reviewCalls = [];
+context.Api.hubReviewEntry = (eid, st, note, push, subId) => {
+  reviewCalls.push({eid, st, note, push, subId});
+  if (eid === 'e1') return new Promise(resolve => { resolveReview = resolve; });
+  return Promise.resolve({link: {review_state: st}});
+};
+// beforeSubmit returning false aborts cleanly without calling API.
+const aborted = await run(`HubUI.quickApproveEntry(${JSON.stringify(subEntry)}, {beforeSubmit: async () => false})`);
+assert.equal(aborted, false);
+assert.equal(reviewCalls.length, 0);
+
+// In-flight duplicate click is ignored.
+const p1 = run(`HubUI.quickApproveEntry(${JSON.stringify(subEntry)})`);
+const p2 = run(`HubUI.quickApproveEntry(${JSON.stringify(subEntry)})`);
+await flush();
+assert.equal(reviewCalls.length, 1);
+assert.equal(reviewCalls[0].st, 'locked');
+assert.equal(reviewCalls[0].note, '', '直接通过应清除旧退回意见');
+assert.equal(reviewCalls[0].push, true);
+assert.ok(reviewCalls[0].subId);
+resolveReview({link: {review_state: 'locked'}});
+assert.equal(await p1, true);
+assert.equal(await p2, false);
+assert.equal(refreshed, 1);
+
+// 4. quickRevertReview restores locked -> submitted.
+const reverted = await run(`HubUI.quickRevertReview(${JSON.stringify(lockedEntry)})`);
+assert.equal(reverted, true);
+assert.equal(reviewCalls.at(-1).st, 'submitted');
+assert.equal(reviewCalls.at(-1).eid, 'e2');
+
+// 5. Compact openReturnDialog requires non-empty reason and supports filling check hints.
+const entryWithChecks = {
+  id: 'e5', seller: '商店E',
+  check_lines: [{text: '付款截图缺失', reviewed: false}],
+  hub: {remote_entry_id: 'r5', server_url: 'http://local.test', review_state: 'submitted', review_note: ''},
+};
+await run(`HubUI.openReturnDialog(${JSON.stringify(entryWithChecks)})`);
+assert.equal(dialog.title, '退回修改');
+dialog.body.querySelector('#hubReturnNote').value = '  ';
+await dialog.footer[1].onclick();
+assert.equal(reviewCalls.filter(c => c.eid === 'e5').length, 0);
+dialog.body.querySelector('#hubReturnNote').value = '付款截图模糊，请重拍';
+await dialog.footer[1].onclick();
+assert.equal(reviewCalls.at(-1).eid, 'e5');
+assert.equal(reviewCalls.at(-1).st, 'needs_fix');
+assert.equal(reviewCalls.at(-1).note, '付款截图模糊，请重拍');
+assert.equal(dialog.closed, true);
+""")
+
+
+def test_batch_review_dialog_confirm_retry_stop_and_account_switch():
+    run_hub(r"""
+settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', role: 'admin'};
+await run('HubUI.refreshState()');
+
+const entries = [
+  {id: 'e1', seller: '商家1', invoice_no: '001', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', review_state: 'submitted'}},
+  {id: 'e2', seller: '商家2', invoice_no: '002', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', review_state: 'updated'}},
+  {id: 'e3', seller: '商家3', invoice_no: '003', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', review_state: 'needs_fix', review_note: '旧意见'}},
+  {id: 'e4', seller: '商家4', invoice_no: '004', hub: {remote_entry_id: 'r4', server_url: 'http://local.test', review_state: 'locked'}},
+  {id: 'e5', seller: '商家5', invoice_no: '005', hub: {remote_entry_id: 'r5', server_url: 'http://local.test', review_state: 'withdrawn'}},
+  {id: 'e6', seller: '商家6', invoice_no: '006', hub: null},
+];
+// e3 is outside current filtered State.entries to verify hidden-selected resolution.
+context.State.entries = entries.filter(e => e.id !== 'e3');
+context.Api.getEntry = async (id) => entries.find(e => e.id === id) || null;
+
+// Support radio mode inputs in lightweight DOM harness.
+const origModal = context.modal;
+let radioNodes = [];
+context.modal = (opts) => {
+  radioNodes = [
+    {value: 'locked', checked: true, disabled: false, onchange: null},
+    {value: 'needs_fix', checked: false, disabled: false, onchange: null},
+    {value: 'submitted', checked: false, disabled: false, onchange: null},
+  ];
+  opts.body.querySelectorAll = (sel) => (sel === '[name="hubBatchReviewAction"]' ? radioNodes : []);
+  return origModal(opts);
+};
+
+// 1. Batch approve: partial success + conflict + review_unconfirmed, single refresh, retry only non-ok with reused submissionId.
+const seen = [];
+let e2Calls = 0, e3Calls = 0;
+context.Api.hubReviewEntry = async (eid, st, note, _push, subId) => {
+  seen.push({eid, st, note, subId});
+  if (eid === 'e2' && ++e2Calls === 1) {
+    const err = new Error('审核提交结果未确认');
+    err.code = 'review_unconfirmed';
+    throw err;
+  }
+  if (eid === 'e3' && ++e3Calls === 1) {
+    const err = new Error('版本冲突');
+    err.status = 409;
+    throw err;
+  }
+  return {link: {review_state: st}};
+};
+
+refreshed = 0;
+await run("HubUI.openBatchReviewDialog(['e1','e2','e3','e4','e5','e6'])");
+assert.equal(dialog.title, '批量审核');
+assert.match(dialog.body.querySelector('#hubBatchApproveSummary').innerHTML, /含当前筛选外 1 条/);
+assert.match(dialog.body.querySelector('#hubBatchApproveSummary').innerHTML, /已审核 1 条/);
+assert.match(dialog.body.querySelector('#hubBatchApproveSummary').innerHTML, /已撤回 1 条/);
+assert.match(dialog.body.querySelector('#hubBatchApproveSummary').innerHTML, /未关联当前共享区 1 条/);
+assert.equal(dialog.footer[1].textContent, '通过 3 条');
+
+// First round: e1 ok, e2 unconfirmed, e3 conflict; single refresh at end.
+await dialog.footer[1].onclick();
+assert.equal(refreshed, 1, '批量审核结束后应只全表刷新一次');
+assert.notEqual(dialog.closed, true);
+assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /未确认/);
+assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /版本冲突/);
+assert.match(dialog.footer[1].textContent, /重试失败\/未确认（2 条）/);
+
+// Second round (retry): e1 must NOT be repeated; e2 must reuse same submissionId; e3 gets fresh submissionId.
+const e2FirstSub = seen.find(x => x.eid === 'e2').subId;
+const e3FirstSub = seen.find(x => x.eid === 'e3').subId;
+await dialog.footer[1].onclick();
+assert.equal(dialog.closed, true);
+assert.equal(refreshed, 2);
+assert.equal(seen.filter(x => x.eid === 'e1').length, 1, '已成功项不应重复提交');
+const e2Subs = seen.filter(x => x.eid === 'e2').map(x => x.subId);
+assert.equal(e2Subs.length, 2);
+assert.equal(e2Subs[0], e2Subs[1], '未确认项重试应复用原 submissionId');
+const e3Subs = seen.filter(x => x.eid === 'e3').map(x => x.subId);
+assert.equal(e3Subs.length, 2);
+assert.notEqual(e3Subs[0], e3Subs[1]);
+
+// 2. Batch return (needs_fix): requires reason, skips locked & withdrawn.
+seen.length = 0;
+context.Api.hubReviewEntry = async (eid, st, note, _push, subId) => {
+  seen.push({eid, st, note, subId});
+  return {link: {review_state: st}};
+};
+await run("HubUI.openBatchReviewDialog(['e1','e4','e5'], {initialAction: 'needs_fix'})");
+assert.equal(dialog.footer[1].textContent, '退回 1 条');
+dialog.body.querySelector('#hubBatchReturnNote').value = '  ';
+await dialog.footer[1].onclick();
+assert.equal(seen.length, 0, '批量退回缺少原因时不应调用 API');
+dialog.body.querySelector('#hubBatchReturnNote').value = '请补充付款截图';
+await dialog.footer[1].onclick();
+assert.equal(dialog.closed, true);
+assert.equal(seen.length, 1);
+assert.equal(seen[0].eid, 'e1');
+assert.equal(seen[0].st, 'needs_fix');
+assert.equal(seen[0].note, '请补充付款截图');
+
+// 3. Batch revert (submitted): only targets locked, skips submitted & withdrawn.
+seen.length = 0;
+await run("HubUI.openBatchReviewDialog(['e1','e4','e5'], {initialAction: 'submitted'})");
+assert.equal(dialog.footer[1].textContent, '恢复 1 条');
+await dialog.footer[1].onclick();
+assert.equal(dialog.closed, true);
+assert.equal(seen.length, 1);
+assert.equal(seen[0].eid, 'e4');
+assert.equal(seen[0].st, 'submitted');
+
+// 4. Stop mid-run: in-flight completes, unstarted not dispatched.
+const bigEntries = ['b1','b2','b3','b4','b5'].map((id) => ({
+  id, seller: id, hub: {remote_entry_id: 'r-' + id, server_url: 'http://local.test', review_state: 'submitted'},
+}));
+context.State.entries = bigEntries;
+const resolvers = [];
+const dispatched = [];
+context.Api.hubReviewEntry = (eid) => {
+  dispatched.push(eid);
+  return new Promise(resolve => { resolvers.push(() => resolve({link: {review_state: 'locked'}})); });
+};
+await run("HubUI.openBatchReviewDialog(['b1','b2','b3','b4','b5'])");
+const runPromise = dialog.footer[1].onclick();
+await flush();
+assert.equal(dispatched.length, 3, '最多 3 并发');
+dialog.footer[0].onclick(); // click 停止
+while (resolvers.length) resolvers.shift()();
+await runPromise;
+assert.equal(dispatched.length, 3, '停止后未开始的条目不应再发送');
+assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /已停止/);
+assert.match(dialog.footer[1].textContent, /继续通过（2 条）/);
+
+// 5. Account switch mid-run: stops immediately and does NOT refresh new account UI.
+refreshed = 0;
+const switchResolvers = [];
+context.Api.hubReviewEntry = () => new Promise(resolve => {
+  switchResolvers.push(() => resolve({link: {review_state: 'locked'}}));
+});
+await run("HubUI.openBatchReviewDialog(['b1','b2','b3','b4'])");
+const pSwitch = dialog.footer[1].onclick();
+await flush();
+settings = {connected: false};
+await run('HubUI.refreshState()');
+while (switchResolvers.length) switchResolvers.shift()();
+await pSwitch;
+assert.equal(refreshed, 0, '切号/断开后旧批量结果不应刷新新界面');
+assert.match(dialog.body.querySelector('#hubBatchApproveStatus').textContent, /已变更|已停止/);
+""")
+
+
+def test_list_entries_hub_review_scope_matches_batch_counts(tmp_path):
+    """Backend list_entries(hub_review_state=...) matches _compute_batch_review_counts across server/space/owner."""
+    from tidoc.api import Api
+    from tidoc.engine.models import ParsedInvoice
+    from tidoc.services import hub_sync
+    from tidoc.services.hub_batch_sync import _write_batch_links
+
+    api = Api(str(tmp_path / "data"))
+    try:
+        pid = api.create_profile("示例队员", "示例审核人", True)["data"]["id"]
+        e_mine = api.entries.create(pid, parsed=ParsedInvoice(invoice_no="26999000000000000801"))
+        e_other_owner = api.entries.create(pid, parsed=ParsedInvoice(invoice_no="26999000000000000802"))
+        e_other_space = api.entries.create(pid, parsed=ParsedInvoice(invoice_no="26999000000000000803"))
+        e_other_server = api.entries.create(pid, parsed=ParsedInvoice(invoice_no="26999000000000000804"))
+        bid = api.create_batch("十一月", "", [e_mine, e_other_owner, e_other_space, e_other_server])["data"]["id"]
+
+        for eid, url, sid, owner in [
+            (e_mine, "http://hub-a.test", "space-1", "u-member"),
+            (e_other_owner, "http://hub-a.test", "space-1", "u-someone-else"),
+            (e_other_space, "http://hub-a.test", "space-old", "u-member"),
+            (e_other_server, "http://hub-b.test", "space-1", "u-member"),
+        ]:
+            hub_sync.upsert_hub_link(
+                api.db.conn,
+                eid,
+                server_url=url,
+                space_id=sid,
+                space_name="十一月",
+                remote_entry={
+                    "id": f"rem-{eid}",
+                    "revision": 1,
+                    "owner_user_id": owner,
+                    "owner_name": "成员",
+                    "review_state": "needs_fix",
+                    "review_note": "请补充",
+                },
+                synced_at="2026-11-29T10:00:00",
+            )
+        _write_batch_links(
+            api.db.conn,
+            {bid: {"space_id": "space-1", "space_name": "十一月", "server_url": "http://hub-a.test", "user_id": "u-member", "auto_sync": False}},
+        )
+        api.db.conn.commit()
+
+        # Disconnected: returns empty.
+        assert api.list_entries({"batch_id": bid, "hub_review_state": "needs_fix"})["data"] == []
+
+        # Connected as member: only e_mine matches server + space + owner, matching needs_fix_count == 1.
+        api._save_hub_config({"server_url": "http://hub-a.test", "user_id": "u-member", "role": "member", "name": "队员"})
+        api._save_hub_token("tok-member")
+        counts_member = api.hub_batch_links()["data"]["batches"][bid]
+        rows_member = api.list_entries({"batch_id": bid, "hub_review_state": "needs_fix"})["data"]
+        assert counts_member["needs_fix_count"] == 1
+        assert [r["id"] for r in rows_member] == [e_mine]
+
+        # Connected as admin on same server & space: sees both e_mine and e_other_owner, still excludes other_space & other_server.
+        _write_batch_links(
+            api.db.conn,
+            {bid: {"space_id": "space-1", "space_name": "十一月", "server_url": "http://hub-a.test", "user_id": "u-admin", "auto_sync": False}},
+        )
+        api._save_hub_config({"server_url": "http://hub-a.test", "user_id": "u-admin", "role": "admin", "name": "管理员"})
+        api._save_hub_token("tok-admin")
+        counts_admin = api.hub_batch_links()["data"]["batches"][bid]
+        rows_admin = api.list_entries({"batch_id": bid, "hub_review_state": "needs_fix"})["data"]
+        assert counts_admin["needs_fix_count"] == 2
+        assert {r["id"] for r in rows_admin} == {e_mine, e_other_owner}
+    finally:
+        api.db.close()
+
+
+def test_direct_detail_push_update_and_member_scope_counts():
+    run_hub(r"""
+settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', role: 'member'};
+links = {
+  batch: {
+    space_id: 'nov', space_name: '十一月', auto_sync: false, state: 'manual',
+    submitted_count: 9, needs_fix_count: 9, updated_count: 9, locked_count: 9,
+  },
+};
+await run('HubUI.refreshState()');
+
+// Member scope counts ignore other members' entries in State.hubScopeEntries.
+context.State.hubScopeBatchId = 'batch';
+context.State.hubScopeEntries = [
+  {id: 'm_mine', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', owner_user_id: 'm1', review_state: 'needs_fix'}},
+  {id: 'm_other', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', space_id: 'nov', owner_user_id: 'm2', review_state: 'needs_fix'}},
+  {id: 'm_legacy', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', space_id: 'nov', owner_user_id: '', review_state: 'updated'}},
+];
+barEl.dataset.renderKey = '';
+await run('HubUI.renderBatchBar()');
+assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 1</);
+assert.match(barEl.innerHTML, /data-hub-updated[^>]*>待复核 1</);
+
+// Direct push from detail banner uploads directly to entry.hub.space_id without opening space picker.
+let modalOpened = 0;
+const origModal = context.modal;
+context.modal = (opts) => { modalOpened++; return origModal(opts); };
+const pushedCalls = [];
+context.Api.hubPreparePush = async (spaceId, entryIds) => {
+  pushedCalls.push(['prepare', spaceId, entryIds]);
+  return {plan_id: 'plan-1'};
+};
+context.Api.hubPushEntries = async (spaceId, entryIds, spaceName, planId) => {
+  pushedCalls.push(['push', spaceId, entryIds, spaceName, planId]);
+  return {pushed: [{entry_id: entryIds[0]}]};
+};
+context.__linkedEntry = {
+  id: 'e1',
+  hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', space_name: '十一月', review_state: 'needs_fix'},
+};
+context.__pushBtn = Object.assign(el(), {textContent: '上传更新', disabled: false});
+context.__onDoneCount = 0;
+const ok = await run("HubUI.pushEntryUpdate(__linkedEntry, { button: __pushBtn, onDone: async () => { __onDoneCount++; } })");
+assert.equal(ok, true);
+assert.equal(modalOpened, 0, '已关联条目上传更新不应弹出选择批次窗口');
+assert.equal(JSON.stringify(pushedCalls), JSON.stringify([
+  ['prepare', 'nov', ['e1']],
+  ['push', 'nov', ['e1'], '十一月', 'plan-1'],
+]));
+assert.equal(context.__onDoneCount, 1);
+assert.equal(context.__pushBtn.textContent, '上传更新');
+assert.equal(context.__pushBtn.disabled, false);
+assert.match(notices.at(-1), /已上传更新/);
+
+// Conflict during direct push opens conflict merge prompt instead of silently failing.
+context.Api.hubPushEntries = async () => ({conflicts: [{entry_id: 'e1', error: '远端有新版本'}]});
+const conflictOk = await run("HubUI.pushEntryUpdate(__linkedEntry, { button: __pushBtn })");
+assert.equal(conflictOk, false);
+assert.equal(modalOpened, 1);
+assert.equal(dialog.title, '需要核对版本变化');
 """)

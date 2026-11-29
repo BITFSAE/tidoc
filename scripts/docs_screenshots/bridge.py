@@ -119,28 +119,6 @@ SHIM = """<script>(function () {
       settle(reviewState === "needs_fix" ? 3200 : 650);
     });
   }
-  function hubUpload(stop) {
-    hubReady(function () {
-      if (stop) {
-        // 第 3 条已经发出后点击「停止上传」，第 4 条留在队列。
-        var push = Api.hubPushEntries;
-        Api.hubPushEntries = function (spaceId, ids, name, planId) {
-          var request = push(spaceId, ids, name, planId);
-          if (ids[0] === hubShot.entryIds[2]) {
-            document.querySelector(".modal-foot .ghost").click();
-          }
-          return request;
-        };
-      }
-      hubShot.entryIds.forEach(function (id) { selectEntryFromCard(id, false); });
-      document.getElementById("batchHubPushBtn").click();
-      until(function () { return document.querySelector("#hubPushSpace"); }, function () {
-        document.querySelector(".modal-foot .primary").click();
-        until(function () { return document.querySelector(".hub-push-result"); }, settle);
-      });
-    });
-  }
-
   function detailReturnScene(mode) {
     until(function () { return State.entries.length > 1 && cards().length > 1; }, async function () {
       var ids = detailEntryIds(), expected = ids[mode === "next" ? 1 : 0];
@@ -246,6 +224,37 @@ SHIM = """<script>(function () {
         }, settle);
       });
     },
+    "hub-admin-review": function () {
+      hubReady(async function () {
+        await HubUI.refreshState();
+        await focusBatch(hubShot.batchId);
+        await HubUI.syncBatch(State.currentBatch);
+        until(function () {
+          return !document.querySelector(".hub-batch-bar.is-syncing")
+            && document.querySelector('[data-card-action="hub-approve"]')
+            && document.querySelector(".badge.hub-locked")
+            && document.querySelector("#hubBatchBar")?.textContent.includes("已审核");
+        }, settle);
+      });
+    },
+    "hub-batch-review": function () {
+      hubReady(async function () {
+        await HubUI.refreshState();
+        await focusBatch(hubShot.batchId);
+        await HubUI.syncBatch(State.currentBatch);
+        until(function () {
+          return !document.querySelector(".hub-batch-bar.is-syncing")
+            && State.entries.length >= 4
+            && document.querySelector("#batchHubReviewBtn:not(.hidden)");
+        }, function () {
+          State.entries.forEach(function (entry) { selectEntryFromCard(entry.id, false); });
+          document.getElementById("batchHubReviewBtn").click();
+          until(function () {
+            return document.querySelector("#hubBatchApproveSummary")?.textContent.includes("本次可通过");
+          }, settle);
+        });
+      });
+    },
     "hub-account-mismatch": function () {
       hubReady(async function () {
         await HubUI.refreshState();
@@ -320,8 +329,6 @@ SHIM = """<script>(function () {
         });
       });
     },
-    "hub-upload-stopped": function () { hubUpload(true); },
-    "hub-upload-retry": function () { hubUpload(false); },
     "check-menu": function () {
       until(function () { return pickCard("锂电池组"); }, function (card) {
         var entry = State.entries.find(function (item) { return item.id === card.dataset.entryId; });

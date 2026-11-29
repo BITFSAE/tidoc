@@ -1,4 +1,4 @@
-"""Exercise the real upload dialog with delayed and failed bridge calls."""
+"""Exercise direct single-entry push and batch-leave withdraw confirmation in hub-ui."""
 
 import shutil
 import subprocess
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 
-def test_upload_stop_and_retry_exclude_successful_entries():
+def test_direct_push_errors_and_batch_leave_withdraw_flow():
     node = shutil.which("node")
     if not node:
         pytest.skip("需要 Node 执行前端源码")
@@ -20,45 +20,57 @@ const fs = require('node:fs');
 function el() {
   const children = new Map();
   return {
-    classList: {toggle() {}},
+    classList: {toggle() {}, add() {}, remove() {}},
     disabled: false,
     textContent: '',
     innerHTML: '',
     focus() {},
+    addEventListener() {},
     querySelector(selector) {
-      if (selector === '#hubConflictPullNow') return null;
       if (!children.has(selector)) children.set(selector, el());
       return children.get(selector);
     },
+    querySelectorAll() { return []; },
   };
 }
-let dialog, finishCurrent;
-const calls = [];
+let dialog, refreshed = 0;
+const calls = [], notices = [];
+let settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', role: 'member'};
 const context = vm.createContext({
   setTimeout, clearTimeout,
-  el, esc: (value) => value, $: () => null,
-  State: {entries: [{id: 'b', invoice_no: '0002'}]},
-  taskProgress: () => ({close() {}}), toast() {}, refreshEntries() {},
+  el, esc: (value) => String(value), uiIcon: () => '<svg></svg>', $: () => null,
+  State: {
+    batches: [{id: 'b1', name: '十一月', shared_batch: {space_id: 'nov', space_name: '十一月'}}],
+    entries: [
+      {id: 'a', seller: '商店A', invoice_no: '0001', batches: [{id: 'b1'}], hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', space_name: '十一月', review_state: 'submitted'}},
+      {id: 'b', seller: '商店B', invoice_no: '0002', batches: [{id: 'b1'}], hub: {remote_entry_id: 'r2', server_url: 'http://local.test', space_id: 'nov', space_name: '十一月', review_state: 'locked'}},
+      {id: 'c', seller: '商店C', invoice_no: '0003', batches: [{id: 'b1'}], hub: null},
+    ],
+  },
+  taskProgress: () => ({close() {}}),
+  toast: (msg) => notices.push(msg),
+  refreshEntries: async () => { refreshed++; },
   mkBtn: (textContent, _style, onclick) => ({...el(), textContent, onclick}),
   modal(options) {
     dialog = {...options, mask: el(), close() { this.closed = true; }};
-    dialog.body.querySelector('#hubPushSpace').value = 'nov';
     return dialog;
   },
   Api: {
-    hubSettings: async () => ({connected: true}),
-    hubListSpaces: async () => ({spaces: [{id: 'nov', name: '十一月', status: 'active'}]}),
-    hubPreparePush: async () => ({plan_id: 'demo-plan'}),
-    hubPushEntries: async (space, ids) => {
-      assert.equal(space, 'nov');
-      assert.equal(ids.length, 1);
-      const id = ids[0];
-      calls.push(id);
-      if (id === 'b' && calls.filter((key) => key === id).length < 3) {
-        return {failed: [{error: '连接中断'}]};
-      }
-      if (id === 'c') return new Promise((resolve) => { finishCurrent = resolve; });
-      return {pushed: [{entry_id: id}]};
+    hubSettings: async () => settings,
+    hubBatchLinks: async () => ({batches: {b1: {space_id: 'nov', space_name: '十一月'}}}),
+    hubPreparePush: async (spaceId, ids) => {
+      calls.push(['prepare', spaceId, ids]);
+      return {plan_id: 'demo-plan'};
+    },
+    hubPushEntries: async (spaceId, ids) => {
+      calls.push(['push', spaceId, ids]);
+      if (ids[0] === 'c') return {locked: [{error: '条目已被审核锁定'}]};
+      return {pushed: [{entry_id: ids[0]}]};
+    },
+    hubWithdrawEntry: async (id) => {
+      calls.push(['withdraw', id]);
+      if (id === 'fail') throw new Error('网络中断');
+      return {ok: true};
     },
   },
 });
@@ -66,30 +78,43 @@ vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
 
 (async () => {
   await vm.runInContext("HubUI.refreshState()", context);
-  await vm.runInContext("HubUI.openPushDialog(['a', 'b', 'c', 'd'])", context);
-  const [cancel, upload] = dialog.footer;
-  const status = dialog.body.querySelector('#hubPushStatus');
-  const result = dialog.body.querySelector('#hubPushResult');
-  const running = upload.onclick();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.match(status.textContent, /第 3 \/ 4 条 · 已上传 1 \/ 4 条/);
-  assert.equal(cancel.textContent, '停止上传');
-  cancel.onclick();
-  assert.match(status.textContent, /随后停止/);
-  assert.equal(dialog.guard(), false);
-  finishCurrent({pushed: [{entry_id: 'c'}]});
-  await running;
-  assert.deepEqual(calls, ['a', 'b', 'c']);
-  assert.match(result.innerHTML, /已停止。已上传 2 条，失败 1 条，未处理 1 条/);
-  assert.match(result.innerHTML, /0002 · 失败/);
-  assert.equal(upload.textContent, '继续上传（2 条）');
-  dialog.body.querySelector('#hubPushSpace').value = 'other';
-  await upload.onclick();
-  assert.deepEqual(calls, ['a', 'b', 'c', 'b', 'd']);
-  assert.equal(upload.textContent, '重试失败条目（1 条）');
-  await upload.onclick();
-  assert.deepEqual(calls, ['a', 'b', 'c', 'b', 'd', 'b']);
-  assert.equal(dialog.closed, true);
+
+  // 1. Entry not in any shared batch cannot be pushed individually.
+  const unbatchedOk = await vm.runInContext("HubUI.pushEntryUpdate({id: 'u1', batches: [], hub: null})", context);
+  assert.equal(unbatchedOk, false);
+  assert.match(notices.at(-1), /放入已共享的批次/);
+
+  // 2. Entry in shared batch pushes directly to that batch's space; locked refreshes state/entries.
+  const lockedOk = await vm.runInContext("HubUI.pushEntryUpdate(State.entries[2])", context);
+  assert.equal(lockedOk, false);
+  assert.equal(refreshed, 1);
+  assert.match(notices.at(-1), /审核锁定/);
+
+  // 3. Unshared entry leaving shared batch needs no confirmation.
+  const freeLeave = await vm.runInContext("HubUI.confirmAndWithdrawBeforeBatchLeave(['c'], '')", context);
+  assert.equal(freeLeave, true);
+
+  // 4. Member cannot move locked shared entry out of shared batch.
+  const lockedLeave = await vm.runInContext("HubUI.confirmAndWithdrawBeforeBatchLeave(['b'], '')", context);
+  assert.equal(lockedLeave, false);
+  assert.match(notices.at(-1), /已审核/);
+
+  // 5. Disconnected user cannot move uploaded shared entry out of shared batch.
+  settings = {connected: false};
+  await vm.runInContext("HubUI.refreshState()", context);
+  const offlineLeave = await vm.runInContext("HubUI.confirmAndWithdrawBeforeBatchLeave(['a'], '')", context);
+  assert.equal(offlineLeave, false);
+  assert.match(notices.at(-1), /先连接共享区/);
+
+  // 6. Connected member moving uploaded entry confirms and withdraws first.
+  settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', role: 'member'};
+  await vm.runInContext("HubUI.refreshState()", context);
+  const leavePromise = vm.runInContext("HubUI.confirmAndWithdrawBeforeBatchLeave(['a'], 'b2')", context);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(dialog.title, '移出共享批次并撤回');
+  await dialog.footer[1].onclick();
+  assert.equal(await leavePromise, true);
+  assert.ok(calls.some((c) => c[0] === 'withdraw' && c[1] === 'a'));
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
     result = subprocess.run(

@@ -2,7 +2,7 @@
 
 用法（在仓库根目录）：
     python -m scripts.docs_screenshots [--out docs/public/images] [--chrome <浏览器路径>] [--only 名称 ...] [--no-og]
-    python -m scripts.docs_screenshots --out output/hub-review --no-og --only hub-workspace hub-entries hub-before-pull hub-pull-preview hub-after-pull hub-upload-stopped hub-upload-retry
+    python -m scripts.docs_screenshots --out output/hub-review --no-og --only hub-workspace hub-entries hub-before-pull hub-pull-preview hub-after-pull
 
 做法：在临时目录里建一份全新的数据，写入虚构条目（见 data.py），用本机 HTTP 服务把真实的
 tidoc/web 前端接到真实的 Api 上，再用无界面的 Chrome 或 Edge 按固定窗口大小截图。需要交互的
@@ -31,7 +31,7 @@ tidoc/web 前端接到真实的 Api 上，再用无界面的 Chrome 或 Edge 按
 - grouped-entries.png                         按报账人分组的通栏标题与批次统计
 - import-preview.png                          批量导入预览，含 XML+PDF、只有 PDF、付款截图和查验单
 - hub-entries.png / hub-pull-preview.png       共享条目列表与拉取预览
-- hub-upload-stopped.png                      停止上传后的进度与继续操作
+- hub-admin-review.png / hub-batch-review.png  管理员卡片快捷审核与批量审核窗口
 
 铁路客票截图（`railway-groups`、`railway-routes`、`railway-detail`、`railway-refund`）和
 `railway-routes-narrow.png`（740 像素窄窗）、`railway-routes-dark.png`（深色主题）只用于视检，
@@ -162,6 +162,10 @@ HUB_SHOTS = [
     Shot("hub-member-management-narrow", scene="hub-member-management", kind="dialog", size=(740, 1100), full_width=True),
     Shot("hub-member-returned", scene="hub-member-returned", lossless=True),
     Shot("hub-member-returned-narrow", scene="hub-member-returned", size=(740, 1100), lossless=True),
+    Shot("hub-admin-review", scene="hub-admin-review", lossless=True),
+    Shot("hub-admin-review-narrow", scene="hub-admin-review", size=(740, 1100), lossless=True),
+    Shot("hub-batch-review", scene="hub-batch-review", kind="dialog", expect_width=460),
+    Shot("hub-batch-review-narrow", scene="hub-batch-review", kind="dialog", size=(740, 1100), full_width=True),
     Shot("hub-account-mismatch", scene="hub-account-mismatch", lossless=True),
     Shot("hub-account-mismatch-narrow", scene="hub-account-mismatch", size=(740, 1100), lossless=True),
     Shot("hub-batch-settings", scene="hub-batch-settings", kind="dialog", expect_width=460),
@@ -173,8 +177,6 @@ HUB_SHOTS = [
     Shot("hub-pull-preview", scene="hub-pull-preview", kind="dialog", expect_width=880),
     Shot("hub-item-diff", scene="hub-item-diff", kind="isolate"),
     Shot("hub-after-pull", scene="hub-after-pull", kind="dialog", expect_width=880, size=(1200, 700)),
-    Shot("hub-upload-stopped", scene="hub-upload-stopped", kind="dialog", expect_width=680),
-    Shot("hub-upload-retry", scene="hub-upload-retry", kind="dialog", expect_width=680),
 ]
 
 
@@ -268,7 +270,7 @@ def main(argv: list[str] | None = None) -> None:
     chrome = find_chrome(args.chrome)
     all_shots = SHOTS + HUB_SHOTS + INSPECT_SHOTS
     shots = [shot for shot in all_shots if shot.name in args.only] if args.only else SHOTS + [
-        shot for shot in HUB_SHOTS if shot.name in {"hub-entries", "hub-pull-preview", "hub-upload-stopped", "hub-roster-sync", "hub-member-management"}
+        shot for shot in HUB_SHOTS if shot.name in {"hub-entries", "hub-pull-preview", "hub-roster-sync", "hub-member-management"}
     ]
 
     with tempfile.TemporaryDirectory(prefix="tidoc-shots-") as temp:

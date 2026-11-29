@@ -5,15 +5,17 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 import threading
 import time
 import uuid
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from ..adapters.service import AdapterService
 from ..db.attachments import AttachmentRepo
@@ -736,6 +738,292 @@ def _compute_entry_sync_state(
     }
 
 
+_QUERY_CHUNK_SIZE = 900
+_MAX_FINGERPRINT_CACHE_ENTRIES = 10_000
+
+
+class _EntryFingerprintCacheRecord(NamedTuple):
+    fingerprint: str
+    bundle_digest: str
+    snapshot_digest: str
+
+
+class _BatchEntryFingerprint(NamedTuple):
+    fingerprint: str
+    file_stats: tuple[tuple[Path, int, int, int], ...]
+
+
+def _has_table(conn: sqlite3.Connection, table_name: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (table_name,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _opt_text(value: Any) -> str | None:
+    return None if value is None else str(value)
+
+
+def _stat_attachment_file(file_path: Path) -> tuple[int, int, int] | None:
+    """Single stat check matching _build_hub_entry_bundle file validity rules."""
+    try:
+        st = os.stat(file_path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if st.st_size <= 0 or st.st_size > hub_sync.MAX_HUB_BLOB_BYTES:
+        return None
+    return (int(st.st_size), int(st.st_mtime_ns), int(st.st_ctime_ns))
+
+
+def _file_stats_unchanged(file_stats: tuple[tuple[Path, int, int, int], ...]) -> bool:
+    for file_path, prev_size, prev_mtime_ns, prev_ctime_ns in file_stats:
+        cur = _stat_attachment_file(file_path)
+        if cur != (prev_size, prev_mtime_ns, prev_ctime_ns):
+            return False
+    return True
+
+
+def _load_phase4_batch_snapshot(
+    conn: sqlite3.Connection,
+    attachments_dir: Path,
+    batch_id: str,
+    server_url: str,
+) -> tuple[list[str], dict[str, _BatchEntryFingerprint | None], dict[str, dict] | None]:
+    """Batch-load all 7 source groups inside the active read snapshot for Phase 4.
+
+    Degrades gracefully to an empty fingerprint map (per-entry or batch-wide)
+    whenever a table/column is missing, an attachment is missing/invalid, or
+    any read anomaly occurs so callers always fall back to full bundle build.
+    """
+    try:
+        entry_rows = conn.execute(
+            """SELECT be.entry_id AS _be_entry_id, be.note AS _batch_note,
+                      e.id AS _e_id, e.profile_id, e.title, e.invoice_no, e.invoice_date,
+                      e.seller, e.seller_tax_id, e.recognition_data,
+                      e.recognition_version, e.recognition_fingerprint,
+                      e.total, e.buyer_name, e.buyer_tax_id, e.category, e.tags,
+                      e.status, e.check_status, e.check_message, e.source,
+                      e.scheme_id, e.scheme_revision_id, e.created_at, e.updated_at
+                 FROM batch_entries be
+                 LEFT JOIN entries e ON e.id = be.entry_id
+                WHERE be.batch_id = ?
+                ORDER BY be.added_at, be.entry_id""",
+            (batch_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        rows = conn.execute(
+            "SELECT entry_id FROM batch_entries WHERE batch_id = ? ORDER BY added_at, entry_id",
+            (batch_id,),
+        ).fetchall()
+        return [str(r["entry_id"]) for r in rows], {}, None
+
+    batch_entry_ids = [str(r["_be_entry_id"]) for r in entry_rows]
+    if not batch_entry_ids:
+        return [], {}, {}
+
+    try:
+        fields_by_entry: dict[str, list[list[Any]]] = {eid: [] for eid in batch_entry_ids}
+        items_by_entry: dict[str, list[list[Any]]] = {eid: [] for eid in batch_entry_ids}
+        atts_by_entry: dict[str, list[sqlite3.Row]] = {eid: [] for eid in batch_entry_ids}
+        exts_by_entry: dict[str, list[list[Any]]] = {eid: [] for eid in batch_entry_ids}
+        has_ext_table = _has_table(conn, "extension_values")
+        has_links_table = _has_hub_entry_links_table(conn)
+        links_by_entry: dict[str, dict] | None = {} if has_links_table else None
+
+        for offset in range(0, len(batch_entry_ids), _QUERY_CHUNK_SIZE):
+            chunk = batch_entry_ids[offset : offset + _QUERY_CHUNK_SIZE]
+            placeholders = ",".join("?" for _ in chunk)
+
+            for r in conn.execute(
+                f"""SELECT entry_id, field, current
+                      FROM entry_fields
+                     WHERE entry_id IN ({placeholders})
+                     ORDER BY entry_id, field""",
+                chunk,
+            ).fetchall():
+                fields_by_entry[str(r["entry_id"])].append([
+                    _opt_text(r["field"]),
+                    _opt_text(r["current"]),
+                ])
+
+            for r in conn.execute(
+                f"""SELECT entry_id, name, actual_name, unit, quantity, unit_price, total, spec, ordinal
+                      FROM items
+                     WHERE entry_id IN ({placeholders})
+                     ORDER BY entry_id, ordinal, id""",
+                chunk,
+            ).fetchall():
+                items_by_entry[str(r["entry_id"])].append([
+                    _opt_text(r["name"]),
+                    _opt_text(r["actual_name"]),
+                    _opt_text(r["unit"]),
+                    _opt_text(r["quantity"]),
+                    _opt_text(r["unit_price"]),
+                    _opt_text(r["total"]),
+                    _opt_text(r["spec"]),
+                    int(r["ordinal"] or 0),
+                ])
+
+            for r in conn.execute(
+                f"""SELECT entry_id, id, type, original_name, stored_path, sha256, note,
+                           role_id, role_definition_revision_id,
+                           recognition_version, recognition_status, recognized_value,
+                           recognition_message, added_at
+                      FROM attachments
+                     WHERE entry_id IN ({placeholders})
+                     ORDER BY entry_id, added_at""",
+                chunk,
+            ).fetchall():
+                atts_by_entry[str(r["entry_id"])].append(r)
+
+            if has_ext_table:
+                for r in conn.execute(
+                    f"""SELECT owner_id, scheme_id, package_id, field_id, definition_revision_id, value_json
+                          FROM extension_values
+                         WHERE scope = 'entry' AND owner_id IN ({placeholders})
+                         ORDER BY owner_id, scheme_id, package_id, field_id""",
+                    chunk,
+                ).fetchall():
+                    exts_by_entry[str(r["owner_id"])].append([
+                        _opt_text(r["scheme_id"]),
+                        _opt_text(r["package_id"]),
+                        _opt_text(r["field_id"]),
+                        _opt_text(r["definition_revision_id"]),
+                        _opt_text(r["value_json"]),
+                    ])
+
+            if has_links_table and links_by_entry is not None:
+                for r in conn.execute(
+                    f"""SELECT entry_id, server_url, space_id, space_name, remote_entry_id,
+                               remote_revision, owner_user_id, owner_name, review_state,
+                               review_note, last_synced_at
+                          FROM hub_entry_links
+                         WHERE entry_id IN ({placeholders})""",
+                    chunk,
+                ).fetchall():
+                    links_by_entry[str(r["entry_id"])] = dict(r)
+
+        profiles_map: dict[str, tuple[str, str, str, bool]] = {}
+        for r in conn.execute("SELECT id, name, reviewer, is_default FROM profiles").fetchall():
+            pid = str(r["id"] or "")
+            profiles_map[pid] = (
+                pid,
+                str(r["name"] or ""),
+                str(r["reviewer"] or ""),
+                bool(r["is_default"]),
+            )
+
+        member_links_map: dict[str, str] = {}
+        if server_url and _has_table(conn, "hub_member_links"):
+            for r in conn.execute(
+                "SELECT profile_id, user_id FROM hub_member_links WHERE server_url = ?",
+                (server_url,),
+            ).fetchall():
+                member_links_map[str(r["profile_id"] or "")] = str(r["user_id"] or "")
+    except (sqlite3.Error, ValueError, TypeError):
+        return batch_entry_ids, {}, None
+
+    fp_map: dict[str, _BatchEntryFingerprint | None] = {}
+    for row in entry_rows:
+        eid = str(row["_be_entry_id"])
+        if row["_e_id"] is None:
+            fp_map[eid] = None
+            continue
+        if not has_ext_table and row["scheme_revision_id"]:
+            fp_map[eid] = None
+            continue
+
+        att_entries: list[list[Any]] = []
+        file_stats: list[tuple[Path, int, int, int]] = []
+        att_ok = True
+        for att in atts_by_entry[eid]:
+            stored_path = str(att["stored_path"] or "")
+            if not stored_path:
+                att_entries.append(["empty", _opt_text(att["id"]), _opt_text(att["type"])])
+                continue
+            sha = str(att["sha256"] or "").strip().lower()
+            if len(sha) != 64:
+                att_ok = False
+                break
+            file_path = attachments_dir / stored_path
+            st = _stat_attachment_file(file_path)
+            if st is None:
+                att_ok = False
+                break
+            file_stats.append((file_path, st[0], st[1], st[2]))
+            att_entries.append([
+                _opt_text(att["id"]),
+                _opt_text(att["type"]),
+                _opt_text(att["original_name"]),
+                stored_path,
+                sha,
+                _opt_text(att["note"]),
+                _opt_text(att["role_id"]),
+                _opt_text(att["role_definition_revision_id"]),
+                _opt_text(att["recognition_version"]),
+                _opt_text(att["recognition_status"]),
+                _opt_text(att["recognized_value"]),
+                _opt_text(att["recognition_message"]),
+                _opt_text(att["added_at"]),
+                st[0],
+                st[1],
+                st[2],
+            ])
+        if not att_ok:
+            fp_map[eid] = None
+            continue
+
+        pid = str(row["profile_id"] or "")
+        prof = profiles_map.get(pid) or (pid, "", "", False)
+        member_uid = member_links_map.get(pid, "") if pid else ""
+        material = [
+            1,
+            [
+                eid,
+                pid,
+                _opt_text(row["title"]),
+                _opt_text(row["invoice_no"]),
+                _opt_text(row["invoice_date"]),
+                _opt_text(row["seller"]),
+                _opt_text(row["seller_tax_id"]),
+                _opt_text(row["recognition_data"]),
+                _opt_text(row["recognition_version"]),
+                _opt_text(row["recognition_fingerprint"]),
+                _opt_text(row["total"]),
+                _opt_text(row["buyer_name"]),
+                _opt_text(row["buyer_tax_id"]),
+                _opt_text(row["category"]),
+                _opt_text(row["tags"]),
+                _opt_text(row["status"]),
+                _opt_text(row["check_status"]),
+                _opt_text(row["check_message"]),
+                _opt_text(row["source"]),
+                _opt_text(row["scheme_id"]),
+                _opt_text(row["scheme_revision_id"]),
+                _opt_text(row["created_at"]),
+                _opt_text(row["updated_at"]),
+                _opt_text(row["_batch_note"]),
+            ],
+            [prof[0], prof[1], prof[2], prof[3], member_uid],
+            fields_by_entry[eid],
+            items_by_entry[eid],
+            att_entries,
+            exts_by_entry[eid],
+        ]
+        encoded = json.dumps(
+            material, ensure_ascii=False, sort_keys=False, separators=(",", ":")
+        ).encode("utf-8")
+        fp_hex = hashlib.sha256(encoded).hexdigest()
+        fp_map[eid] = _BatchEntryFingerprint(fp_hex, tuple(file_stats))
+
+    return batch_entry_ids, fp_map, links_by_entry
+
+
 class HubBatchSyncManager:
     """Coordinates 1-to-1 batch<->space links and non-blocking near-realtime sync."""
 
@@ -771,6 +1059,10 @@ class HubBatchSyncManager:
         self._runtime: dict[str, dict[str, Any]] = {}
         self._discovery_due_at = 0.0
         self._discovery_error = ""
+        self._max_fingerprint_cache_entries = _MAX_FINGERPRINT_CACHE_ENTRIES
+        self._local_fingerprint_cache: OrderedDict[
+            tuple[str, str, str, str, str], _EntryFingerprintCacheRecord
+        ] = OrderedDict()
 
     @property
     def generation(self) -> int:
@@ -789,6 +1081,7 @@ class HubBatchSyncManager:
             self._queue.clear()
             self._queued_manual.clear()
             self._rerun_manual.clear()
+            self._local_fingerprint_cache.clear()
             worker = self._worker
             self._cond.notify_all()
         if worker is not None and worker is not threading.current_thread() and worker.is_alive():
@@ -864,6 +1157,76 @@ class HubBatchSyncManager:
         self._batch_epochs[batch_id] = nxt
         return nxt
 
+    def _cache_get_scope_locked(
+        self, server_url: str, user_id: str, space_id: str, batch_id: str
+    ) -> dict[str, _EntryFingerprintCacheRecord]:
+        return {
+            k[4]: v
+            for k, v in self._local_fingerprint_cache.items()
+            if k[0] == server_url and k[1] == user_id and k[2] == space_id and k[3] == batch_id
+        }
+
+    def _cache_invalidate_batch_locked(self, batch_id: str) -> None:
+        bid = str(batch_id or "")
+        for key in [k for k in self._local_fingerprint_cache if k[3] == bid]:
+            self._local_fingerprint_cache.pop(key, None)
+
+    def _cache_invalidate_entries_locked(
+        self, server_url: str, user_id: str, space_id: str, entry_ids: Iterable[str]
+    ) -> None:
+        eid_set = {str(eid or "") for eid in entry_ids if eid}
+        if not eid_set:
+            return
+        for key in [
+            k
+            for k in self._local_fingerprint_cache
+            if k[0] == server_url and k[1] == user_id and k[2] == space_id and k[4] in eid_set
+        ]:
+            self._local_fingerprint_cache.pop(key, None)
+
+    def _cache_touch_and_update_locked(
+        self,
+        *,
+        server_url: str,
+        user_id: str,
+        space_id: str,
+        batch_id: str,
+        account_epoch: int,
+        batch_epoch: int,
+        valid_eids: set[str] | None = None,
+        touched_eids: Iterable[str] = (),
+        updates: dict[str, _EntryFingerprintCacheRecord] | None = None,
+    ) -> None:
+        if (
+            self._stop_event.is_set()
+            or self._account_epoch != account_epoch
+            or self._batch_epochs.get(batch_id, 0) != batch_epoch
+        ):
+            return
+        if valid_eids is not None:
+            for key in [
+                k
+                for k in self._local_fingerprint_cache
+                if k[0] == server_url
+                and k[1] == user_id
+                and k[2] == space_id
+                and k[3] == batch_id
+                and k[4] not in valid_eids
+            ]:
+                self._local_fingerprint_cache.pop(key, None)
+        for eid in touched_eids:
+            key = (server_url, user_id, space_id, batch_id, eid)
+            if key in self._local_fingerprint_cache:
+                self._local_fingerprint_cache.move_to_end(key)
+        if updates:
+            for eid, rec in updates.items():
+                key = (server_url, user_id, space_id, batch_id, eid)
+                self._local_fingerprint_cache[key] = rec
+                self._local_fingerprint_cache.move_to_end(key)
+        limit = max(0, int(self._max_fingerprint_cache_entries))
+        while len(self._local_fingerprint_cache) > limit:
+            self._local_fingerprint_cache.popitem(last=False)
+
     # ------------------------------------------------------------------ Account & manual hooks
     def on_disconnected(self, conn: sqlite3.Connection) -> None:
         with self._lock:
@@ -875,6 +1238,7 @@ class HubBatchSyncManager:
             self._rerun_manual.clear()
             self._user_stop_requested.clear()
             self._runtime.clear()
+            self._local_fingerprint_cache.clear()
             old_client = self._worker_client
             self._worker_client = None
         if old_client is not None:
@@ -900,6 +1264,7 @@ class HubBatchSyncManager:
             self._rerun_manual.clear()
             self._user_stop_requested.clear()
             self._runtime.clear()
+            self._local_fingerprint_cache.clear()
             old_client = self._worker_client
             self._worker_client = None
         if old_client is not None:
@@ -926,7 +1291,9 @@ class HubBatchSyncManager:
             return
         with self._lock:
             for bid in batch_ids:
-                self._bump_batch_epoch_locked(str(bid))
+                bid_str = str(bid)
+                self._bump_batch_epoch_locked(bid_str)
+                self._cache_invalidate_batch_locked(bid_str)
 
     def on_manual_pull_applied(
         self,
@@ -960,6 +1327,15 @@ class HubBatchSyncManager:
                 + (result.get("status_updated_entry_ids") or [])
             )
         )
+        withdrawn_local_ids = [
+            str(w.get("local_entry_id") or "")
+            for w in (result.get("withdrawn_local") or [])
+            if w and w.get("local_entry_id")
+        ]
+        with self._lock:
+            self._cache_invalidate_entries_locked(
+                server_url, user_id, space_id, [*affected_ids, *withdrawn_local_ids]
+            )
         link_rows = {
             eid: hub_sync.get_hub_link(conn, eid)
             for eid in affected_ids
@@ -1066,6 +1442,13 @@ class HubBatchSyncManager:
     ) -> None:
         if not pushed_items:
             return
+        with self._lock:
+            self._cache_invalidate_entries_locked(
+                server_url,
+                user_id,
+                space_id,
+                [str(item.get("entry_id") or "") for item in pushed_items],
+            )
         conn = entries_repo.db.conn
         _c_ok, _c_url, _c_uid, _c_tok, cur_role = _read_hub_credentials(conn)
         links, pruned = _read_batch_links(conn)
@@ -1187,6 +1570,7 @@ class HubBatchSyncManager:
             _write_batch_links(conn, links, commit=True)
         with self._lock:
             self._bump_batch_epoch_locked(bid)
+            self._cache_invalidate_batch_locked(bid)
             self._user_stop_requested.discard(bid)
             if bid in self._queued_manual:
                 del self._queued_manual[bid]
@@ -1242,6 +1626,7 @@ class HubBatchSyncManager:
             _write_batch_links(conn, links, commit=True)
             with self._lock:
                 self._bump_batch_epoch_locked(bid)
+                self._cache_invalidate_batch_locked(bid)
                 self._user_stop_requested.discard(bid)
                 if bid in self._queued_manual and not self._queued_manual[bid]:
                     del self._queued_manual[bid]
@@ -1332,6 +1717,7 @@ class HubBatchSyncManager:
             rt = self._runtime.setdefault(bid, {})
             if self._running_batch == bid:
                 self._user_stop_requested.add(bid)
+                self._cache_invalidate_batch_locked(bid)
                 self._rerun_manual.pop(bid, None)
                 rt["stopping"] = True
                 rt["message"] = "正在完成当前条目，随后停止…"
@@ -1340,6 +1726,7 @@ class HubBatchSyncManager:
                 self._queue = deque((b, m) for b, m in self._queue if b != bid)
                 self._rerun_manual.pop(bid, None)
                 self._user_stop_requested.discard(bid)
+                self._cache_invalidate_batch_locked(bid)
                 rt["queued"] = False
                 rt["visible_syncing"] = False
                 rt["stopping"] = False
@@ -1556,6 +1943,7 @@ class HubBatchSyncManager:
 
         with self._lock:
             self._bump_batch_epoch_locked(bid)
+            self._cache_invalidate_batch_locked(bid)
             rt = self._runtime.setdefault(bid, {})
             rt.pop("report", None)
             rt["other_space_count"] = 0
@@ -1827,6 +2215,7 @@ class HubBatchSyncManager:
 
         with self._lock:
             self._bump_batch_epoch_locked(target_bid)
+            self._cache_invalidate_batch_locked(target_bid)
             rt = self._runtime.setdefault(target_bid, {})
             rt["next_due_at"] = 0.0 if enable_auto else time.monotonic() + self._interval_seconds
             rt["error_count"] = 0
@@ -2224,7 +2613,7 @@ class HubBatchSyncManager:
         suppressed_pull_conflicts: dict[str, dict] = {}
         local_digests_for_links: dict[str, str] = {}
 
-        if links_by_remote or pull_conflicts_cache:
+        if not force_manual and pull_conflicts_cache:
             worker_db, adapters, entries_repo, attachments_repo, _ = self._open_worker_repos()
             try:
                 for rid, cached_pc in pull_conflicts_cache.items():
@@ -2494,6 +2883,24 @@ class HubBatchSyncManager:
                     finally:
                         worker_db.close()
 
+                    pulled_eids = [
+                        *applied_imported_entry_ids,
+                        *applied_updated_entry_ids,
+                        *applied_status_entry_ids,
+                        *(
+                            str(w.get("local_entry_id") or "")
+                            for w in (pull_res.get("withdrawn_local") or [])
+                            if w and w.get("local_entry_id")
+                        ),
+                    ] if not local_changed_retry else [
+                        str(p.get("existing_entry_id") or "")
+                        for p in (preview.get("entries") or [])
+                        if p.get("existing_entry_id")
+                    ]
+                    if pulled_eids:
+                        with self._lock:
+                            self._cache_invalidate_entries_locked(server_url, user_id, space_id, pulled_eids)
+
                     if any(pulled_summary.values()):
                         self.bump_generation()
 
@@ -2508,6 +2915,9 @@ class HubBatchSyncManager:
         worker_db, adapters, entries_repo, attachments_repo, _ = self._open_worker_repos()
         try:
             conn = worker_db.conn
+            # Freeze a single SQLite WAL read snapshot across batch fingerprinting
+            # and any fallback _build_hub_entry_bundle calls in Phase 4.
+            conn.execute("BEGIN")
             # Refresh post-pull entry_sync_states ONLY when local content matches what remote holds.
             # Fresh imports record an imported_only baseline; merged entries that still retain
             # local-only edits (e.g. unpushed notes) must NOT be marked synced so Phase 4 pushes them.
@@ -2548,43 +2958,79 @@ class HubBatchSyncManager:
                     }
                 suppressed_conflicts.pop(eid, None)
 
-            links_by_remote_now = hub_sync._hub_link_by_remote(conn, server_url, space_id)
-            pull_conflict_meta = _load_entry_meta_map(
-                conn,
-                [str((pc or {}).get("local_entry_id") or "") for pc in new_pull_conflicts.values()]
-                + [str((links_by_remote_now.get(rid) or {}).get("entry_id") or "") for rid in new_pull_conflicts],
-            )
-            for conflict_rid, pc_info in new_pull_conflicts.items():
-                lnk = links_by_remote_now.get(conflict_rid)
-                pc_eid = str(lnk["entry_id"]) if lnk else str((pc_info or {}).get("local_entry_id") or "")
-                if pc_eid:
-                    pull_conflict_local_ids.add(pc_eid)
-                disp = pull_conflict_meta.get(pc_eid) or _entry_display_fields({})
-                report_items.append({
-                    "entry_id": pc_eid,
-                    "remote_entry_id": str(conflict_rid),
-                    **disp,
-                    "status": "pull_conflict",
-                    "message": str((pc_info or {}).get("message") or "双方均有修改，需核对共享变化"),
-                })
+            if new_pull_conflicts:
+                links_by_remote_now = hub_sync._hub_link_by_remote(conn, server_url, space_id)
+                pull_conflict_meta = _load_entry_meta_map(
+                    conn,
+                    [str((pc or {}).get("local_entry_id") or "") for pc in new_pull_conflicts.values()]
+                    + [str((links_by_remote_now.get(rid) or {}).get("entry_id") or "") for rid in new_pull_conflicts],
+                )
+                for conflict_rid, pc_info in new_pull_conflicts.items():
+                    lnk = links_by_remote_now.get(conflict_rid)
+                    pc_eid = str(lnk["entry_id"]) if lnk else str((pc_info or {}).get("local_entry_id") or "")
+                    if pc_eid:
+                        pull_conflict_local_ids.add(pc_eid)
+                    disp = pull_conflict_meta.get(pc_eid) or _entry_display_fields({})
+                    report_items.append({
+                        "entry_id": pc_eid,
+                        "remote_entry_id": str(conflict_rid),
+                        **disp,
+                        "status": "pull_conflict",
+                        "message": str((pc_info or {}).get("message") or "双方均有修改，需核对共享变化"),
+                    })
 
-            batch_entry_rows = conn.execute(
-                "SELECT entry_id FROM batch_entries WHERE batch_id = ? ORDER BY added_at, entry_id",
-                (batch_id,),
-            ).fetchall()
-            batch_entry_ids = [str(r["entry_id"]) for r in batch_entry_rows]
+            batch_entry_ids, fp_map, links_by_entry = _load_phase4_batch_snapshot(
+                conn, attachments_repo.data_root.attachments_dir, batch_id, server_url
+            )
+            with self._lock:
+                cached_scope = self._cache_get_scope_locked(server_url, user_id, space_id, batch_id)
 
             to_push: list[dict] = []
             locked_or_conflict_msgs: list[str] = []
             next_suppressed: dict[str, dict] = {}
             closed_space_pending = False
             unavailable_count = 0
+            fast_skipped_eids: list[str] = []
+            pending_cache_updates: dict[str, _EntryFingerprintCacheRecord] = {}
 
             for eid in batch_entry_ids:
                 if eid in pull_conflict_local_ids:
                     if eid in suppressed_conflicts:
                         next_suppressed[eid] = suppressed_conflicts[eid]
                     continue
+                lnk = links_by_entry.get(eid) if links_by_entry is not None else hub_sync.get_hub_link(conn, eid)
+                fp_info = fp_map.get(eid)
+                if (
+                    not force_manual
+                    and fp_info is not None
+                    and eid not in suppressed_conflicts
+                    and lnk is not None
+                    and lnk["server_url"] == server_url
+                    and lnk["space_id"] == space_id
+                    and lnk["remote_entry_id"]
+                    and lnk["review_state"] != "withdrawn"
+                ):
+                    rid = str(lnk["remote_entry_id"])
+                    rmeta = remote_meta_by_id.get(rid)
+                    prev = entry_sync_states.get(eid)
+                    cached_rec = cached_scope.get(eid)
+                    r_rev = int(rmeta.get("revision") or 0) if rmeta is not None else 0
+                    remote_snap_digest = str(rmeta.get("snapshot_digest") or "") if rmeta is not None else ""
+                    if (
+                        rmeta is not None
+                        and prev is not None
+                        and cached_rec is not None
+                        and cached_rec.fingerprint == fp_info.fingerprint
+                        and prev.get("bundle_digest") == cached_rec.bundle_digest
+                        and r_rev > 0
+                        and r_rev == int(lnk.get("remote_revision") or 0)
+                        and r_rev == int(prev.get("remote_revision") or 0)
+                        and bool(remote_snap_digest)
+                        and remote_snap_digest == cached_rec.snapshot_digest
+                    ):
+                        unchanged_count += 1
+                        fast_skipped_eids.append(eid)
+                        continue
                 try:
                     payload, snap, blob_files, profile_dict, ancestors, invoice_sha256 = hub_sync._build_hub_entry_bundle(
                         entries_repo, attachments_repo, eid, adapter_service=adapters, server_url=server_url
@@ -2604,7 +3050,6 @@ class HubBatchSyncManager:
                 b_digest = _bundle_sync_digest(
                     payload, snap, profile_dict, str(payload.get("invoice_no") or ""), invoice_sha256
                 )
-                lnk = hub_sync.get_hub_link(conn, eid)
                 if lnk and lnk["server_url"] == server_url and lnk["space_id"] != space_id:
                     if lnk["review_state"] != "withdrawn":
                         other_name = str(lnk.get("space_name") or "").strip()
@@ -2673,6 +3118,10 @@ class HubBatchSyncManager:
                         prev is None or prev.get("bundle_digest") == b_digest
                     ):
                         unchanged_count += 1
+                        if fp_info is not None and _file_stats_unchanged(fp_info.file_stats):
+                            pending_cache_updates[eid] = _EntryFingerprintCacheRecord(
+                                fp_info.fingerprint, b_digest, local_digest
+                            )
                         continue
                     if (
                         prev is not None
@@ -2681,6 +3130,10 @@ class HubBatchSyncManager:
                         and (not remote_snap_digest or local_digest == remote_snap_digest or prev.get("imported_only"))
                     ):
                         unchanged_count += 1
+                        if fp_info is not None and _file_stats_unchanged(fp_info.file_stats):
+                            pending_cache_updates[eid] = _EntryFingerprintCacheRecord(
+                                fp_info.fingerprint, b_digest, local_digest
+                            )
                         continue
                     if rmeta.get("review_state") == "locked" and user_role != "admin":
                         next_suppressed[eid] = {
@@ -2743,6 +3196,11 @@ class HubBatchSyncManager:
                             "message": "共享批次已截止，无法上传新修改",
                         })
                         continue
+                    stable_fp = (
+                        fp_info.fingerprint
+                        if (fp_info is not None and _file_stats_unchanged(fp_info.file_stats))
+                        else ""
+                    )
                     to_push.append({
                         "entry_id": eid,
                         "remote_entry_id": rid,
@@ -2755,6 +3213,7 @@ class HubBatchSyncManager:
                         "invoice_sha256": invoice_sha256,
                         "bundle_digest": b_digest,
                         "local_digest": local_digest,
+                        "fingerprint": stable_fp,
                         "display": disp,
                     })
                 else:
@@ -2786,6 +3245,11 @@ class HubBatchSyncManager:
                             "message": "共享批次已截止，无法上传新修改",
                         })
                         continue
+                    stable_fp = (
+                        fp_info.fingerprint
+                        if (fp_info is not None and _file_stats_unchanged(fp_info.file_stats))
+                        else ""
+                    )
                     to_push.append({
                         "entry_id": eid,
                         "remote_entry_id": "",
@@ -2798,9 +3262,26 @@ class HubBatchSyncManager:
                         "invoice_sha256": invoice_sha256,
                         "bundle_digest": b_digest,
                         "local_digest": local_digest,
+                        "fingerprint": stable_fp,
                         "display": disp,
                     })
+
+            if not cancel_check():
+                with self._lock:
+                    self._cache_touch_and_update_locked(
+                        server_url=server_url,
+                        user_id=user_id,
+                        space_id=space_id,
+                        batch_id=batch_id,
+                        account_epoch=account_epoch,
+                        batch_epoch=batch_epoch,
+                        valid_eids=set(batch_entry_ids),
+                        touched_eids=fast_skipped_eids,
+                        updates=pending_cache_updates,
+                    )
         finally:
+            if worker_db.conn.in_transaction:
+                worker_db.conn.rollback()
             worker_db.close()
 
         # Phase 5: Upload changed entries (each entry commits with its original sent snapshot).
@@ -3015,6 +3496,23 @@ class HubBatchSyncManager:
                         "bundle_digest": item["bundle_digest"],
                         "remote_revision": new_rev,
                     }
+                    if item.get("fingerprint"):
+                        with self._lock:
+                            self._cache_touch_and_update_locked(
+                                server_url=server_url,
+                                user_id=user_id,
+                                space_id=space_id,
+                                batch_id=batch_id,
+                                account_epoch=account_epoch,
+                                batch_epoch=batch_epoch,
+                                updates={
+                                    eid: _EntryFingerprintCacheRecord(
+                                        item["fingerprint"],
+                                        item["bundle_digest"],
+                                        item["local_digest"],
+                                    )
+                                },
+                            )
                     next_suppressed.pop(eid, None)
                     publish_live_report()
 

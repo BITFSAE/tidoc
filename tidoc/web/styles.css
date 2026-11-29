@@ -979,7 +979,7 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .entry-paid.muted { color: var(--ink-faint); font-style: italic; }
 .entry-detail-action { width: 100%; margin-top: 5px; }
 .entry-inline-actions { display: grid; grid-template-columns: repeat(2, minmax(42px, 1fr)); gap: 4px; }
-.entry-inline-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+.entry-inline-actions > :first-child:nth-last-child(odd) { grid-column: 1 / -1; }
 .entry-inline-actions .entry-detail-action { width: auto; margin-top: 0; }
 .detail-label-short { display: none; }
 @container entrycard (max-width: 640px) {

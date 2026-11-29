@@ -1891,7 +1891,7 @@ function entryCard(e) {
   right.innerHTML = `
     <div class="entry-total">${fmtMoney(e.total)}</div>
     ${paidDiff ? `<div class="entry-paid diff">实付 <b>${fmtMoney(paidCur)}</b><span>差异</span></div>` : ''}
-    <div class="entry-inline-actions with-detail">${commonActions}${detailAction}${showPhysicalAction ? physicalAction : ''}</div>`;
+    <div class="entry-inline-actions with-detail">${detailAction}${commonActions}${showPhysicalAction ? physicalAction : ''}</div>`;
   right.querySelectorAll('[data-card-action]').forEach((b) => {
     b.onclick = async (ev) => {
       ev.stopPropagation();

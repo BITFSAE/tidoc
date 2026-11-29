@@ -711,8 +711,8 @@ def test_deleting_export_job_record_leaves_output_files_for_explicit_api_cleanup
     assert artifact.read_bytes()==b'export'
 
 
-def _simulate_bitfsae_package_1_0_0(api):
-    """把数据库里的内置 BITFSAE 包改回 1.0.0（查验单必需），模拟用旧版软件建出的数据。"""
+def _simulate_bitfsae_package_1_0_0(api, *, version='1.0.0'):
+    """把数据库里的内置 BITFSAE 包改回旧版（查验单必需），模拟用旧版软件建出的数据。"""
     import json as _json
     conn = api.db.conn
     scheme = next(s for s in api.adapters.list_schemes() if s['package_id'] == 'org.bitfsae.reimbursement')
@@ -721,20 +721,25 @@ def _simulate_bitfsae_package_1_0_0(api):
     package_def = _json.loads(conn.execute('SELECT definition_json FROM adapter_packages WHERE content_hash=?', (package_hash,)).fetchone()[0])
     revision_def = _json.loads(conn.execute('SELECT definition_json FROM scheme_revisions WHERE revision_id=?', (revision,)).fetchone()[0])
     for definition in (package_def, revision_def):
-        definition['manifest']['package_version'] = '1.0.0'
+        definition['manifest']['package_version'] = version
         for role in definition['materials']:
-            if role['id'] == 'inspection_pdf':
+            if role['id'] in ('inspection_pdf', 'payment_screenshot'):
                 role['min_count'] = 1
+        definition['rules'] = [
+            {'id': 'paid_required', 'stage': 'complete', 'when': {'field': 'invoice.total', 'op': 'present'},
+             'require': [{'field': 'entry.paid_amount'}], 'message': '请确认实付金额。', 'severity': 'required'},
+        ]
     # 包和修订平时不可改；这里是在模拟旧版数据，临时去掉保护（重新启动时会自动重建）。
     conn.execute('DROP TRIGGER IF EXISTS immutable_adapter_package')
     conn.execute('DROP TRIGGER IF EXISTS immutable_revision')
     conn.execute('PRAGMA defer_foreign_keys=ON')
-    conn.execute("UPDATE adapter_packages SET content_hash='old-bitfsae-1.0.0',package_version='1.0.0',definition_json=? WHERE content_hash=?",
-                 (_json.dumps(package_def, ensure_ascii=False), package_hash))
+    old_hash = f'old-bitfsae-{version}'
+    conn.execute("UPDATE adapter_packages SET content_hash=?,package_version=?,definition_json=? WHERE content_hash=?",
+                 (old_hash, version, _json.dumps(package_def, ensure_ascii=False), package_hash))
     from tidoc.adapters.resolver import revision_hash
     old_revision = revision_hash(revision_def)  # 旧数据里的修订编号是旧内容的摘要
-    conn.execute("UPDATE scheme_revisions SET content_hash='old-bitfsae-1.0.0',definition_json=?,revision_id=? WHERE revision_id=?",
-                 (_json.dumps(revision_def, ensure_ascii=False), old_revision, revision))
+    conn.execute("UPDATE scheme_revisions SET content_hash=?,definition_json=?,revision_id=? WHERE revision_id=?",
+                 (old_hash, _json.dumps(revision_def, ensure_ascii=False), old_revision, revision))
     conn.execute('UPDATE scheme_revision_links SET revision_id=? WHERE revision_id=?', (old_revision, revision))
     conn.execute('UPDATE schemes SET current_revision_id=? WHERE current_revision_id=?', (old_revision, revision))
     conn.commit()
@@ -754,9 +759,80 @@ def test_existing_builtin_scheme_picks_up_the_new_package_defaults_on_upgrade(tm
     scheme_id = _simulate_bitfsae_package_1_0_0(first)
     assert _inspection_min_count(first, scheme_id) == ('1.0.0', {'invoice': 1, 'payment_screenshot': 1, 'physical_image': 0, 'inspection_pdf': 1, 'other': 0})
     first.db.close()
-    upgraded = Api(tmp_path / 'data')  # 重新启动：内置包已是 1.0.1，查验单不再必需
+    upgraded = Api(tmp_path / 'data')  # 重新启动：内置包已是 1.0.3，查验单与车票扩展材料按新默认处理
     version, minimums = _inspection_min_count(upgraded, scheme_id)
-    assert version == '1.0.1' and minimums['inspection_pdf'] == 0
+    assert version == '1.0.3' and minimums['inspection_pdf'] == 0
+    upgraded.db.close()
+
+
+def test_existing_builtin_1_0_2_with_different_contents_upgrades_to_1_0_3(tmp_path):
+    from tidoc.api import Api
+    first = Api(tmp_path / 'data')
+    scheme = next(s for s in first.adapters.list_schemes() if s['package_id'] == 'org.bitfsae.reimbursement')
+    first.adapters.complete_adapter_setup(scheme['id'])
+    scheme_id = _simulate_bitfsae_package_1_0_0(first, version='1.0.2')
+    assert _inspection_min_count(first, scheme_id)[0] == '1.0.2'
+    first.db.close()
+    upgraded = Api(tmp_path / 'data')
+    version, minimums = _inspection_min_count(upgraded, scheme_id)
+    assert version == '1.0.3' and minimums['payment_screenshot'] == 0
+    upgraded.db.close()
+
+
+def test_active_railway_entries_from_pre_1_0_3_upgrade_and_drop_paid_requirement(tmp_path):
+    from decimal import Decimal
+    from tidoc.api import Api
+    from tidoc.engine import ParsedInvoice
+    first = Api(tmp_path / 'data')
+    scheme = next(s for s in first.adapters.list_schemes() if s['package_id'] == 'org.bitfsae.reimbursement')
+    first.adapters.complete_adapter_setup(scheme['id'])
+    scheme_id = _simulate_bitfsae_package_1_0_0(first, version='1.0.2')
+    old_rev = first.adapters.get_scheme(scheme_id)['current_revision_id']
+    owner = first.profiles.create('测试人', '王老师')
+    rail_active = first.entries.create(
+        owner['id'], title='北京理工大学',
+        parsed=ParsedInvoice(invoice_no='269990001', invoice_date='2026-11-27', total=Decimal('100.00'),
+                             buyer_name='北京理工大学', invoice_type='railway',
+                             railway={'passenger_name': '张三', 'business_type': 'sale'}),
+        scheme_id=scheme_id, scheme_revision_id=old_rev,
+    )
+    rail_archived = first.entries.create(
+        owner['id'], title='北京理工大学',
+        parsed=ParsedInvoice(invoice_no='269990002', invoice_date='2026-11-27', total=Decimal('100.00'),
+                             buyer_name='北京理工大学', invoice_type='railway',
+                             railway={'passenger_name': '李四', 'business_type': 'sale'}),
+        scheme_id=scheme_id, scheme_revision_id=old_rev,
+    )
+    gen_active = first.entries.create(
+        owner['id'], title='北京理工大学',
+        parsed=ParsedInvoice(invoice_no='269990003', invoice_date='2026-11-27', total=Decimal('100.00'),
+                             buyer_name='北京理工大学', invoice_type='general'),
+        scheme_id=scheme_id, scheme_revision_id=old_rev,
+    )
+    for eid in (rail_active, rail_archived, gen_active):
+        first.db.conn.execute(
+            "INSERT INTO attachments(id,entry_id,type,role_id,original_name,stored_path,added_at) VALUES(?,?,?,?,?,?,?)",
+            (f'att-{eid}', eid, 'invoice_pdf', 'invoice', 'ticket.pdf', f'{eid}/ticket.pdf', '2026-11-27T00:00:00'),
+        )
+        first.entries.recompute_status(eid, commit=False)
+    first.batches.create('旧车票批次', entry_ids=[rail_archived])
+    archived_batch = first.batches.list()[0]
+    first.batches.set_archived(archived_batch['id'])
+    first.db.conn.commit()
+    assert first.entries.get(rail_active)['paid_required'] is True
+    assert first.entries.get(rail_active)['status'] == 'partial'
+    first.db.close()
+
+    upgraded = Api(tmp_path / 'data')
+    new_rev = upgraded.adapters.get_scheme(scheme_id)['current_revision_id']
+    migrated = upgraded.entries.get(rail_active)
+    assert migrated['scheme_revision_id'] == new_rev
+    assert migrated['paid_required'] is False
+    assert migrated['status'] == 'complete'
+    assert {r['id']: r['required'] for r in migrated['material_roles']}['payment_screenshot'] is False
+    # 已归档铁路条目与普通发票继续保持原有修订。
+    assert upgraded.entries.get(rail_archived)['scheme_revision_id'] == old_rev
+    assert upgraded.entries.get(gen_active)['scheme_revision_id'] == old_rev
     upgraded.db.close()
 
 
@@ -772,9 +848,10 @@ def test_upgrade_keeps_what_the_user_changed_and_only_rebases_the_rest(tmp_path)
     first.db.close()
     upgraded = Api(tmp_path / 'data')
     version, minimums = _inspection_min_count(upgraded, scheme_id)
-    assert version == '1.0.1'
+    assert version == '1.0.3'
     assert minimums['physical_image'] == 1      # 用户自己打开的要求保留
     assert minimums['inspection_pdf'] == 0      # 没动过的跟随新的包默认值
+    assert upgraded.adapters.requirements_of(upgraded.adapters.get_scheme(scheme_id)['definition'])['payment_screenshot'] is True
     upgraded.db.close()
 
 

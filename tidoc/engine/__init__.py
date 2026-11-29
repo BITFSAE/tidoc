@@ -4,6 +4,8 @@ from .models import (
     CHECK_BLOCKED,
     CHECK_PASS,
     CHECK_WARNING,
+    INVOICE_TYPE_GENERAL,
+    INVOICE_TYPE_RAILWAY,
     CheckIssue,
     CheckResult,
     FieldCheck,
@@ -28,7 +30,14 @@ from .validator import (
     title_profiles,
 )
 
-_PARSER_EXPORTS = {"clean_item_name", "parse_xml", "parse_pdf", "parse_aspose_xml", "parse_invoice_files"}
+_PARSER_EXPORTS = {
+    "clean_item_name",
+    "parse_xml",
+    "parse_pdf",
+    "parse_aspose_xml",
+    "parse_invoice_files",
+    "parse_railway_xml",
+}
 
 
 def __getattr__(name):
@@ -42,6 +51,8 @@ __all__ = [
     "CHECK_BLOCKED",
     "CHECK_PASS",
     "CHECK_WARNING",
+    "INVOICE_TYPE_GENERAL",
+    "INVOICE_TYPE_RAILWAY",
     "CheckIssue",
     "CheckResult",
     "FieldCheck",
@@ -59,6 +70,7 @@ __all__ = [
     "parse_pdf",
     "parse_aspose_xml",
     "parse_invoice_files",
+    "parse_railway_xml",
     "check_invoice",
     "SUPPORTED_TITLES",
     "EXPECTED_BUYER_TAX_IDS",

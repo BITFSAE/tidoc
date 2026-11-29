@@ -193,6 +193,67 @@ def test_material_pdf_all_custom_roles_layout_a4_and_original_unchanged(tmp_path
         render_pdf_bundle(context(),{'pdf':{'include_roles':['custom:test:contract']}},[{'entry_id':'one','role_id':'custom:test:contract','path':'unsupported.txt'}],root,tmp_path/'invalid.pdf')
 
 
+def test_legacy_page_size_a4_keeps_full_page_fit_without_explicit_page_layout(tmp_path):
+    """旧方案只写 page_size=a4 时保持原来的铺满 A4 行为，不被新的 1 格拼版边距改变。"""
+    from pypdf import PdfReader
+    from reportlab.pdfgen import canvas
+    from tidoc_print.pdf_merge import render_pdf_bundle
+
+    root=tmp_path/'materials';root.mkdir()
+    invoice=root/'invoice.pdf';c=canvas.Canvas(str(invoice),pagesize=(300,400));c.drawString(20,300,'INVOICE');c.save()
+    resources=[{'id':'invoice','entry_id':'one','role_id':'invoice','path':'invoice.pdf'}]
+    out=render_pdf_bundle(context(),{'pdf':{'include_roles':['invoice'],'page_size':'a4','numbering':True}},resources,root,tmp_path/'legacy.pdf')
+    page=PdfReader(out).pages[0]
+    assert abs(float(page.mediabox.width)-595.275)<1 and abs(float(page.mediabox.height)-841.89)<1
+    baselines=[]
+    def visit(text,cm,tm,font,size):
+        if text.strip():
+            baselines.append((text.strip(),tm[5]))
+    page.extract_text(visitor_text=visit)
+    # 7mm 基线是旧路径的页脚位置；新拼版路径用 5.5mm。
+    assert any(label.startswith('No.') and baseline>18 for label,baseline in baselines)
+    # 明确选择原尺寸时，覆盖旧方案的 A4 默认值。
+    original=render_pdf_bundle(context(),{'pdf':{'include_roles':['invoice'],'page_size':'a4','page_layout':'preserve','numbering':False}},resources,root,tmp_path/'original.pdf')
+    assert tuple(float(v) for v in PdfReader(original).pages[0].mediabox[2:]) == (300, 400)
+
+
+@pytest.mark.parametrize('rotation', [0, 90, 180, 270])
+def test_pdf_imposition_preserves_visible_crop_and_rotation(tmp_path, rotation):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import RectangleObject
+    from reportlab.pdfgen import canvas
+    from tidoc_print.pdf_merge import render_pdf_bundle
+
+    raw=tmp_path/'raw.pdf'
+    c=canvas.Canvas(str(raw),pagesize=(400,240));c.drawString(150,70,'CENTER');c.save()
+    page=PdfReader(raw).pages[0]
+    page.cropbox=RectangleObject((100,20,200,120))
+    page.rotate(rotation)
+    invoice=tmp_path/'invoice.pdf'
+    writer=PdfWriter();writer.add_page(page);writer.write(invoice)
+    before=invoice.read_bytes()
+    out=render_pdf_bundle(context(),{'pdf':{'include_roles':['invoice'],'page_layout':'a4_landscape_1','numbering':False}},
+        [{'id':'invoice','entry_id':'one','role_id':'invoice','path':'invoice.pdf'}],tmp_path,tmp_path/'imposed.pdf')
+    sheet=PdfReader(out).pages[0]
+    text_positions=[]
+    def visit(text,cm,tm,font,size):
+        if text.strip() == 'CENTER':
+            text_positions.append((cm[0]*tm[4]+cm[2]*tm[5]+cm[4],cm[1]*tm[4]+cm[3]*tm[5]+cm[5],cm[0],cm[1]))
+    sheet.extract_text(visitor_text=visit)
+    assert len(text_positions) == 1
+    x,y,a,b=text_positions[0]
+    # 可见区域中心仍在输出页中心，文字方向随源页面旋转，不能丢掉旋转或按不可见区域缩放。
+    assert x == pytest.approx(float(sheet.mediabox.width)/2,abs=0.01)
+    assert y == pytest.approx(float(sheet.mediabox.height)/2,abs=0.01)
+    if rotation in (0,180):
+        assert b == pytest.approx(0,abs=0.001)
+        assert (a > 0) == (rotation == 0)
+    else:
+        assert a == pytest.approx(0,abs=0.001)
+        assert (b < 0) == (rotation == 90)
+    assert invoice.read_bytes() == before
+
+
 def test_adapter_and_print_catalogs_share_types_and_extension_aliases():
     from tidoc.adapters.registry import FIELD_CATALOG, FILENAME_FIELDS, field_catalog
     from tidoc_print.context import filename_field_catalog, format_filename

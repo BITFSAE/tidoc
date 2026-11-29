@@ -30,8 +30,14 @@ tidoc/web 前端接到真实的 Api 上，再用无界面的 Chrome 或 Edge 按
 - status-views.png                            工具条、批次、状态视图和统计条
 - grouped-entries.png                         按报账人分组的通栏标题与批次统计
 - import-preview.png                          批量导入预览，含 XML+PDF、只有 PDF、付款截图和查验单
+- railway-groups.png                          按乘车人分组的铁路客票列表
+- railway-routes.png                          按城市方向分组的往返车票
+- railway-detail.png / railway-refund.png       铁路客票与退票费详情
 - hub-entries.png / hub-pull-preview.png       共享条目列表与拉取预览
 - hub-upload-stopped.png                      停止上传后的进度与继续操作
+
+`railway-routes-narrow.png`（740 像素窄窗）和 `railway-routes-dark.png`（深色主题）只用于视检，
+默认不生成；需要时用 `--only` 指定，并用 `--out output/…` 放到不参与文档的目录。
 
 另生成 docs/public/og-image.png（1200×630，见 og.py），内容取自本次的深色主界面图。
 
@@ -131,6 +137,16 @@ SHOTS = [
     Shot("status-views", scene="status-views", kind="isolate", full_width=True),
     Shot("grouped-entries", scene="grouped-entries", lossless=True),
     Shot("import-preview", scene="import-preview", kind="dialog", expect_width=880, size=(1200, 1600)),
+    Shot("railway-groups", scene="railway-groups", size=(1200, 1000), lossless=True),
+    Shot("railway-routes", scene="railway-routes", size=(1200, 1000), lossless=True),
+    Shot("railway-detail", scene="railway-detail", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
+    Shot("railway-refund", scene="railway-refund", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
+]
+
+# 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
+INSPECT_SHOTS = [
+    Shot("railway-routes-narrow", scene="railway-routes", size=(740, 1100), lossless=True),
+    Shot("railway-routes-dark", "dark", scene="railway-routes", size=(1200, 1000), lossless=True),
 ]
 
 HUB_SHOTS = [
@@ -232,11 +248,12 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="重新生成文档站界面截图和分享图")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="输出目录，默认 docs/public/images")
     parser.add_argument("--chrome", help="Chrome 或 Edge 可执行文件路径")
-    parser.add_argument("--only", nargs="+", choices=[shot.name for shot in SHOTS + HUB_SHOTS], help="只生成指定的图")
+    parser.add_argument("--only", nargs="+", choices=[shot.name for shot in SHOTS + HUB_SHOTS + INSPECT_SHOTS], help="只生成指定的图")
     parser.add_argument("--no-og", action="store_true", help="不重新生成 docs/public/og-image.png")
     args = parser.parse_args(argv)
     chrome = find_chrome(args.chrome)
-    shots = [shot for shot in SHOTS + HUB_SHOTS if shot.name in args.only] if args.only else SHOTS + [
+    all_shots = SHOTS + HUB_SHOTS + INSPECT_SHOTS
+    shots = [shot for shot in all_shots if shot.name in args.only] if args.only else SHOTS + [
         shot for shot in HUB_SHOTS if shot.name in {"hub-entries", "hub-pull-preview", "hub-upload-stopped"}
     ]
 
@@ -256,7 +273,7 @@ def main(argv: list[str] | None = None) -> None:
 
         print("写入虚构数据…")
         server = None
-        if any(shot not in HUB_SHOTS for shot in shots):
+        if any(shot not in HUB_SHOTS and not shot.scene.startswith("railway-") for shot in shots):
             api = Api(str(temp / "data"))
             # 关闭自动检查更新，截图过程不联网。
             api.set_app_preference("tidoc.update.autoCheck", "0")
@@ -266,6 +283,15 @@ def main(argv: list[str] | None = None) -> None:
             import_paths = data.seed_import_preview(temp / "import") if any(shot.scene == "import-preview" for shot in shots) else []
             server = make_server(api, SPRITE_TITLES, SPRITE_HEIGHTS, SPRITE_WIDTH,
                                  bindle_path=bindle_path, bindle_batch_paths=bindle_batch_paths, import_paths=import_paths)
+        railway_server = None
+        if any(shot.scene.startswith('railway-') for shot in shots):
+            from . import railway_data
+
+            railway_api = Api(str(temp / 'railway-data'))
+            railway_api.set_app_preference('tidoc.update.autoCheck', '0')
+            data.seed(railway_api, temp / 'railway-files')
+            railway_data.seed(railway_api, temp / 'railway-files')
+            railway_server = make_server(railway_api, SPRITE_TITLES, SPRITE_HEIGHTS, SPRITE_WIDTH)
         # 首次使用：另一个空数据目录，前端会自己打开「选择报账方案」。
         first_run_server = None
         if any(shot.scene == "first-run" for shot in shots):
@@ -275,7 +301,8 @@ def main(argv: list[str] | None = None) -> None:
         args.out.mkdir(parents=True, exist_ok=True)
         try:
             for shot in shots:
-                target = nullcontext(first_run_server if shot.scene == "first-run" else server)
+                target = nullcontext(railway_server if shot.scene.startswith('railway-')
+                                     else first_run_server if shot.scene == "first-run" else server)
                 if shot in HUB_SHOTS:
                     from . import hub_scenes
 
@@ -303,6 +330,8 @@ def main(argv: list[str] | None = None) -> None:
                 server.shutdown()
             if first_run_server is not None:
                 first_run_server.shutdown()
+            if railway_server is not None:
+                railway_server.shutdown()
 
     if not args.no_og:
         dark = args.out / "main-overview-dark.png"

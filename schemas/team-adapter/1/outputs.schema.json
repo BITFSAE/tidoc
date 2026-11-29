@@ -105,6 +105,17 @@
                   "a4"
                 ]
               },
+              "page_layout": {
+                "enum": [
+                  "preserve",
+                  "a4_portrait_1",
+                  "a4_portrait_2",
+                  "a4_portrait_4",
+                  "a4_landscape_1",
+                  "a4_landscape_2",
+                  "a4_landscape_4"
+                ]
+              },
               "margin_mm": {
                 "type": "number",
                 "minimum": 0,

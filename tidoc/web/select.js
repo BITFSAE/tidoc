@@ -52,16 +52,18 @@
 
   // ------------------------------------------------------------------ 触发器
   function optionsOf(select) {
-    return [...select.options].map((option) => ({
-      value: option.value,
-      // option.textContent 对 HTML 实体（如 &amp;）不解码，和原生显示不一致
-      label: decode(option.innerHTML).replace(/\s+/g, ' ').trim(),
-    }));
+    return [...select.options]
+      .filter((option) => !option.hidden && !option.disabled)
+      .map((option) => ({
+        value: option.value,
+        // option.textContent 对 HTML 实体（如 &amp;）不解码，和原生显示不一致
+        label: decode(option.innerHTML).replace(/\s+/g, ' ').trim(),
+      }));
   }
 
   function currentLabel(record) {
     const option = record.select.selectedIndex >= 0 ? record.select.options[record.select.selectedIndex] : null;
-    if (!option) {
+    if (!option || option.hidden) {
       return record.options[0] ? record.options[0].label : '—';
     }
     return decode(option.innerHTML).replace(/\s+/g, ' ').trim() || '—';

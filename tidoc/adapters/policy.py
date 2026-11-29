@@ -163,6 +163,28 @@ def evaluate_condition(condition: dict, context: dict, stage='complete', definit
     return _eval(condition, context, allowed, catalog=catalog)
 
 
+def entry_requirements(definition: dict, context: dict) -> tuple[frozenset[str], bool]:
+    """Return (required_material_role_ids, paid_amount_required) for one entry at complete stage."""
+    required_roles = {
+        role['id'] for role in definition.get('materials', [])
+        if (role.get('min_count') or 0) > 0
+    }
+    paid_required = False
+    catalog = field_catalog(definition)
+    allowed = RULE_COMPLETE_FIELDS | frozenset(k for k in catalog if k.startswith('entry.fields.'))
+    for rule in definition.get('rules', []):
+        if rule.get('stage') != 'complete' or rule.get('severity', 'required') != 'required':
+            continue
+        if _eval(rule.get('when', {}), context, allowed, catalog=catalog) is False:
+            continue
+        for req in rule.get('require', []):
+            if req.get('material') and req.get('min_count', 1) > 0:
+                required_roles.add(req['material'])
+            elif req.get('field') in ('entry.paid_amount', 'invoice.paid_amount'):
+                paid_required = True
+    return frozenset(required_roles), paid_required
+
+
 def evaluate_policy(definition: dict, context: dict, material_counts: dict, stage='complete') -> list[dict]:
     """Evaluate complete-stage requirements or requirements relevant to this export."""
     results = []

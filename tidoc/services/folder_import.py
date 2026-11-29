@@ -19,6 +19,11 @@ from pypdf.errors import DependencyError, PyPdfError
 from xml.etree.ElementTree import ParseError
 
 from ..engine.parser import parse_invoice_files
+from ..engine.railway import (
+    REPRINTED_RAILWAY_PDF_ERROR,
+    extract_railway_from_pdf_path,
+    looks_like_reprinted_railway_pdf,
+)
 from .proc import hidden_window_options
 
 _IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
@@ -107,8 +112,7 @@ def _looks_like_invoice_pdf_text(text: str) -> bool:
     return sum(1 for marker in invoice_markers if marker in compact) >= 2
 
 
-def _pdf_attachment_type(path: Path) -> str:
-    probe = _pdf_probe_text(path)
+def _pdf_type_from_probe(path: Path, probe: str) -> str:
     if any(k in probe for k in _INSPECTION_KEYWORDS) or "inv-veri.chinatax" in probe.lower():
         return "inspection_pdf"
     if _looks_like_invoice_pdf_text(probe):
@@ -120,13 +124,29 @@ def _pdf_attachment_type(path: Path) -> str:
     return "invoice_pdf"
 
 
+def _pdf_attachment_type(path: Path) -> str:
+    """按内容与文件名推测 PDF 类型；分类只是建议，读不出来时按文件名给出最可能的类型。"""
+    try:
+        if extract_railway_from_pdf_path(path) is not None:
+            return "invoice_pdf"
+    except (OSError, ValueError, PyPdfError, DependencyError, ParseError):
+        pass
+    return _pdf_type_from_probe(path, _pdf_probe_text(path))
+
+
 def classify_pdf_attachment_type(path: str | Path) -> str:
     return _pdf_attachment_type(Path(path))
 
 
 def extract_pdf_invoice_no(path: str | Path) -> str:
     path = Path(path)
-    probe = _pdf_probe_text(Path(path))
+    try:
+        railway = extract_railway_from_pdf_path(path)
+    except (OSError, ValueError, PyPdfError, DependencyError, ParseError):
+        railway = None
+    if railway is not None:
+        return railway.invoice_no
+    probe = _pdf_probe_text(path)
     invoice_no = _invoice_no_from_text(probe)
     if invoice_no:
         return invoice_no
@@ -377,7 +397,8 @@ def _macos_ocr_pdf_crop(page, rect, crop_x, crop_top, crop_w, crop_h, scale: flo
     return "\n".join(lines)
 
 
-def _pdf_probe_text(path: Path) -> str:
+def _pdf_page_text(path: Path) -> str:
+    """读取首页文本与元数据；只用于判断文件类型与发票号。"""
     try:
         from pypdf import PdfReader
 
@@ -403,6 +424,16 @@ def _pdf_probe_text(path: Path) -> str:
         return ""
 
 
+def _pdf_probe_text(path: Path) -> str:
+    try:
+        railway = extract_railway_from_pdf_path(path)
+        if railway is not None:
+            return f"电子发票（铁路电子客票）\n发票号码：{railway.invoice_no}\n开票日期：{railway.invoice_date}"
+    except (OSError, ValueError, PyPdfError, DependencyError):
+        return ""
+    return _pdf_page_text(path)
+
+
 def _pdf_invoice_numbers(path: Path) -> set[str]:
     """Return distinct invoice numbers represented by a PDF.
 
@@ -411,6 +442,9 @@ def _pdf_invoice_numbers(path: Path) -> set[str]:
     run in the document: bank accounts can also be 20 digits long.
     """
     try:
+        railway = extract_railway_from_pdf_path(path)
+        if railway is not None:
+            return {railway.invoice_no} if railway.invoice_no else set()
         from pypdf import PdfReader
 
         reader = PdfReader(path)
@@ -454,6 +488,8 @@ def _match_xml(pdf: dict, xmls: list[dict], used: set[int]) -> int | None:
     for idx, xml in enumerate(xmls):
         if idx in used:
             continue
+        if pdf_no and xml.get("invoice_no") and xml["invoice_no"] != pdf_no:
+            continue
         xml_stem = _normalize_stem(Path(xml["path"]))
         if (
             _is_informative_stem(xml_stem)
@@ -492,6 +528,18 @@ def _scan_file_paths(file_paths: list[Path]) -> dict:
         suffix = entry.suffix.lower()
         if suffix == ".pdf":
             total += 1
+            try:
+                railway = extract_railway_from_pdf_path(entry)
+            except (OSError, ValueError, PyPdfError, DependencyError, ParseError):
+                ignored.append(_file_info(entry, "other", warning="PDF 文件无法读取或原始数据不完整，请重新获取原文件。"))
+                continue
+            if railway is not None:
+                pdfs.append(_file_info(entry, "invoice_pdf", railway.invoice_no))
+                continue
+            probe = _pdf_page_text(entry)
+            if looks_like_reprinted_railway_pdf(probe):
+                ignored.append(_file_info(entry, "other", warning=REPRINTED_RAILWAY_PDF_ERROR))
+                continue
             probe_invoice_nos = _pdf_invoice_numbers(entry)
             if len(probe_invoice_nos) > 1:
                 ignored.append(_file_info(
@@ -500,15 +548,21 @@ def _scan_file_paths(file_paths: list[Path]) -> dict:
                     warning=f"这个 PDF 包含 {len(probe_invoice_nos)} 张发票，请选择拆分后的单张发票 PDF",
                 ))
                 continue
-            att_type = _pdf_attachment_type(entry)
+            att_type = _pdf_type_from_probe(entry, probe)
             if att_type != "invoice_pdf":
                 ignored.append(_file_info(entry, att_type, warning="这类材料请在条目里添加，或拖到界面后选择绑定条目"))
                 continue
             invoice_no, warning = _parse_invoice_no(entry, "invoice_pdf")
+            if warning:
+                ignored.append(_file_info(entry, "other", warning="PDF 文件无法读取，请重新获取原文件。"))
+                continue
             pdfs.append(_file_info(entry, "invoice_pdf", invoice_no, warning))
         elif suffix == ".xml":
             total += 1
             invoice_no, warning = _parse_invoice_no(entry, "invoice_xml")
+            if warning:
+                ignored.append(_file_info(entry, "other", warning="XML 文件无法读取，请重新获取原文件。"))
+                continue
             xmls.append(_file_info(entry, "invoice_xml", invoice_no, warning))
         elif suffix in _IMAGE_EXT:
             total += 1

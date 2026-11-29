@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..db.attachments import AttachmentRepo
-from ..db.entries import EntryRepo, invoice_recognition_state_for
+from ..db.entries import EntryRepo, extract_railway_metadata, invoice_recognition_state_for
 from ..engine.models import RecognitionContext
 from ..db.manual_changes import item_snapshot
 from ..engine.check_lines import INSPECTION_CHECK_PREFIX, PAYMENT_CHECK_PREFIX, split_message
@@ -742,6 +742,7 @@ def _import_preview_snapshots(entries_repo: EntryRepo, entry_ids: set[str]) -> d
         ).fetchall():
             entry = dict(row)
             entry["tags"] = json.loads(entry.get("tags") or "[]")
+            entry["invoice_type"], entry["railway"] = extract_railway_metadata(entry)
             entry["fields"] = {}
             entry["items"] = []
             entry["attachments"] = []
@@ -1344,8 +1345,42 @@ def _merge_existing_entry(
     if new_title != str(existing.get("title") or "") or new_buyer_tax != str(existing.get("buyer_tax_id") or ""):
         _sync_title_profile_id(entries_repo, conn, entry_id, new_title, new_buyer_tax)
 
+    railway_item = plan_items.get("railway")
+    railway_choice = decisions.get("railway", "keep_local") if railway_item else "keep_local"
+    railway_updated = False
+    if railway_item and railway_choice == "use_incoming":
+        inc_rec_data = _validated_recognition_data(incoming.get("recognition_data"))
+        if not inc_rec_data and incoming.get("invoice_type") == "railway":
+            inc_rec_data = _validated_recognition_data(json.dumps(
+                {"invoice_type": "railway", "railway": incoming.get("railway") or {}},
+                ensure_ascii=False,
+            ))
+        old_rec_data = str(existing.get("recognition_data") or "")
+        if inc_rec_data != old_rec_data:
+            conn.execute("UPDATE entries SET recognition_data = ? WHERE id = ?", (inc_rec_data, entry_id))
+            railway_updated = True
+            if old_rec_data:
+                base_replaced += 1
+            else:
+                base_filled += 1
+            old_rail_summary = str(railway_item.get("local_value") or "")
+            new_rail_summary = str(railway_item.get("incoming_value") or "")
+            if old_rail_summary != new_rail_summary:
+                conn.execute(
+                    """INSERT INTO field_history(entry_id, field, old_value, new_value, profile_id, changed_at)
+                       VALUES(?,?,?,?,?,?)""",
+                    (entry_id, f"{MERGE_HISTORY_PREFIX}railway", old_rail_summary, new_rail_summary, "", now),
+                )
+
     # Fill empty recognition_data / source (or refresh when invoice core is updated from incoming)
     for meta_field in ("recognition_data", "source"):
+        if meta_field == "recognition_data" and (
+            railway_item is not None
+            or extract_railway_metadata(existing) != extract_railway_metadata(incoming)
+        ):
+            # A three-way plan can intentionally keep a local railway change
+            # when the sender still carries the common ancestor's metadata.
+            continue
         inc_val = (
             _validated_recognition_data(incoming.get(meta_field))
             if meta_field == "recognition_data"
@@ -1632,7 +1667,7 @@ def _merge_existing_entry(
     # 合并出来的条目可能是本机材料的组合，不能把包内的识别版本直接挂上去。
     # 发票信息或原件发生变化时，旧的识别结论失效；本机尚无结论且发票原件
     # 一致时，才沿用来源真实的版本与指纹。
-    if invoice_core_updated or invoice_materials_changed or tampered:
+    if invoice_core_updated or invoice_materials_changed or railway_updated or tampered:
         if str(existing.get("recognition_version") or "").strip():
             conn.execute(
                 "UPDATE entries SET recognition_version = '', recognition_fingerprint = '' WHERE id = ?",
@@ -1733,7 +1768,7 @@ def _merge_existing_entry(
         material_lines = _material_check_lines(cur_message)
         loc_non_mat = _non_material_check_lines(cur_message)
         inc_non_mat = _non_material_check_lines(str(incoming.get("check_message") or ""))
-        if invoice_core_updated:
+        if invoice_core_updated or railway_updated:
             from ..engine import check_invoice
             updated_row = conn.execute("SELECT title FROM entries WHERE id = ?", (entry_id,)).fetchone()
             parsed = entries_repo.parsed_for_check(entry_id)

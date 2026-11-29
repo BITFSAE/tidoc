@@ -66,13 +66,13 @@ def test_chip_grouping_and_person_summary_toggle_independently():
   assert.ok(State.selected.has('keep'));
   assert.equal(renders, 4);
 
-  // Clicking a person in batch stats toggles #filterProfile and clears selection.
+  // Clicking a person in batch stats toggles #filterProfile while retaining selection.
   syncFilterControlStates = () => {};
   const calls = [];
   refreshEntries = async () => calls.push(profile.value);
   await toggleStatsProfile('p2');
   assert.equal(profile.value, 'p2');
-  assert.equal(State.selected.size, 0);
+  assert.ok(State.selected.has('keep'));
   await toggleStatsProfile('p2');
   assert.equal(profile.value, '');
   assert.deepEqual(calls, ['p2', '']);
@@ -642,4 +642,122 @@ assert.deepEqual(entryMaterialRoles(null).map((role) => role.id),
   ['payment_screenshot', 'physical_image', 'inspection_pdf']);
 assert.deepEqual(entryMaterialRoles(undefined).map((role) => role.label),
   ['付款截图', '实物图', '查验单 PDF']);
+""")
+
+
+def test_detail_modal_prev_next_buttons_and_arrow_shortcuts():
+    run_selection(r"""
+document.createElement = () => {
+  const attrs = new Map();
+  return {
+    className: '', innerHTML: '', textContent: '', disabled: false, dataset: {}, children: [],
+    setAttribute(k, v) { attrs.set(k, v); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    append(...items) { this.children.push(...items); },
+    onclick: null,
+  };
+};
+assert.equal(typeof detailEntryIds, 'function');
+assert.equal(typeof buildDetailNav, 'function');
+assert.deepEqual(detailEntryIds(), Array.from({ length: 2000 }, (_, i) => 'entry-' + i));
+const steps = [];
+const firstNav = buildDetailNav('entry-0', (delta, fromBtn) => steps.push([delta, fromBtn]));
+assert.ok(firstNav && firstNav.children.length === 3);
+assert.equal(firstNav.children[0].disabled, true);
+assert.equal(firstNav.children[1].innerHTML, '1 / 2000');
+assert.equal(firstNav.children[2].disabled, false);
+firstNav.children[2].onclick();
+assert.deepEqual(steps, [[1, true]]);
+const lastNav = buildDetailNav('entry-1999', (delta, fromBtn) => steps.push([delta, fromBtn]));
+assert.equal(lastNav.children[0].disabled, false);
+assert.equal(lastNav.children[1].innerHTML, '2000 / 2000');
+assert.equal(lastNav.children[2].disabled, true);
+lastNav.children[0].onclick();
+assert.deepEqual(steps, [[1, true], [-1, true]]);
+// Verify single-entry list omits pager.
+entryCardOrder.length = 1;
+assert.equal(buildDetailNav('entry-0', () => {}), null);
+""", railway=True)
+
+
+def test_detail_pager_follows_grouped_visible_order():
+    run_selection(r"""
+document.createElement = () => {
+  const attrs = new Map();
+  return {
+    className: '', innerHTML: '', textContent: '', disabled: false, dataset: {}, children: [],
+    setAttribute(k, v) { attrs.set(k, v); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    append(...items) { this.children.push(...items); },
+    onclick: null,
+  };
+};
+// 分组视图里折叠的组不进入详情翻页，翻页顺序就是屏幕上卡片的顺序。
+State.groupBy = 'passenger';
+entrySelectionGroups.set('entry-1', { collapsed: true });
+entrySelectionGroups.set('entry-2', { collapsed: false });
+const ids = detailEntryIds();
+assert.equal(ids.includes('entry-1'), false);
+assert.equal(ids[0], 'entry-0');
+assert.equal(ids[1], 'entry-2');
+const nav = buildDetailNav('entry-0', () => {});
+assert.equal(nav.children[1].innerHTML, `1 / ${ids.length}`);
+State.groupBy = 'none';
+entrySelectionGroups.clear();
+assert.equal(detailEntryIds().length, 2000);
+""", railway=True)
+
+
+def test_detail_save_completion_does_not_reopen_closed_or_navigated_dialog():
+    run_selection(r"""
+(async () => {
+  let resolveEntry;
+  globalThis.Api = { getEntry: () => new Promise(resolve => { resolveEntry = resolve; }) };
+  const updates = [], opened = [];
+  syncEntryAfterChange = async (id) => updates.push(id);
+  openEntryDetail = async (...args) => opened.push(args);
+  const old = { mask: { isConnected: true }, close() { throw new Error('should replace in place'); } };
+  State.activeDetailModal = old;
+  let pending = reopenEntryDetail(old, 'entry-0');
+  old.mask.isConnected = false;
+  resolveEntry({ id: 'entry-0' });
+  await pending;
+  assert.equal(opened.length, 0);
+  assert.deepEqual(updates, ['entry-0']);
+
+  old.mask.isConnected = true;
+  pending = reopenEntryDetail(old, 'entry-0');
+  // 下一条还在加载，旧弹窗暂时仍连接着，也不能在保存后抢回显示。
+  detailOpenSequence++;
+  resolveEntry({ id: 'entry-0' });
+  await pending;
+  assert.equal(opened.length, 0);
+
+  pending = reopenEntryDetail(old, 'entry-0');
+  resolveEntry({ id: 'entry-0' });
+  await pending;
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][0], 'entry-0');
+  assert.equal(opened[0][2].replaceModal, old);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_scoped_filter_options_keep_global_titles_available_for_entry_creation():
+    run_selection(r"""
+(async () => {
+  configuredTitleNames = () => ['方案抬头'];
+  State.activeTitle = '';
+  State.allTags = ['全库标签'];
+  globalThis.Api = {
+    scopeFilterOptions: async () => ({ titles: ['本批抬头'], profile_ids: [], tags: ['本批标签'] }),
+    listTitles: async () => ['本批抬头', '其他批次抬头'],
+  };
+  await refreshTitleOptions();
+  const options = document.querySelector('#filterTitle').innerHTML;
+  assert.ok(options.includes('本批抬头'));
+  assert.ok(!options.includes('其他批次抬头'));
+  assert.ok(knownTitleValues().includes('其他批次抬头'));
+  assert.deepEqual(State.allTags, ['全库标签']);
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """)

@@ -20,6 +20,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 
+from .protocol import PAGE_LAYOUTS
+
 # reportlab 默认把图片和页面流再套一层 ASCII85：生成慢、占内存、文件还大约四分之一，
 # 而 PDF 本来就支持二进制流（pypdf 合并时也是这样写的）。
 rl_config.useA85 = 0
@@ -60,12 +62,12 @@ def _draw_label(c, text: str, anchor_x: float, baseline_y: float,
         c.drawRightString(anchor_x, baseline_y, text)
 
 
-def _annotation_overlay(text: str, pagesize=A4) -> PdfReader:
+def _annotation_overlay(text: str, pagesize=A4, *, baseline_mm: float = 7.0, font_size: float = 11.0) -> PdfReader:
     """生成一张只含标注文字的叠加页：右下角带白底框。"""
     buf = io.BytesIO()
     c = canvas.Canvas(buf, pagesize=pagesize)
     width, _ = pagesize
-    _draw_label(c, text, width - 10 * mm, 7 * mm)
+    _draw_label(c, text, width - 10 * mm, baseline_mm * mm, font_size=font_size)
     c.save()
     buf.seek(0)
     return PdfReader(buf)
@@ -199,6 +201,89 @@ def images_to_pdf(image_paths: list[str | Path], out_path: str | Path,
     return out_path
 
 
+def _collect_group_pages(paths, settings, cancel_check=None):
+    page_groups = []
+    for path, inspection in paths:
+        if cancel_check and cancel_check():
+            raise RuntimeError('任务已取消')
+        reader = PdfReader(str(path))
+        if inspection and settings.get('skip_blank_inspection_tails', False):
+            from .blank_pages import inspection_pages
+            pages = inspection_pages(reader, cancel_check=cancel_check)
+        else:
+            pages = list(reader.pages)
+        page_groups.append(pages)
+    return page_groups
+
+
+def _impose_pages_on_sheets(writer, page_entries, page_layout, *, numbering=True, batch_note='', cancel_check=None):
+    """Impose PDF pages onto A4 sheets in a 1-up, 2-up, or 4-up grid."""
+    from math import ceil
+    from pypdf import PageObject, Transformation
+
+    orientation = 'portrait' if 'portrait' in page_layout else 'landscape'
+    per_sheet = int(page_layout[-1])
+    out_w, out_h = A4 if orientation == 'portrait' else landscape(A4)
+    # 与 preserve 路径一致：只有开启编号时才画页脚（批次备注随编号一起出现）。
+    has_footer = numbering not in (False, 'none')
+    if per_sheet == 4 and orientation == 'landscape' and not has_footer:
+        margin_x, margin_top, margin_bottom, gutter_x, gutter_y = 18.0, 22.0, 22.0, 14.0, 22.0
+    else:
+        margin_x, margin_top = 18.0, 18.0
+        margin_bottom = 32.0 if has_footer else 18.0
+        gutter_x, gutter_y = 14.0, 14.0
+    if per_sheet == 1:
+        cols, rows = 1, 1
+    elif per_sheet == 2:
+        cols, rows = (1, 2) if orientation == 'portrait' else (2, 1)
+    else:
+        cols, rows = 2, 2
+    cell_w = (out_w - 2 * margin_x - (cols - 1) * gutter_x) / cols
+    cell_h = (out_h - margin_top - margin_bottom - (rows - 1) * gutter_y) / rows
+    total_sheets = max(1, ceil(len(page_entries) / per_sheet))
+    for sheet_idx in range(1, total_sheets + 1):
+        chunk = page_entries[(sheet_idx - 1) * per_sheet: sheet_idx * per_sheet]
+        sheet = PageObject.create_blank_page(width=out_w, height=out_h)
+        for slot, (page, _gidx, _pidx, _gcnt) in enumerate(chunk):
+            if cancel_check and cancel_check():
+                raise RuntimeError('任务已取消')
+            col = slot % cols
+            row = rows - 1 - (slot // cols)
+            cx = margin_x + col * (cell_w + gutter_x)
+            cy = margin_bottom + row * (cell_h + gutter_y)
+            # 合并不会应用页面的 /Rotate；先转入内容，再按实际可见区域排版。
+            if page.rotation:
+                page = page.clone(writer)
+                page.transfer_rotation_to_content()
+            box = page.cropbox
+            pw, ph = float(box.width), float(box.height)
+            scale = min(cell_w / pw, cell_h / ph) if pw > 0 and ph > 0 else 1.0
+            dx = cx + (cell_w - pw * scale) / 2 - float(box.left) * scale
+            dy = cy + (cell_h - ph * scale) / 2 - float(box.bottom) * scale
+            sheet.merge_transformed_page(page, Transformation().scale(scale, scale).translate(dx, dy))
+        added = writer.add_page(sheet)
+        if has_footer:
+            if per_sheet == 1:
+                _, group_index, index, count = chunk[0]
+                label = (
+                    f'No.{group_index}-{index}/{count}'
+                    if numbering in (True, 'entry_page', 'no_entry_page')
+                    else (f'Page {len(writer.pages)}' if numbering not in (False, 'none') else '')
+                )
+            else:
+                first_g, last_g = chunk[0][1], chunk[-1][1]
+                if numbering in (True, 'entry_page', 'no_entry_page'):
+                    span = f'No.{first_g}' if first_g == last_g else f'No.{first_g}-{last_g}'
+                    label = f'{span} ({sheet_idx}/{total_sheets})'
+                elif numbering not in (False, 'none'):
+                    label = f'Page {sheet_idx}/{total_sheets}'
+                else:
+                    label = ''
+            footer = _footer_text(batch_note, label)
+            if footer:
+                added.merge_page(_annotation_overlay(footer, (out_w, out_h), baseline_mm=5.5, font_size=10).pages[0])
+
+
 def render_pdf_bundle(context, output, resources, resources_root, out_path, cancel_check=None):
     """All selected roles are rendered; unsupported resources are never silently skipped."""
     from pathlib import PurePosixPath
@@ -260,39 +345,47 @@ def render_pdf_bundle(context, output, resources, resources_root, out_path, canc
             if paths:
                 groups.append(paths)
         numbering = settings.get('numbering', True)
+        # 旧方案只声明 page_size=a4 时保持原有的“每页铺满 A4”行为；新的拼版档位必须显式设置。
+        page_layout = settings.get('page_layout') or 'preserve'
         writer = PdfWriter()
-        for group_index, paths in enumerate(groups,1):
-            page_groups = []
-            for path, inspection in paths:
-                if cancel_check and cancel_check():
-                    raise RuntimeError('任务已取消')
-                reader = PdfReader(str(path))
-                if inspection and settings.get('skip_blank_inspection_tails', False):
-                    from .blank_pages import inspection_pages
-                    pages = inspection_pages(reader, cancel_check=cancel_check)
-                else:
-                    pages = list(reader.pages)
-                page_groups.append(pages)
-            count = sum(len(pages) for pages in page_groups)
-            index = 0
-            for pages in page_groups:
-                for page in pages:
-                    if cancel_check and cancel_check():
-                        raise RuntimeError('任务已取消')
-                    index += 1
-                    if settings.get('page_size')=='a4':
-                        from pypdf import PageObject, Transformation
-                        box=page.mediabox;scale=min(A4[0]/float(box.width),A4[1]/float(box.height))
-                        sheet=PageObject.create_blank_page(width=A4[0],height=A4[1])
-                        sheet.merge_transformed_page(page,Transformation().scale(scale).translate((A4[0]-float(box.width)*scale)/2,(A4[1]-float(box.height)*scale)/2))
-                        added=writer.add_page(sheet)
-                    else:
-                        added=writer.add_page(page)
-                    if numbering not in (False, 'none'):
-                        label = f'No.{group_index}-{index}/{count}' if numbering in (True,'entry_page','no_entry_page') else f'Page {len(writer.pages)}'
-                        note = settings.get('batch_note') or (context.get('batch') or {}).get('notes') or (context.get('batch') or {}).get('note') or ''
-                        box = added.mediabox
-                        added.merge_page(_annotation_overlay(_footer_text(note,label),(float(box.width),float(box.height))).pages[0])
+        if page_layout != 'preserve':
+            if page_layout not in PAGE_LAYOUTS:
+                raise ValueError('不支持的 PDF 页面拼版格式')
+            page_entries = []
+            for group_index, paths in enumerate(groups, 1):
+                page_groups = _collect_group_pages(paths, settings, cancel_check=cancel_check)
+                count = sum(len(pages) for pages in page_groups)
+                index = 0
+                for pages in page_groups:
+                    for page in pages:
+                        index += 1
+                        page_entries.append((page, group_index, index, count))
+            note = settings.get('batch_note') or (context.get('batch') or {}).get('notes') or (context.get('batch') or {}).get('note') or ''
+            if page_entries:
+                _impose_pages_on_sheets(writer, page_entries, page_layout, numbering=numbering, batch_note=note, cancel_check=cancel_check)
+        else:
+            for group_index, paths in enumerate(groups,1):
+                page_groups = _collect_group_pages(paths, settings, cancel_check=cancel_check)
+                count = sum(len(pages) for pages in page_groups)
+                index = 0
+                for pages in page_groups:
+                    for page in pages:
+                        if cancel_check and cancel_check():
+                            raise RuntimeError('任务已取消')
+                        index += 1
+                        if 'page_layout' not in settings and settings.get('page_size')=='a4':
+                            from pypdf import PageObject, Transformation
+                            box=page.mediabox;scale=min(A4[0]/float(box.width),A4[1]/float(box.height))
+                            sheet=PageObject.create_blank_page(width=A4[0],height=A4[1])
+                            sheet.merge_transformed_page(page,Transformation().scale(scale).translate((A4[0]-float(box.width)*scale)/2,(A4[1]-float(box.height)*scale)/2))
+                            added=writer.add_page(sheet)
+                        else:
+                            added=writer.add_page(page)
+                        if numbering not in (False, 'none'):
+                            label = f'No.{group_index}-{index}/{count}' if numbering in (True,'entry_page','no_entry_page') else f'Page {len(writer.pages)}'
+                            note = settings.get('batch_note') or (context.get('batch') or {}).get('notes') or (context.get('batch') or {}).get('note') or ''
+                            box = added.mediabox
+                            added.merge_page(_annotation_overlay(_footer_text(note,label),(float(box.width),float(box.height))).pages[0])
         if not writer.pages:
             raise ValueError('材料 PDF 没有页面')
         out_path = Path(out_path)

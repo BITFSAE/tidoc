@@ -48,6 +48,11 @@ LEGACY_UNBOUND_SCHEME_CHECK_LINES = frozenset({
     '本机尚未绑定该方案规则。',
     '本机尚未绑定该方案规则',
 })
+_ACTIVE_ENTRY_SQL = (
+    "(NOT EXISTS (SELECT 1 FROM batch_entries be WHERE be.entry_id = e.id) "
+    "OR EXISTS (SELECT 1 FROM batch_entries be JOIN batches b ON b.id = be.batch_id "
+    "WHERE be.entry_id = e.id AND COALESCE(b.archived, 0) = 0))"
+)
 
 
 def _digest(value):
@@ -388,28 +393,76 @@ class AdapterService:
                 # 手动处理；不能因为一个方案升级失败就让软件启动不了。
                 continue
             self.packages.set_current_revision(scheme['id'],revision,overrides,commit=False)
+        self._sync_active_railway_entries_for_bitfsae(version)
+
+    def _sync_active_railway_entries_for_bitfsae(self, version):
+        """将旧版内置 BITFSAE 方案下的在办铁路客票随方案免除规则升级到 1.0.3+。"""
+        from ..db.entries import INVOICE_TYPE_RAILWAY, extract_railway_metadata
+        for scheme in self.packages.list_schemes(include_disabled=True):
+            if scheme['package_id'] != BITFSAE_PACKAGE_ID:
+                continue
+            target_rev_id = scheme['current_revision_id']
+            try:
+                target_pkg = self.packages.get_package(self.packages.revision_record(target_rev_id)['content_hash'])
+            except (ValueError, KeyError, TypeError):
+                continue
+            if not target_pkg or target_pkg['source'] != 'builtin' or version(target_pkg['package_version']) < (1, 0, 3):
+                continue
+            rows = self.db.conn.execute(
+                f'''SELECT e.id, e.scheme_revision_id, e.recognition_data FROM entries e
+                    WHERE e.scheme_id = ? AND e.scheme_revision_id != ?
+                      AND {_ACTIVE_ENTRY_SQL}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM hub_entry_links h WHERE h.entry_id = e.id AND h.review_state = 'locked'
+                      )
+                    ORDER BY e.created_at, e.id''',
+                (scheme['id'], target_rev_id),
+            ).fetchall()
+            for row in rows:
+                if extract_railway_metadata({'recognition_data': row['recognition_data']})[0] != INVOICE_TYPE_RAILWAY:
+                    continue
+                try:
+                    old_rev = self.packages.revision_record(row['scheme_revision_id'])
+                    old_pkg = self.packages.get_package(old_rev['content_hash'])
+                    if (not old_pkg or old_pkg['source'] != 'builtin'
+                            or old_pkg['package_id'] != BITFSAE_PACKAGE_ID
+                            or version(old_pkg['package_version']) >= (1, 0, 3)):
+                        continue
+                    mapped = self._mapped_entry(self._entry_snapshot(row['id']), scheme['id'], target_rev_id, {})
+                    if not mapped.get('fatal'):
+                        self._apply_rebind_entries([mapped], {})
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    continue
 
     @staticmethod
-    def _rebase_overrides(old_base,new_base,overrides):
-        """材料要求按整张表保存；只保留用户真正改过的角色，其余角色跟随新版包的默认值。
-
-        用户删掉的角色保持删除，用户自己加的角色保留，新版包新增的角色加入。"""
-        if 'materials' not in overrides:
-            return overrides
-        before={role['id']:role for role in old_base.get('materials',[])}
-        mine={role['id']:role for role in overrides['materials']}
-        latest=new_base.get('materials',[])
-        rebased=[]
-        for role in latest:
-            role_id=role['id']
-            if role_id in before and role_id not in mine:
+    def _rebase_list_by_id(before_items, latest_items, local_items):
+        before = {item['id']: item for item in before_items}
+        mine = {item['id']: item for item in local_items}
+        rebased = []
+        for item in latest_items:
+            item_id = item['id']
+            if item_id in before and item_id not in mine:
                 continue
-            rebased.append(mine[role_id] if role_id in mine and mine[role_id]!=before.get(role_id) else role)
-        known={role['id'] for role in latest}
-        rebased+=[role for role in overrides['materials'] if role['id'] not in before and role['id'] not in known]
-        result={key:value for key,value in overrides.items() if key!='materials'}
-        if rebased!=latest:
-            result['materials']=rebased
+            rebased.append(mine[item_id] if item_id in mine and mine[item_id] != before.get(item_id) else item)
+        known = {item['id'] for item in latest_items}
+        rebased += [item for item in local_items if item['id'] not in before and item['id'] not in known]
+        return rebased
+
+    @classmethod
+    def _rebase_overrides(cls,old_base,new_base,overrides):
+        """材料要求与规则按表保存；只保留用户真正改过的项，其余跟随新版包默认值。
+
+        用户删掉的项保持删除，用户自己加的项保留，新版包新增的项加入。"""
+        result=dict(overrides)
+        for key in ('materials','rules'):
+            if key not in result:
+                continue
+            latest=new_base.get(key,[])
+            rebased=cls._rebase_list_by_id(old_base.get(key,[]),latest,result[key])
+            if rebased==latest:
+                result.pop(key,None)
+            else:
+                result[key]=rebased
         return result
 
     def _has_legacy_data(self):
@@ -443,7 +496,9 @@ class AdapterService:
             overrides['settings']['entry.default_title_id']=candidates[0]['id'] if len(candidates)==1 else None
         if 'tidoc.materialRequirements' in prefs:
             requirements=json.loads(prefs['tidoc.materialRequirements']) if prefs['tidoc.materialRequirements'] else {}
-            overrides.update(self._requirements_overrides(base,requirements))
+            overrides.update(self._requirements_overrides(base,requirements,base_definition=base))
+            if overrides.get('materials')==base.get('materials'):overrides.pop('materials',None)
+            if overrides.get('rules')==base.get('rules'):overrides.pop('rules',None)
         if 'tidoc.print.storageLocation' in prefs:
             overrides['organization']={'storage_location':prefs['tidoc.print.storageLocation']}
         return overrides
@@ -700,7 +755,14 @@ class AdapterService:
         if titles is not None:
             overrides['titles']=self._normalize_titles(titles,scheme['definition']['scheme'].get('titles',[]))
         if material_requirements is not None:
-            overrides.update(self._requirements_overrides(scheme['definition'],material_requirements))
+            base_record=self.packages.revision_record(scheme['current_revision_id'])
+            base_pkg=self.packages.get_package(base_record['content_hash']) if base_record else None
+            base_def=base_pkg['definition'] if base_pkg else None
+            overrides.update(self._requirements_overrides(scheme['definition'],material_requirements,base_definition=base_def))
+            if base_def and overrides.get('materials')==base_def.get('materials'):
+                overrides.pop('materials',None)
+            if base_def and overrides.get('rules')==base_def.get('rules'):
+                overrides.pop('rules',None)
         chosen=overrides.setdefault('settings',{})
         for key in clear:
             chosen.pop(key,None)
@@ -752,29 +814,64 @@ class AdapterService:
         return self.update_scheme(scheme['id'],expected_revision or scheme['current_revision_id'],titles=profiles)
 
     @staticmethod
-    def _requirements_overrides(definition,requirements):
+    def _rule_requires_material(rule,role_id):
+        # 与 evaluate_policy 一致：只认 stage=complete 的规则，缺 stage 的规则不参与判断。
+        return (rule.get('stage')=='complete'
+                and rule.get('severity','required')=='required'
+                and any(q.get('material')==role_id and q.get('min_count',1)>0 for q in rule.get('require',[])))
+
+    @staticmethod
+    def _rule_requires_paid(rule):
+        return (rule.get('stage')=='complete'
+                and rule.get('severity','required')=='required'
+                and any(q.get('field') in ('invoice.paid_amount','entry.paid_amount') for q in rule.get('require',[])))
+
+    @classmethod
+    def _requirements_overrides(cls,definition,requirements,base_definition=None):
         if not isinstance(requirements,dict) or set(requirements)-{'invoice','payment_screenshot','physical_image','inspection_pdf','paid_amount'}:
             raise ValueError('材料要求无效。')
         if any(type(v) is not bool for v in requirements.values()) or requirements.get('invoice') is False:
             raise ValueError('材料要求必须是布尔值，发票始终必需。')
         materials=deepcopy(definition['materials'])
-        for role in materials:
-            if role['id'] in requirements:
-                role['min_count']=1 if requirements[role['id']] else 0
         rules=deepcopy(definition['rules'])
+        base_rules=base_definition.get('rules',[]) if base_definition else []
+        for role in materials:
+            role_id=role['id']
+            if role_id not in requirements:
+                continue
+            want=requirements[role_id]
+            if not want:
+                role['min_count']=0
+                rules=[r for r in rules if not cls._rule_requires_material(r,role_id)]
+            elif any(cls._rule_requires_material(r,role_id) for r in rules):
+                role['min_count']=0
+            else:
+                matching_base=[deepcopy(r) for r in base_rules if cls._rule_requires_material(r,role_id)]
+                if matching_base:
+                    role['min_count']=0
+                    rules.extend(matching_base)
+                else:
+                    role['min_count']=1
         if 'paid_amount' in requirements:
-            rules=[r for r in rules if r['id']!='legacy_paid_amount_required']
-            # Builtin paid requirement uses the declared paid rule; identify by
-            # its requirement target rather than any team/package name.
-            rules=[r for r in rules if not (r.get('require')==[{'field':'invoice.paid_amount'}] and r.get('when',{'all':[]})=={'all':[]})]
-            if requirements['paid_amount']:
-                rules.append({'id':'legacy_paid_amount_required','stage':'complete','when':{'all':[]},'require':[{'field':'invoice.paid_amount'}], 'message':'请填写实付金额。'})
+            if not requirements['paid_amount']:
+                rules=[r for r in rules if not cls._rule_requires_paid(r)]
+            elif not any(cls._rule_requires_paid(r) for r in rules):
+                matching_base=[deepcopy(r) for r in base_rules if cls._rule_requires_paid(r)]
+                if matching_base:
+                    rules.extend(matching_base)
+                else:
+                    rules.append({'id':'legacy_paid_amount_required','stage':'complete','when':{'all':[]},'require':[{'field':'invoice.paid_amount'}],'message':'请填写实付金额。'})
         return {'materials':materials,'rules':rules}
 
-    @staticmethod
-    def requirements_of(definition):
-        result={r['id']:r.get('min_count',0)>0 for r in definition['materials'] if r['id'] in ('invoice','payment_screenshot','physical_image','inspection_pdf')}
-        result['paid_amount']=any(any(q.get('field') in ('invoice.paid_amount','entry.paid_amount') for q in r.get('require',[])) and r.get('when',{'all':[]})=={'all':[]} for r in definition['rules'])
+    @classmethod
+    def requirements_of(cls,definition):
+        rules=definition.get('rules',[])
+        result={}
+        for r in definition['materials']:
+            role_id=r['id']
+            if role_id in ('invoice','payment_screenshot','physical_image','inspection_pdf'):
+                result[role_id]=(r.get('min_count',0)>0) or any(cls._rule_requires_material(rule,role_id) for rule in rules)
+        result['paid_amount']=any(cls._rule_requires_paid(rule) for rule in rules)
         return result
 
     def material_requirements(self,scheme_id=None):
@@ -1466,8 +1563,10 @@ class AdapterService:
         core_fields={r['field']:r['current'] for r in entry['entry_fields']}
         eval_fields={f['id']:deepcopy(f.get('default')) for f in fields.values() if 'default' in f}
         eval_fields.update(values)
-        context={'invoice':{'total':entry['total'],'paid_amount':core_fields.get('paid_amount'),'title_id':title_id},
-            'entry':{**entry,'fields':eval_fields,'paid_amount':core_fields.get('paid_amount'),'title_id':title_id,'claimant':entry['profile']},'title':{'id':title_id}}
+        from ..db.entries import extract_railway_metadata
+        invoice_type = entry.get('invoice_type') or extract_railway_metadata(entry)[0]
+        context={'invoice':{'total':entry['total'] or None,'paid_amount':core_fields.get('paid_amount'),'title_id':title_id,'buyer_name':entry.get('buyer_name'),'buyer_tax_id':entry.get('buyer_tax_id'),'type':invoice_type},
+            'entry':{**entry,'invoice_type':invoice_type,'fields':eval_fields,'paid_amount':core_fields.get('paid_amount'),'title_id':title_id,'claimant':entry['profile']},'title':{'id':title_id}}
         diagnostics.extend(evaluate_policy(target,context,counts))
         for role in roles.values():
             if role.get('max_count') is not None and counts.get(role['id'],0)>role['max_count']:
@@ -1661,11 +1760,6 @@ class AdapterService:
         return preferred[0] if preferred else candidates[0]
 
     def _active_entries_for_bitfsae_recovery(self, bitfsae_id: str, source_scheme_ids: set[str]) -> list[str]:
-        active_clause = (
-            "(NOT EXISTS (SELECT 1 FROM batch_entries be WHERE be.entry_id = e.id) "
-            "OR EXISTS (SELECT 1 FROM batch_entries be JOIN batches b ON b.id = be.batch_id "
-            "WHERE be.entry_id = e.id AND COALESCE(b.archived, 0) = 0))"
-        )
         source_ids = sorted(sid for sid in source_scheme_ids if sid and sid != bitfsae_id)
         conds = ['e.scheme_id IS NULL', 'e.scheme_revision_id IS NULL']
         params: list[str] = []
@@ -1673,7 +1767,7 @@ class AdapterService:
             placeholders = ','.join('?' for _ in source_ids)
             conds.append(f'e.scheme_id IN ({placeholders})')
             params.extend(source_ids)
-        sql = f"SELECT e.id FROM entries e WHERE {active_clause} AND ({' OR '.join(conds)}) ORDER BY e.created_at, e.id"
+        sql = f"SELECT e.id FROM entries e WHERE {_ACTIVE_ENTRY_SQL} AND ({' OR '.join(conds)}) ORDER BY e.created_at, e.id"
         return [str(r['id']) for r in self.db.conn.execute(sql, params).fetchall()]
 
     def _active_batches_for_bitfsae_recovery(self, bitfsae_id: str, source_scheme_ids: set[str]) -> list[str]:

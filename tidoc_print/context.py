@@ -198,6 +198,23 @@ def project_batch(batch, definition=None):
             'fields': extension_defaults(definition or {}, 'batch', batch.get('fields'))}
 
 
+def project_railway(entry):
+    """Keep ticket facts separate from claimant and editable reimbursement text."""
+    if entry.get('invoice_type') != 'railway' or not isinstance(entry.get('railway'), dict):
+        return {}
+    keys = ('passenger_name', 'departure_station', 'arrival_station', 'train_number',
+            'travel_date', 'departure_time', 'seat_class', 'carriage', 'seat_number',
+            'ticket_number', 'business_type', 'business_type_raw')
+    railway = {key: value for key in keys
+               if isinstance((value := entry['railway'].get(key)), str)}
+    railway['business_label'] = {'sale': '乘车票', 'refund': '退票费'}.get(
+        railway.get('business_type'), '未识别')
+    departure, arrival = railway.get('departure_station'), railway.get('arrival_station')
+    railway['route'] = ((departure or '出发站未识别') + ' → ' + (arrival or '到达站未识别')
+                        if departure or arrival else '行程未识别')
+    return railway
+
+
 def project_entry(entry, profile=None, definition=None):
     profile = profile or entry.get("claimant") or {}
     definition = definition or {}
@@ -212,7 +229,13 @@ def project_entry(entry, profile=None, definition=None):
     items = []
     for index, item in enumerate(entry.get("items") or []):
         items.append({"index": index + 1, "actual_name": actual if index == 0 and actual else item.get("actual_name") or item.get("name", ""), "product_name": item.get("product_name") or item.get("actual_name") or item.get("name", ""), "unit": item.get("unit") or None, "quantity": decimal_text(item.get("quantity")), "total": decimal_text(item.get("total")), "unit_price": decimal_text(item.get("unit_price")), "spec": item.get("spec") or "", "is_summary": False, "defaults": []})
-    return {"id": entry.get("id") or entry.get("entry_id", ""), "entry_id": entry.get("id") or entry.get("entry_id", ""), "scheme_id": entry.get("scheme_id") or "", "revision_id": entry.get("scheme_revision_id") or "", "title": title_for_entry(entry, definition), "batch": project_batch(entry.get("batch") or ({"id": entry["batch_id"], "name": entry.get("batch_name", "")} if entry.get("batch_id") else None), definition), "claimant": {"id": profile.get("id") or entry.get("profile_id") or "", "name": profile.get("name") or entry.get("profile_name") or "", "reviewer": profile.get("reviewer") or entry.get("reviewer") or ""}, "invoice": {"paid_amount": paid, "title_id": entry.get("title_profile_id") or "", "number": entry.get("invoice_no", ""), "date": entry.get("invoice_date", ""), "seller": entry.get("seller", ""), "total": total, "buyer_name": entry.get("buyer_name") or entry.get("title", ""), "buyer_tax_id": entry.get("buyer_tax_id", "")}, "title_id": entry.get("title_profile_id") or "", "actual_name": actual or (items[0]["actual_name"] if items else "未填写品名"), "product_name": items[0]["product_name"] if items else actual, "buyer_name": entry.get("buyer_name") or entry.get("title", ""), "buyer_tax_id": entry.get("buyer_tax_id", ""), "invoice_no": entry.get("invoice_no", ""), "invoice_date": entry.get("invoice_date", ""), "seller": entry.get("seller", ""), "total": total, "paid_amount": paid, "actual_item_name": actual, "notes": field_current(entry, "notes") or "", "status": entry.get("status", ""), "check_status": entry.get("check_status", ""), "completeness": json_data(entry.get("completeness") or {}), "created_at": entry.get("created_at", ""), "fields": extension_defaults(definition, "entry", entry.get("extension_values") or {}), "items": items, "materials": materials, "attachment_count": len(materials)}
+    result = {"id": entry.get("id") or entry.get("entry_id", ""), "entry_id": entry.get("id") or entry.get("entry_id", ""), "scheme_id": entry.get("scheme_id") or "", "revision_id": entry.get("scheme_revision_id") or "", "title": title_for_entry(entry, definition), "batch": project_batch(entry.get("batch") or ({"id": entry["batch_id"], "name": entry.get("batch_name", "")} if entry.get("batch_id") else None), definition), "claimant": {"id": profile.get("id") or entry.get("profile_id") or "", "name": profile.get("name") or entry.get("profile_name") or "", "reviewer": profile.get("reviewer") or entry.get("reviewer") or ""}, "invoice": {"paid_amount": paid, "title_id": entry.get("title_profile_id") or "", "number": entry.get("invoice_no", ""), "date": entry.get("invoice_date", ""), "seller": entry.get("seller", ""), "total": total, "buyer_name": entry.get("buyer_name") or entry.get("title", ""), "buyer_tax_id": entry.get("buyer_tax_id", "")}, "title_id": entry.get("title_profile_id") or "", "actual_name": actual or (items[0]["actual_name"] if items else "未填写品名"), "product_name": items[0]["product_name"] if items else actual, "buyer_name": entry.get("buyer_name") or entry.get("title", ""), "buyer_tax_id": entry.get("buyer_tax_id", ""), "invoice_no": entry.get("invoice_no", ""), "invoice_date": entry.get("invoice_date", ""), "seller": entry.get("seller", ""), "total": total, "paid_amount": paid, "actual_item_name": actual, "notes": field_current(entry, "notes") or "", "status": entry.get("status", ""), "check_status": entry.get("check_status", ""), "completeness": json_data(entry.get("completeness") or {}), "created_at": entry.get("created_at", ""), "fields": extension_defaults(definition, "entry", entry.get("extension_values") or {}), "items": items, "materials": materials, "attachment_count": len(materials)}
+
+    railway = project_railway(entry)
+    if railway and not actual and not items:
+        result['actual_name'] = railway['route'] + ('（退票费）' if railway.get('business_type') == 'refund' else '')
+        result['product_name'] = result['actual_name']
+    return result
 
 
 def get_path(data, path, default=None):
@@ -229,7 +252,7 @@ def rows_for_entries(entries, output):
     for entry in entries:
         items = deepcopy(entry["items"])
         if not items:
-            items = [{"actual_name": entry["actual_item_name"] or "未填写品名", "product_name": entry["actual_item_name"] or "未填写品名", "unit": None, "quantity": None, "total": entry["total"], "unit_price": None, "spec": "", "is_summary": True, "defaults": []}]
+            items = [{"actual_name": entry["actual_item_name"] or entry["actual_name"] or "未填写品名", "product_name": entry["actual_item_name"] or entry["actual_name"] or "未填写品名", "unit": None, "quantity": None, "total": entry["total"], "unit_price": None, "spec": "", "is_summary": True, "defaults": []}]
         if output.get("rows", "invoice_summary") == "invoice_summary":
             first = deepcopy(items[0])
             units = {it["unit"] for it in items}

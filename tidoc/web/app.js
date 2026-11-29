@@ -17,7 +17,14 @@ const State = {
   focusedEntryId: null,
   density: 'comfortable',
   themeMode: document.documentElement.dataset.themeMode || 'system',
-  groupBy: 'none',       // 'none' | 'profile' | 'title' | 'tag' —— 列表分组浏览
+  hasRailway: false,
+  hasGeneral: true,
+  viewTypesKnown: false,
+  viewHasRailway: false,
+  viewHasGeneral: false,
+  scopeOptions: null,
+  railwayOptions: null,
+  groupBy: 'none',       // 'none' | 'profile' | 'title' | 'tag' | 'passenger' | 'corridor' —— 列表分组浏览
   sortDir: 'desc',       // 'asc' | 'desc' —— 换排序字段时回到该字段的常用方向
   tagFilter: '',         // 工具栏筛选：按标签
   notesFilter: '',       // 高级筛选：'' | 'yes' | 'no'（有 / 无记账备注）
@@ -1014,39 +1021,92 @@ function applyPreferences() {
   if (dd) State.density = dd;
 }
 
-async function refreshTagOptions() {
-  try { State.allTags = await Api.listTags(); } catch (e) { State.allTags = []; }
-  const sel = $('#filterTag');
-  if (!sel) return;
-  const cur = State.tagFilter;
-  sel.innerHTML = '<option value="">全部</option>' +
-    State.allTags.map((t) => `<option value="${esc(t)}"${t === cur ? ' selected' : ''}>${esc(t)}</option>`).join('');
+function currentScopeFilters() {
+  const scope = {};
+  if (inUnbatchedView()) scope.unbatched = true;
+  else if (inArchivedView()) scope.archived_only = true;
+  else if (State.batchFilter) scope.batch_id = State.batchFilter;
+  else scope.active_only = true;
+  return scope;
 }
 
-function applyTitleOptions(batch = null) {
+function applyTagOptions(scopeOpts = State.scopeOptions, viewEntries = null) {
+  const sel = $('#filterTag');
+  if (!sel) return;
+  const cur = State.tagFilter || '';
+  const scopeTags = Array.isArray(scopeOpts?.tags) ? scopeOpts.tags : State.allTags;
+  let tags = scopeTags;
+  if (Array.isArray(viewEntries) && viewEntries.length > 0 && !cur) {
+    const viewTags = new Set(viewEntries.flatMap((e) => e.tags || []).filter(Boolean));
+    tags = scopeTags.filter((t) => viewTags.has(t));
+  }
+  // 选项在取列表之前刷新：当前标签不在范围里就清掉，避免留下看不见的筛选条件。
+  if (cur && !scopeTags.includes(cur)) State.tagFilter = '';
+  const activeTag = State.tagFilter || '';
+  sel.innerHTML = '<option value="">全部</option>' +
+    tags.map((t) => `<option value="${esc(t)}"${t === activeTag ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  sel.value = activeTag;
+  // 没有标签或只有一个标签时筛选没有意义，和报账人下拉一样收起。
+  sel.closest?.('.chip-select')?.classList.toggle('hidden',
+    !activeTag && tags.length <= 1 && State.groupBy !== 'tag');
+}
+
+async function refreshTagOptions() {
+  try { State.allTags = await Api.listTags(); } catch (e) { State.allTags = []; }
+  applyTagOptions(State.scopeOptions, State.viewTypesKnown ? State.entries : null);
+}
+
+function applyTitleOptions(batch = null, scopeOpts = State.scopeOptions, viewEntries = null) {
   const sel = $('#filterTitle');
   if (!sel) return;
   const configured = configuredTitleNames();
   const current = State.activeTitle || sel.value || '';
-  const titles = actualBatchId()
-    ? State.titleOptions.filter((title) => (batch?.stats?.by_title?.[title] || 0) > 0)
-    : State.titleOptions;
+  let titles;
+  if (Array.isArray(scopeOpts?.titles)) {
+    const scopeSet = new Set(scopeOpts.titles);
+    titles = [
+      ...configured.filter((title) => scopeSet.has(title)),
+      ...scopeOpts.titles.filter((title) => !configured.includes(title)),
+    ];
+  } else if (actualBatchId()) {
+    titles = State.titleOptions.filter((title) => (batch?.stats?.by_title?.[title] || 0) > 0);
+  } else {
+    titles = State.titleOptions;
+  }
+  if (Array.isArray(viewEntries) && viewEntries.length > 0 && !current) {
+    const viewTitles = new Set(viewEntries.map((e) => (e.title || '').trim()).filter(Boolean));
+    titles = titles.filter((title) => viewTitles.has(title));
+  }
   sel.innerHTML = '<option value="">全部</option>' + titles.map((title) =>
     `<option value="${esc(title)}">${esc(TITLE_SHORT[title] || title)}</option>`
   ).join('');
-  State.activeTitle = titles.includes(current) ? current : '';
+  State.activeTitle = (current && (titles.includes(current) || (scopeOpts?.titles || []).includes(current))) ? current : '';
   sel.value = State.activeTitle;
-  sel.closest('.title-filter-chip')?.classList.toggle('has-custom-title',
+  sel.closest?.('.title-filter-chip')?.classList.toggle('has-custom-title',
     titles.some((title) => !configured.includes(title)));
 }
 
 async function refreshTitleOptions(batchRequest = null, isCurrent = () => true) {
   try {
+    if (typeof Api.scopeFilterOptions === 'function') {
+      const [scopeOpts, batch, usedTitles] = await Promise.all([
+        Api.scopeFilterOptions(currentScopeFilters()), batchRequest, Api.listTitles(),
+      ]);
+      if (!isCurrent()) return;
+      State.scopeOptions = scopeOpts;
+      const configured = configuredTitleNames();
+      // 筛选候选按范围收窄，录入和导入使用的抬头目录仍保留全库值。
+      State.titleOptions = [...configured, ...usedTitles.filter((title) => !configured.includes(title))];
+      applyTitleOptions(batch, scopeOpts);
+      applyProfileOptions(scopeOpts);
+      applyTagOptions(scopeOpts);
+      return;
+    }
     const [usedTitles, batch] = await Promise.all([Api.listTitles(), batchRequest]);
     if (!isCurrent()) return;
     const configured = configuredTitleNames();
     const customTitles = usedTitles.filter((title) => !configured.includes(title));
-    // 全库抬头仍供新建条目等入口使用，只有筛选下拉按当前批次收窄。
+    // 全库抬头仍供新建条目等入口使用，只有筛选下拉按当前批次与条目收窄。
     State.titleOptions = [...configured, ...customTitles];
     applyTitleOptions(batch);
   } catch (e) {
@@ -1093,14 +1153,58 @@ async function loadProfiles() {
   State.currentProfileId = def.id;
 }
 
-function renderProfileSelects() {
+function applyProfileOptions(scopeOpts = State.scopeOptions, viewEntries = null) {
   const sel = $('#filterProfile');
-  sel.innerHTML = '<option value="">全部</option>';
-  State.profiles.forEach((p) => {
-    const o = el('option');
-    o.value = p.id; o.textContent = p.name;
-    sel.appendChild(o);
-  });
+  if (!sel) return;
+  const current = sel.value || '';
+  const scopeSet = Array.isArray(scopeOpts?.profile_ids) ? new Set(scopeOpts.profile_ids) : null;
+  let profiles = scopeSet ? State.profiles.filter((p) => scopeSet.has(p.id)) : State.profiles;
+  if (Array.isArray(viewEntries) && viewEntries.length > 0 && !current) {
+    const viewSet = new Set(viewEntries.map((e) => e.profile_id).filter(Boolean));
+    profiles = profiles.filter((p) => viewSet.has(p.id));
+  }
+  const allowedIds = new Set(profiles.map((p) => p.id));
+  const nextVal = allowedIds.has(current) ? current : '';
+  sel.innerHTML = '<option value="">全部</option>' +
+    profiles.map((p) => `<option value="${esc(p.id)}"${p.id === nextVal ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  sel.value = nextVal;
+  sel.closest?.('.chip-select')?.classList.toggle('hidden', profiles.length <= 1 && !nextVal && State.groupBy !== 'profile');
+}
+
+function renderProfileSelects() {
+  applyProfileOptions(State.scopeOptions, State.viewTypesKnown ? State.entries : null);
+}
+
+function syncStaticAdvancedOptions(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const update = (id, presentSet, currentVal) => {
+    const select = $('#' + id);
+    if (!select || typeof select.querySelectorAll !== 'function') return;
+    for (const opt of select.querySelectorAll('option')) {
+      if (!opt.value) { opt.hidden = false; opt.disabled = false; continue; }
+      // 这一项已经在筛选时不收窄，否则列表一变小，换了条件就选不回来；空列表时保持全部可选。
+      const show = !list.length || !!currentVal || presentSet.has(opt.value);
+      opt.hidden = !show;
+      opt.disabled = !show;
+    }
+  };
+  const checkSet = new Set(list.map((e) => e.check_status || 'pass'));
+  update('filterCheck', checkSet, $('#filterCheck')?.value || '');
+  const notesSet = new Set();
+  if (list.some((e) => !!(e.fields?.notes?.current || '').trim())) notesSet.add('yes');
+  if (list.some((e) => !(e.fields?.notes?.current || '').trim())) notesSet.add('no');
+  update('filterNotes', notesSet, State.notesFilter || $('#filterNotes')?.value || '');
+  const paySet = new Set();
+  if (list.some((e) => !Number(e.attachment_types?.payment_screenshot || 0))) paySet.add('none');
+  if (list.some((e) => Number(e.attachment_types?.payment_screenshot || 0) > 1)) paySet.add('multiple');
+  update('filterPaymentCount', paySet, State.paymentCountFilter || $('#filterPaymentCount')?.value || '');
+}
+
+function syncViewFilterControls(entries) {
+  applyTitleOptions(State.currentBatch, State.scopeOptions, entries);
+  applyProfileOptions(State.scopeOptions, entries);
+  applyTagOptions(State.scopeOptions, entries);
+  syncStaticAdvancedOptions(entries);
 }
 
 function profileOptionsHtml(selectedId) {
@@ -1188,7 +1292,7 @@ const focusedArchivedBatch = () => State.batches.find(
 const inArchivedShelf = () => inArchivedView() || !!focusedArchivedBatch();
 
 // 各排序字段的常用方向：时间和金额先看新的、大的，销售方按名称正序。
-const SORT_DEFAULT_DIR = { updated: 'desc', created: 'desc', date: 'desc', amount: 'desc', seller: 'asc' };
+const SORT_DEFAULT_DIR = { updated: 'desc', created: 'desc', date: 'desc', amount: 'desc', seller: 'asc', travel_date: 'asc' };
 const SORT_DIR_LABEL = {
   amount: { desc: '从高到低', asc: '从低到高' },
   seller: { asc: '按名称正序', desc: '按名称倒序' },
@@ -1250,6 +1354,7 @@ function currentFilters() {
     // 聚焦具体批次时查看该批次完整成员；全局“已归档”展示所有已归档批次的条目。
     f.batch_id = State.batchFilter;
   } else f.active_only = true;
+  if (typeof RailwayUI !== 'undefined') RailwayUI.appendFilters(f);
   return f;
 }
 
@@ -1267,7 +1372,9 @@ async function refreshEntries() {
   try {
     const batchId = actualBatchId();
     const batchRequest = batchId ? Api.getBatch(batchId) : null;
-    await refreshTitleOptions(batchRequest, () => sequence === entryRefreshSequence);
+    State.viewTypesKnown = false;
+    await Promise.all([refreshTitleOptions(batchRequest, () => sequence === entryRefreshSequence),
+      typeof RailwayUI !== 'undefined' ? RailwayUI.refreshOptions(() => sequence === entryRefreshSequence) : null]);
     if (sequence !== entryRefreshSequence) return;
     // 先按整批抬头更新选项，避免上一个批次的抬头把新批次筛空。
     const filters = currentFilters();
@@ -1300,6 +1407,10 @@ async function refreshEntries() {
   // 批次汇总取完整成员的统计，不随搜索或「待补充」筛选缩小，也不沿用补材料前的数字。
   if (batchListing) applyBatchListing(batchListing);
   State.entries = entries;
+  if (typeof RailwayUI !== 'undefined' && typeof RailwayUI.syncView === 'function') {
+    RailwayUI.syncView(entries);
+  }
+  syncViewFilterControls(entries);
   State.invoiceRecognitionNotice = recognitionNotice;
   renderInvoiceRecognitionNotice();
   renderEntries();
@@ -1337,11 +1448,11 @@ function renderCheckCategoryBar() {
       `${esc(label)}<span>${counts[id] || 0}</span></button>`;
   };
   // 只列有条目的类别；选中的类别核对完变成 0 时仍留着，免得列表突然换成全部。
+  const showReviewed = (counts.reviewed || 0) > 0 || State.checkCategory === 'reviewed';
   bar.innerHTML = chip('', '全部') + CHECK_CATEGORIES
     .filter(([id]) => counts[id] || State.checkCategory === id)
     .map(([id, label]) => chip(id, label)).join('') +
-    '<span class="check-category-divider" aria-hidden="true"></span>' +
-    chip('reviewed', '已核对', ' reviewed') +
+    (showReviewed ? '<span class="check-category-divider" aria-hidden="true"></span>' + chip('reviewed', '已核对', ' reviewed') : '') +
     '<span class="check-category-hint">点卡片上的提醒标记可逐条核对</span>';
   bar.querySelectorAll('[data-check-category]').forEach((button) => {
     button.onclick = () => setQuickView('warning', button.dataset.checkCategory);
@@ -1424,7 +1535,9 @@ function updateSelectionBar() {
   const bar = $('#selectionBar');
   if (bar.classList.contains('empty') === hasSelection) bar.classList.toggle('empty', !hasSelection);
   const count = $('#selCount');
-  const countText = hasSelection ? `已选 ${State.selected.size}` : '选择条目';
+  const visibleIds = new Set(State.entries.map(entry => entry.id));
+  const hiddenSelected = [...State.selected].filter(id => !visibleIds.has(id)).length;
+  const countText = hasSelection ? `已选 ${State.selected.size}${hiddenSelected ? `（筛选外 ${hiddenSelected}）` : ''}` : '选择条目';
   if (count.textContent !== countText) count.textContent = countText;
   const countHint = hasSelection ? 'Shift + 点击卡片可连续选择，Esc 取消选择' : '点击卡片选择，Shift + 点击连续选择';
   if (count.dataset.tooltip !== countHint) count.dataset.tooltip = countHint;
@@ -1444,7 +1557,7 @@ function updateSelectionBar() {
   const hideReview = State.quickView !== 'warning' || State.checkCategory === 'reviewed';
   if (reviewBtn && reviewBtn.classList.contains('hidden') !== hideReview) reviewBtn.classList.toggle('hidden', hideReview);
   const clearBtn = $('#clearSelBtn');
-  const hideClear = !hasSelection || allSelected;
+  const hideClear = !hasSelection || (allSelected && !hiddenSelected);
   if (clearBtn.classList.contains('hidden') !== hideClear) clearBtn.classList.toggle('hidden', hideClear);
   ['clearSelBtn', 'addToBatchBtn', 'tagBtn', 'changeProfileBtn', 'batchReviewBtn', 'batchReparseBtn', 'batchOcrBtn', 'batchVerificationBtn', 'batchSummaryBtn', 'batchExportBtn', 'batchHubPushBtn', 'batchPrintBtn', 'batchDeleteBtn'].forEach((id) => {
     const btn = $('#' + id);
@@ -1455,19 +1568,21 @@ function updateSelectionBar() {
 function updateListSummary() {
   let sum = 0, paidSum = 0, modifiedCount = 0;
   State.entries.forEach((entry) => {
-    sum += Number(entry.total) || 0;
+    sum += Math.round((Number(entry.total) || 0) * 100);
     const paid = Number(entry.fields?.paid_amount?.current);
-    paidSum += isNaN(paid) ? 0 : paid;
+    paidSum += isNaN(paid) ? 0 : Math.round(paid * 100);
     if (entryHasManualChanges(entry)) modifiedCount++;
   });
   const batch = actualBatchId() ? (State.currentBatch || State.batches.find((item) => item.id === actualBatchId()) || null) : null;
   const parts = [];
   if (State.entries.length) {
     parts.push(`<span><b>${State.entries.length}</b> 条</span>`);
-    parts.push(`<span class="sep">·</span><span>合计 <b class="stats-sum">${fmtMoney(sum)}</b></span>`);
-    if (paidSum) parts.push(`<span class="sep">·</span><span>实付 <b style="color:var(--pass)">${fmtMoney(paidSum)}</b></span>`);
+    parts.push(`<span class="sep">·</span><span>合计 <b class="stats-sum">${fmtMoney(sum / 100)}</b></span>`);
+    if (paidSum) parts.push(`<span class="sep">·</span><span>实付 <b style="color:var(--pass)">${fmtMoney(paidSum / 100)}</b></span>`);
     if (modifiedCount) parts.push(`<span class="sep">·</span><span>已改 <b>${modifiedCount}</b></span>`);
   }
+  const refundFees = typeof RailwayUI !== 'undefined' ? RailwayUI.feeTotal(State.entries) : 0;
+  if (refundFees) parts.push(`<span class="sep">·</span><span>含退票费 <b>${fmtMoney(refundFees)}</b></span>`);
   if (batch?.note) {
     if (parts.length) parts.push(`<span class="sep">·</span>`);
     parts.push(`<span class="batch-stats-note" data-tooltip="批次备注：${esc(batch.note)}">${iconNote(11)}${esc(batch.note)}</span>`);
@@ -1492,7 +1607,6 @@ function updateListSummary() {
 function toggleStatsProfile(profileId) {
   const select = $('#filterProfile');
   select.value = select.value === profileId ? '' : profileId;
-  State.selected.clear();
   syncFilterControlStates();
   return refreshEntries();
 }
@@ -1591,7 +1705,7 @@ async function refreshEntryCard(entryId, currentDetail = null) {
 async function syncEntryAfterChange(entryId, { searchable = false, notes = false, affectsStatus = false, relist = false } = {}, detail = null) {
   const keywordActive = !!$('#filterKeyword')?.value;
   const derivedViewActive = ['incomplete', 'warning'].includes(State.quickView);
-  if (relist || (searchable && keywordActive) || (notes && State.notesFilter) ||
+  if (relist || (typeof RailwayUI !== 'undefined' && RailwayUI.active()) || (searchable && keywordActive) || (notes && State.notesFilter) ||
       (affectsStatus && ($('#filterCheck')?.value || derivedViewActive || State.paymentCountFilter))) {
     await refreshEntries();
     return;
@@ -1627,13 +1741,16 @@ async function openCardAttachment(entry, action) {
 }
 
 async function reopenEntryDetail(modalRef, entryId, options = {}) {
-  modalRef.close();
+  const sequence = detailOpenSequence;
   const detail = await Api.getEntry(entryId);
   await syncEntryAfterChange(entryId, options, detail);
-  await openEntryDetail(entryId, detail);
+  // 保存完成前，用户可能已经关窗或翻到别的条目；只刷新数据，不抢回详情。
+  if (sequence !== detailOpenSequence || !modalRef.mask?.isConnected || State.activeDetailModal !== modalRef) return;
+  await openEntryDetail(entryId, detail, { replaceModal: modalRef });
 }
 
 function entryCard(e) {
+  const railway = typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e);
   const tcls = TITLE_CLASS[e.title] || '';
   const card = el('div', 'entry-card' + (tcls ? ' ' + tcls : '') +
     (State.selected.has(e.id) ? ' selected' : ''));
@@ -1688,7 +1805,9 @@ function entryCard(e) {
     `<span class="action-state"></span>${label}</button>`
   );
 
-  const main = el('div', 'entry-main', `
+  // 铁路卡片只放行程、乘车人和票据状态；报账人留在详情和批次统计里，不在卡片上重复。
+  const main = el('div', 'entry-main', railway ? RailwayUI.cardMain(e, {titleDot, notes: notesPreview,
+    badges: batchBadges + HubUI.badgeHtml(e) + checkBadge + modified + ocrBadge + recognizedBadge}) : `
     <div class="entry-line1">
       <span class="entry-title-wrap">${titleDot}<span class="entry-item-title" data-tooltip-overflow="${esc(itemTitle)}">${esc(itemTitle)}</span></span>
       ${ownerBadge}
@@ -1728,25 +1847,39 @@ function entryCard(e) {
     const role = entryMaterialRole(e, roleId);
     return !!role && role.presentation !== 'hidden' && !!role.quick_action;
   };
+  const roleRequired = (roleId) => {
+    const role = entryMaterialRole(e, roleId);
+    if (!role) return false;
+    return typeof role.required === 'boolean'
+      ? role.required
+      : ((role.min_count || 0) > 0 || (e.diagnostics || []).some((d) => ['MATERIAL_REQUIRED', 'RULE_MATERIAL_REQUIRED'].includes(d.code) && d.target === roleId));
+  };
+  const paidRequired = typeof e.paid_required === 'boolean'
+    ? e.paid_required
+    : (e.diagnostics || []).some((d) => d.code === 'RULE_FIELD_REQUIRED' && ['entry.paid_amount', 'invoice.paid_amount'].includes(d.target));
   const physicalRole = entryMaterialRole(e, 'physical_image');
   const showPhysicalAction = hasRoles
     ? !!physicalRole && physicalRole.presentation !== 'hidden'
-      && (!!e.has_physical || !!physicalRole.quick_action || physicalRole.min_count > 0)
+      && (!!e.has_physical || !!physicalRole.quick_action || (typeof physicalRole.required === 'boolean' ? physicalRole.required : physicalRole.min_count > 0))
     : (State.materialRequirements.physical_image || e.has_physical);
-  const detailAction = `<button class="entry-detail-action" data-card-action="detail">${showPhysicalAction ? '详情' : '打开详情'}</button>`;
+  // 详情和材料共用操作网格，按实际数量排齐；按钮文案随卡片宽度收短。
+  const detailAction = '<button class="entry-detail-action" data-card-action="detail" aria-label="打开详情" data-tooltip="打开详情">' +
+    '<span class="detail-label-full">打开详情</span><span class="detail-label-short">详情</span></button>';
   const paymentCount = Number(e.attachment_types?.payment_screenshot || 0);
   const paymentActionLabel = paymentCount > 1
     ? `付款<span class="payment-count">×${paymentCount}</span>`
     : '付款';
-  const onlineVerify = verificationVisible(e);
+  const onlineVerify = verificationVisible(e) && !railway;
   const inspectionBadge = inspectionCardBadge(e);
   const commonActions = [
     actionBtn('invoice', '发票', e.has_invoice, e.has_invoice ? '左键补充发票 PDF；右键打开已有材料' : '添加发票 PDF'),
-    actionBtn('paid', '实付', !!paidCur, paidCur ? '已填写实付金额；点击修改' : '填写实付金额'),
-    quickRole('payment_screenshot')
+    (!railway || paidRequired || paidDiff)
+      ? actionBtn('paid', '实付', !!paidCur, paidCur ? '已填写实付金额；点击修改' : '填写实付金额')
+      : '',
+    (quickRole('payment_screenshot') && (!railway || roleRequired('payment_screenshot') || e.has_payment))
       ? actionBtn('pay', paymentActionLabel, e.has_payment, e.has_payment ? `已有 ${paymentCount} 张付款截图；左键继续添加，右键打开最近一张` : '添加付款截图')
       : '',
-    quickRole('inspection_pdf')
+    (quickRole('inspection_pdf') && (!railway || roleRequired('inspection_pdf') || e.has_inspection))
       ? actionBtn('inspect', `查验${inspectionBadge.html}`, e.has_inspection,
         (inspectionBadge.tip ? `${inspectionBadge.tip}。` : '') + (onlineVerify
           ? (e.has_inspection ? '左键重新查验或补充；右键打开已有查验单' : '打开官网查验并自动归档 PDF')
@@ -1758,9 +1891,7 @@ function entryCard(e) {
   right.innerHTML = `
     <div class="entry-total">${fmtMoney(e.total)}</div>
     ${paidDiff ? `<div class="entry-paid diff">实付 <b>${fmtMoney(paidCur)}</b><span>差异</span></div>` : ''}
-    ${showPhysicalAction
-      ? `<div class="entry-inline-actions with-detail">${commonActions}${detailAction}${physicalAction}</div>`
-      : `${detailAction}<div class="entry-inline-actions">${commonActions}</div>`}`;
+    <div class="entry-inline-actions with-detail">${commonActions}${detailAction}${showPhysicalAction ? physicalAction : ''}</div>`;
   right.querySelectorAll('[data-card-action]').forEach((b) => {
     b.onclick = async (ev) => {
       ev.stopPropagation();
@@ -1862,6 +1993,7 @@ function entryTitleTooltip(entry) {
 }
 
 function itemCardLabel(entry) {
+  if (typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(entry)) return `${RailwayUI.route(entry)}，乘车人 ${RailwayUI.facts(entry).passenger_name || '未识别'}，发票号 ${entry.invoice_no || '无'}`;
   const fields = entry.fields || {};
   const actual = fields.actual_item_name?.current;
   const item = actual || entry.items?.[0]?.actual_name || entry.items?.[0]?.name || '未填物资名称';
@@ -2098,6 +2230,13 @@ function toggleEntryGroup(group) {
 
 // 每组独占整行的小标题，卡片放在各自的网格里，折叠不改变选择。
 function entryGroupKey(entry) {
+  if (State.groupBy === 'passenger') {
+    if (!RailwayUI.isRailway(entry)) return 'railway:nonrailway';
+    // 与筛选、下拉选项同样去掉首尾空白，避免同名乘车人被拆成两组。
+    const name = (RailwayUI.facts(entry).passenger_name || '').trim();
+    return name ? 'passenger:' + JSON.stringify(name) : 'railway:missing';
+  }
+  if (State.groupBy === 'corridor') return RailwayUI.corridorKey(entry);
   if (State.groupBy === 'tag') {
     return JSON.stringify([...new Set(entry.tags || [])].sort((a, b) => a.localeCompare(b, 'zh-CN')));
   }
@@ -2106,10 +2245,26 @@ function entryGroupKey(entry) {
     : (entry.title || '未标注抬头');
 }
 
+// 分组的显示名；铁路分组把未知项和普通发票单独成组。
+function entryGroupName(key) {
+  if (State.groupBy === 'passenger') {
+    return key === 'railway:nonrailway' ? '非铁路发票'
+      : key === 'railway:missing' ? '未识别乘车人' : JSON.parse(key.slice('passenger:'.length));
+  }
+  if (State.groupBy === 'corridor') return RailwayUI.corridorLabel(key);
+  if (State.groupBy === 'tag') return JSON.parse(key).join('、') || '未打标签';
+  return key;
+}
+
+function entryGroupRank(key) {
+  return key === 'railway:nonrailway' ? 2 : key === 'railway:missing' || key === 'railway:nocity' ? 1 : 0;
+}
+
 function entryGroupMeta(items) {
-  const total = items.reduce((s, e) => s + (Number(e.total) || 0), 0);
+  const total = items.reduce((s, e) => s + Math.round((Number(e.total) || 0) * 100), 0) / 100;
   const ready = items.filter((e) => (e.completeness?.ready)).length;
-  return `<b>${items.length}</b> 条 · 合计 <b>${fmtMoney(total)}</b> · 齐备 ${ready}/${items.length}`;
+  const fees = typeof RailwayUI !== 'undefined' ? items.filter(e => RailwayUI.isRailway(e) && RailwayUI.facts(e).business_type === 'refund') : [];
+  return `<b>${items.length}</b> 条 · 合计 <b>${fmtMoney(total)}</b> · 齐备 ${ready}/${items.length}${fees.length ? ` · 含 ${fees.length} 笔退票费` : ''}`;
 }
 
 function renderGroupedEntries(list) {
@@ -2120,9 +2275,15 @@ function renderGroupedEntries(list) {
     groups.get(k).push(e);
   });
 
-  [...groups.entries()].forEach(([key, items]) => {
-    const tags = State.groupBy === 'tag' ? JSON.parse(key) : null;
-    const name = tags ? tags.join('、') || '未打标签' : key;
+  const railwayGrouping = State.groupBy === 'passenger' || State.groupBy === 'corridor';
+  // 未知项排在方向组之后，普通发票最后；方向组之间按组名排序，去程与返程自然排在一起。
+  [...groups.entries()].sort(([a], [b]) => {
+    if (!railwayGrouping) return 0;
+    const byRank = entryGroupRank(a) - entryGroupRank(b);
+    return byRank || (State.groupBy === 'corridor'
+      ? entryGroupName(a).localeCompare(entryGroupName(b), 'zh-CN') : 0);
+  }).forEach(([key, items]) => {
+    const name = entryGroupName(key);
     const selectedCount = items.filter((e) => State.selected.has(e.id)).length;
     const tcls = State.groupBy === 'title' ? (TITLE_CLASS[name] || '') : '';
 
@@ -2163,7 +2324,8 @@ function renderEmptyState() {
     $('#filterCheck').value || $('#filterProfile').value ||
     $('#filterTitle').value || $('#filterKeyword').value || $('#filterAmountMin').value ||
     $('#filterAmountMax').value || $('#filterDateFrom').value || $('#filterDateTo').value ||
-    State.tagFilter || State.notesFilter || State.paymentCountFilter || State.quickView !== 'all'
+    State.tagFilter || State.notesFilter || State.paymentCountFilter || State.quickView !== 'all' ||
+    (typeof RailwayUI !== 'undefined' && RailwayUI.active())
   );
   const hasArchivedEntries = State.batches.some((batch) => batch.archived && (batch.stats?.count || 0) > 0);
   const illus = $('#emptyIllus');
@@ -2220,9 +2382,10 @@ function syncGroupingControls() {
 }
 
 function setEntryGrouping(mode) {
-  if (!['none', 'title', 'profile', 'tag'].includes(mode)) return;
+  if (!['none', 'title', 'profile', 'tag', 'passenger', 'corridor'].includes(mode)) return;
   State.groupBy = mode;
   syncGroupingControls();
+  if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
   renderEntries();
 }
 
@@ -2251,7 +2414,7 @@ function syncFilterControlStates() {
     ['filterNotes'],
     ['filterPaymentCount'],
   ];
-  let hasAdvancedFilter = false;
+  let hasAdvancedFilter = !!$('#filterTrain')?.value;
   advancedGroups.forEach((ids) => {
     const filtered = ids.some((id) => !!$('#' + id)?.value);
     const field = $('#' + ids[0])?.closest('.adv-field');
@@ -2263,6 +2426,7 @@ function syncFilterControlStates() {
   toggle?.classList.toggle('is-filtered', hasAdvancedFilter);
   if (toggle) toggle.title = hasAdvancedFilter ? '已启用高级筛选' : '高级筛选';
 
+  if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
   const clearButton = $('#clearFilters');
   if (clearButton) clearButton.disabled = !hasAnyFilter();
 }
@@ -2272,7 +2436,7 @@ function hasAnyFilter() {
     $('#filterKeyword').value || $('#filterAmountMin').value || $('#filterAmountMax').value ||
     $('#filterDateFrom').value || $('#filterDateTo').value ||
     State.tagFilter || State.notesFilter || State.paymentCountFilter || State.batchFilter ||
-    State.quickView !== 'all');
+    State.quickView !== 'all' || (typeof RailwayUI !== 'undefined' && RailwayUI.active()));
 }
 
 function updateQuickViewButtons() {
@@ -2285,7 +2449,6 @@ function setQuickView(v, checkCategory = '') {
   // 「识别提醒」本身就是按校验结果筛选，再叠加高级里的校验条件只会互相覆盖。
   if (State.quickView === 'warning') $('#filterCheck').value = '';
   updateQuickViewButtons();
-  State.selected.clear();
   refreshEntries();
 }
 
@@ -2355,7 +2518,6 @@ function syncVisibleSelectionState(changedIds = null) {
 }
 async function selectAllVisible() {
   const changedIds = State.entries.filter((entry) => !State.selected.has(entry.id)).map((entry) => entry.id);
-  State.selected.clear();
   State.entries.forEach((e) => State.selected.add(e.id));
   State.lastSelectedId = State.entries.length ? State.entries[State.entries.length - 1].id : null;
   syncVisibleSelectionState(changedIds);
@@ -2371,7 +2533,9 @@ function clearEntrySelection() {
 function toggleSelectAllVisible() {
   const allSelected = State.entries.length > 0 && State.entries.every((entry) => State.selected.has(entry.id));
   if (allSelected) {
-    clearEntrySelection();
+    const ids = State.entries.map(entry => entry.id);
+    ids.forEach(id => State.selected.delete(id));
+    syncVisibleSelectionState(ids);
     return;
   }
   selectAllVisible();
@@ -3789,7 +3953,7 @@ function openEntryMenu(x, y, e, options) {
   sep();
   item('填写实付金额', () => quickPaidFlow(e), { icon: 'wallet' });
   if (roleQuick('payment_screenshot')) item('添加付款截图', () => quickAddAttachment(e.id, 'payment_screenshot'), { icon: 'image' });
-  if (roleQuick('inspection_pdf') && verificationVisible(e)) item(e.has_inspection ? '重新在线查验' : '在线查验', () => onlineVerificationFlow(e.id), { icon: 'inspect' });
+  if (roleQuick('inspection_pdf') && verificationVisible(e) && !(typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e))) item(e.has_inspection ? '重新在线查验' : '在线查验', () => onlineVerificationFlow(e.id), { icon: 'inspect' });
   if (roleQuick('inspection_pdf')) item('上传已有查验单', () => quickAddAttachment(e.id, 'inspection_pdf'), { icon: 'upload' });
   item('添加发票 PDF', () => quickAddAttachment(e.id, 'invoice_pdf'), { icon: 'pdf' });
   if (cloudRecognitionVisible()) item('云识别', () => openOcrDialog([e.id]), { icon: 'cloud' });
@@ -4010,9 +4174,9 @@ function bindEvents() {
   });
 
   let kwTimer = null;
-  const relist = () => { State.selected.clear(); syncFilterControlStates(); return refreshEntries(); };
+  const relist = () => { syncFilterControlStates(); return refreshEntries(); };
   const queueRelist = () => { clearTimeout(kwTimer); kwTimer = setTimeout(() => { kwTimer = null; relist(); }, 220); };
-  const relistFromAdvanced = () => { State.selected.clear(); State.quickView = 'all'; updateQuickViewButtons(); syncFilterControlStates(); refreshEntries(); };
+  const relistFromAdvanced = () => { State.quickView = 'all'; updateQuickViewButtons(); syncFilterControlStates(); refreshEntries(); };
   $('#filterTitle').onchange = () => { State.activeTitle = $('#filterTitle').value; relist(); };
   $('#filterCheck').onchange = relistFromAdvanced;
   $('#filterProfile').onchange = relist;
@@ -4056,8 +4220,10 @@ function bindEvents() {
     p.classList.toggle('hidden');
     $('#advancedToggle').classList.toggle('active', !p.classList.contains('hidden'));
     $('#advancedToggle').setAttribute('aria-expanded', p.classList.contains('hidden') ? 'false' : 'true');
+    if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
   };
   $('#clearFilters').onclick = () => clearAllFilters();
+  if (typeof RailwayUI !== 'undefined') RailwayUI.bind(relist);
 
 
   $('#newEntryBtn').onclick = openNewEntry;
@@ -4134,6 +4300,10 @@ function clearAllFilters() {
   State.checkCategory = '';
   updateQuickViewButtons();
   State.activeTitle = '';
+  if (typeof RailwayUI !== 'undefined') {
+    const type = $('#filterInvoiceType'); if (type) type.value = '';
+    RailwayUI.clearConditions();
+  }
   State.batchFilter = '';
   State.tagFilter = '';
   State.notesFilter = '';
@@ -4174,7 +4344,7 @@ function syncModalLayers() {
  * - replace：就地替换同类弹窗（刷新用），跳过入场动画并沿用原弹窗的焦点归还目标。
  * 下层弹窗可设置 mask._onResume，在上层弹窗关闭、它重新成为最上层时被调用。
  */
-function modal({ title, subhead, titleChip, body, footer, wide, compact, onClose, key, guard, transient, replace }) {
+function modal({ title, subhead, titleChip, headerActions = [], body, footer, wide, compact, onClose, key, guard, transient, replace }) {
   const existing = key && !replace ? findModalByKey(key) : null;
   if (existing) {
     $('.modal', existing)?.focus({ preventScroll: true });
@@ -4211,7 +4381,15 @@ function modal({ title, subhead, titleChip, body, footer, wide, compact, onClose
   const closeBtn = el('button', 'modal-close', CLOSE_ICON);
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', '关闭');
-  head.appendChild(closeBtn);
+  const actions = (headerActions || []).filter(Boolean);
+  if (actions.length) {
+    const actionWrap = el('div', 'modal-head-actions');
+    actions.forEach((node) => actionWrap.appendChild(node));
+    actionWrap.appendChild(closeBtn);
+    head.appendChild(actionWrap);
+  } else {
+    head.appendChild(closeBtn);
+  }
   const bodyEl = el('div', 'modal-body');
   if (typeof body === 'string') bodyEl.innerHTML = body; else bodyEl.appendChild(body);
   const foot = el('div', 'modal-foot');
@@ -4245,7 +4423,8 @@ function modal({ title, subhead, titleChip, body, footer, wide, compact, onClose
     syncModalLayers();
     const top = root.lastChild;
     if (wasTop) {
-      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      const restore = mask._opener;
+      if (restore?.isConnected) restore.focus({ preventScroll: true });
       if (top && !transient) setTimeout(() => {
         if (top.isConnected) top._onResume?.(mask);
       }, 0);
@@ -5424,6 +5603,7 @@ function openShortcutHelp() {
     ['Shift + 点击', '连续选择卡片'],
     [`${MOD_KEY}A`, '选择当前列表'],
     ['Enter', '打开当前卡片的详情'],
+    ['← → / 鼠标侧键', '在详情弹窗切换上一条 / 下一条'],
     ['T', '给已选条目添加或移除标签'],
     ['右键 / Shift + F10', '打开条目菜单'],
     ['Esc', '关闭弹窗或菜单；取消选择'],
@@ -5941,14 +6121,56 @@ function batchGroupSummary(g) {
 }
 
 // ------------------------------------------------------------------ 条目详情
-async function openEntryDetail(entryId, currentDetail = null) {
+let detailOpenSequence = 0;
+
+function detailEntryIds() {
+  const cards = typeof entryCards === 'function' ? entryCards() : [];
+  const ids = cards.map((card) => card?.dataset?.entryId).filter(Boolean);
+  if (ids.length) return ids;
+  return (State.entries || []).map((entry) => entry?.id).filter(Boolean);
+}
+
+function buildDetailNav(entryId, onStep) {
+  const ids = detailEntryIds();
+  const index = ids.indexOf(entryId);
+  if (ids.length <= 1 || index < 0) return null;
+  const wrap = el('div', 'detail-nav');
+  wrap.setAttribute('role', 'group');
+  wrap.setAttribute('aria-label', '切换条目');
+  const prevIcon = uiIcon('chevronLeft', 15) || '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>';
+  const nextIcon = uiIcon('chevronRight', 15) || '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
+  const makeBtn = (dir, label, icon, disabled) => {
+    const btn = el('button', 'modal-head-action', icon);
+    btn.type = 'button';
+    btn.dataset.detailNav = dir;
+    btn.setAttribute('aria-label', label);
+    btn.dataset.tooltip = label;
+    btn.disabled = disabled;
+    btn.onclick = () => onStep(dir === 'prev' ? -1 : 1, true);
+    return btn;
+  };
+  const pos = el('span', 'detail-nav-pos', `${index + 1} / ${ids.length}`);
+  pos.setAttribute('aria-live', 'polite');
+  wrap.append(
+    makeBtn('prev', '上一条（←）', prevIcon, index <= 0),
+    pos,
+    makeBtn('next', '下一条（→）', nextIcon, index >= ids.length - 1),
+  );
+  return wrap;
+}
+
+async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
+  const seq = ++detailOpenSequence;
   let e;
   try { e = currentDetail || await Api.getEntry(entryId); } catch (err) { toast(err.message, 'err'); return; }
+  if (seq !== detailOpenSequence) return;
+  if (navOptions.replaceModal && !navOptions.replaceModal.mask?.isConnected) return;
   if (!e) { toast('条目不存在', 'err'); return; }
 
   const body = el('div');
   const f = e.fields || {};
   const owner = State.profileById[e.profile_id];
+  const railway = typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e);
 
   const itemsRows = (e.items || []).map((it) => {
     const cols = [
@@ -5967,7 +6189,7 @@ async function openEntryDetail(entryId, currentDetail = null) {
   // 旧数据没有方案时回退到内置四类。
   const atts = e.attachments || [];
   const roles = (e.material_roles || []).slice().sort((a, b) => (a.order || 0) - (b.order || 0));
-  const requiredRoleIds = new Set(roles.filter((role) => (role.min_count || 0) > 0).map((role) => role.id));
+  const requiredRoleIds = new Set(roles.filter((role) => typeof role.required === 'boolean' ? role.required : (role.min_count || 0) > 0).map((role) => role.id));
   (e.diagnostics || []).forEach((d) => {
     if (['MATERIAL_REQUIRED', 'RULE_MATERIAL_REQUIRED'].includes(d.code)) requiredRoleIds.add(d.target);
   });
@@ -6003,7 +6225,7 @@ async function openEntryDetail(entryId, currentDetail = null) {
           <span class="att-group-dot"></span>
           <span class="att-group-title">${esc(spec.label)}</span>
           <span class="att-group-required">${spec.required ? '必需' : '可选'}</span>
-          <span class="att-group-status">${has ? `已上传 ${list.length}` : (spec.required ? '未上传' : '可选 · 未上传')}</span>
+          <span class="att-group-status">${has ? `已上传 ${list.length}` : '未上传'}</span>
           <span class="att-group-actions">
             ${spec.online ? `<button class="btn small att-group-add verify-online" data-online-verification>${has ? '重新查验' : '在线查验'}</button>` : ''}
             <button class="btn small att-group-add" ${spec.roleId ? `data-add-att-role="${esc(spec.roleId)}"` : `data-add-att-type="${esc(spec.addType)}"`}>＋ ${spec.online ? '上传' : '添加'}</button>
@@ -6019,7 +6241,7 @@ async function openEntryDetail(entryId, currentDetail = null) {
     inspection_pdf: '上传发票查验单 PDF。',
     other: '',
   };
-  const verifyOnline = verificationVisible(e);
+  const verifyOnline = verificationVisible(e) && !railway;
   let attachSection = '';
   if (roles.length) {
     const shownIds = new Set();
@@ -6079,39 +6301,51 @@ async function openEntryDetail(entryId, currentDetail = null) {
     const state = detail.completeness || { ready: false, missing: [] };
     // 缺哪些材料由「报账材料」分组逐项标注，这里只在齐全时给一句确认，避免重复。
     if (!state.ready) return '';
+    const detailPaidRequired = typeof detail.paid_required === 'boolean'
+      ? detail.paid_required
+      : (detail.diagnostics || []).some((d) => d.code === 'RULE_FIELD_REQUIRED' && ['entry.paid_amount', 'invoice.paid_amount'].includes(d.target));
+    const hasPaid = !!(detail.fields?.paid_amount?.current || '').trim();
+    const showPaid = (detailPaidRequired || hasPaid) && (!(typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(detail)) || detailPaidRequired);
     // 识别提醒不影响材料齐备，但此时发票内容还没核对完，不能写「校验通过」。
     const text = detail.check_status === 'warning' && (detail.check_open || []).length
-      ? '材料齐全、实付已填；识别提醒还需要核对。'
-      : '材料齐全、实付已填、校验通过。';
-    return `<p class="hint ok-hint" style="margin-top:10px">${text}</p>`;
+      ? `材料齐全${showPaid ? '、实付已填' : ''}；识别提醒还需要核对。`
+      : `材料齐全${showPaid ? '、实付已填、' : '，'}校验通过。`;
+    return `<p style="margin-top:10px;color:var(--ink-soft)">${text}</p>`;
   };
   const compLine = completenessLine(e);
 
   body.innerHTML = `
     ${HubUI.detailBannerHtml(e)}
+    ${railway ? RailwayUI.detailSummary(e, lockedKV(RailwayUI.facts(e).business_type === 'refund' ? '手续费金额' : '票价', 'total', e.total, true, true)) : ''}
     <div class="detail-top-grid">
       <div class="detail-section">
-        <h3>关键信息 <span data-detail-check-badge>${detailCheckBadge(e)}</span><span class="h3-line"></span></h3>
+        <h3>${railway ? '发票信息' : '关键信息'} <span data-detail-check-badge>${detailCheckBadge(e)}</span><span class="h3-line"></span></h3>
         <div class="kv compact">
           ${lockedKV('发票号码', 'invoice_no', e.invoice_no, true)}
-          ${lockedKV('发票日期', 'invoice_date', e.invoice_date)}
-          ${lockedKV('销售方', 'seller', e.seller)}
-          ${lockedKV('价税合计', 'total', e.total, true, true)}
+          ${lockedKV(railway ? '开票日期' : '发票日期', 'invoice_date', e.invoice_date)}
+          ${!railway || e.seller ? lockedKV('销售方', 'seller', e.seller) : ''}
+          ${railway ? '' : lockedKV('价税合计', 'total', e.total, true, true)}
           ${lockedKV('购买方', 'buyer_name', e.buyer_name)}
-          <span class="k">报账人</span>
+          ${railway ? lockedKV('购买方税号', 'buyer_tax_id', e.buyer_tax_id, true) + `<span class="k">电子客票号</span><span class="railway-number">${esc(RailwayUI.facts(e).ticket_number || '未识别')}</span>` : ''}
+          ${!railway ? `<span class="k">报账人</span>
           <span class="profile-picker-row compact">
             <select class="detail-profile-select" id="deProfile">${profileOptionsHtml(e.profile_id)}</select>
             <button type="button" class="btn small ghost profile-create-btn" data-create-profile data-profile-target="#deProfile">新建</button>
-          </span>
+          </span>` : ''}
         </div>
         <div data-check-block>${checkLinesHtml(e)}</div>
       </div>
 
       <div class="detail-section">
-        <h3>需要手动确认<span class="h3-line"></span></h3>
+        <h3>${railway ? '报账信息' : '需要手动确认'}<span class="h3-line"></span></h3>
+        ${railway ? `<div class="kv compact railway-owner">          <span class="k">报账人</span>
+          <span class="profile-picker-row compact">
+            <select class="detail-profile-select" id="deProfile">${profileOptionsHtml(e.profile_id)}</select>
+            <button type="button" class="btn small ghost profile-create-btn" data-create-profile data-profile-target="#deProfile">新建</button>
+          </span></div>` : ''}
         <div class="form-grid compact">
           ${editRow('实付金额', 'paid_amount', f.paid_amount)}
-          ${editRow('实际物资名称', 'actual_item_name', f.actual_item_name)}
+          ${editRow(railway ? '报销用途' : '实际物资名称', 'actual_item_name', f.actual_item_name)}
         </div>
         ${editRow('条目备注', 'notes', f.notes, true)}
         <div data-detail-completeness>${compLine}</div>
@@ -6137,7 +6371,7 @@ async function openEntryDetail(entryId, currentDetail = null) {
       <div class="items-add-row"><button class="btn small" id="deAddItem">＋ 添加明细行</button></div>
     </details>
 
-    ${(e.ocr_recognized || State.ocrStatus?.available) ? `<details class="detail-section minor-section${e.ocr_pending ? ' ocr-has-pending' : ''}" id="deOcrSection">
+    ${(e.ocr_recognized || (!railway && State.ocrStatus?.available)) ? `<details class="detail-section minor-section${e.ocr_pending ? ' ocr-has-pending' : ''}" id="deOcrSection">
       <summary>阿里云识别${e.ocr_pending ? ' <span class="badge warning">待确认</span>' : ''}</summary>
       <div class="ocr-detail-body" id="deOcrBody"><div class="hint">正在读取识别结果…</div></div>
     </details>` : ''}
@@ -6404,7 +6638,7 @@ async function openEntryDetail(entryId, currentDetail = null) {
           const status = group.querySelector('.att-group-status');
           if (status) status.textContent = count
             ? `已上传 ${count}`
-            : (group.dataset.attRequired === '1' ? '未上传' : '可选 · 未上传');
+            : '未上传';
           if (!count && group.classList.contains('att-group-loose')) {
             group.remove();
           } else if (!count) {
@@ -6429,12 +6663,37 @@ async function openEntryDetail(entryId, currentDetail = null) {
     };
   });
 
-  const mm = modal({
-    title: e.seller || (e.invoice_no ? '发票 ' + e.invoice_no : '报账条目'),
+  let mm;
+  const stepDetail = (delta, fromButton = false) => {
+    const ids = detailEntryIds();
+    const pos = ids.indexOf(entryId);
+    if (pos < 0) return false;
+    const targetId = ids[pos + delta];
+    if (!targetId) return false;
+    const activeEl = document.activeElement;
+    if (activeEl instanceof HTMLElement && mm?.mask?.contains(activeEl)
+        && activeEl.matches('[data-edit], .locked-input, .cell-input')) {
+      activeEl.blur();
+    }
+    const focusNav = fromButton ? (delta < 0 ? 'prev' : 'next') : '';
+    openEntryDetail(targetId, null, { replaceModal: mm, focusNav });
+    return true;
+  };
+  const navControl = buildDetailNav(entryId, stepDetail);
+  const hubAction = typeof HubUI !== 'undefined' && typeof HubUI.detailHeaderAction === 'function'
+    ? HubUI.detailHeaderAction(e, async () => { await reopenEntryDetail(mm, entryId, { relist: true }); })
+    : null;
+  const prevMask = navOptions.replaceModal?.mask || null;
+  mm = modal({
+    title: railway ? `铁路电子客票${RailwayUI.facts(e).business_type === 'refund' ? ' · 退票费' : ''}` : e.seller || (e.invoice_no ? '发票 ' + e.invoice_no : '报账条目'),
+    headerActions: [navControl, hubAction].filter(Boolean),
+    replace: prevMask,
     wide: true, body,
     onClose: () => {
-      if (State.activeDetailEntryId === entryId) State.activeDetailEntryId = null;
-      if (State.activeDetailModal === mm) State.activeDetailModal = null;
+      if (State.activeDetailModal === mm) {
+        State.activeDetailEntryId = null;
+        State.activeDetailModal = null;
+      }
     },
     footer: [
       mkBtn('删除条目', 'danger', async () => {
@@ -6452,6 +6711,49 @@ async function openEntryDetail(entryId, currentDetail = null) {
   });
   State.activeDetailEntryId = entryId;
   State.activeDetailModal = mm;
+  if (navOptions.replaceModal) {
+    const targetCard = entryCardNodes.get(entryId);
+    if (targetCard) {
+      mm.mask._opener = targetCard;
+      syncEntryCardFocus(targetCard);
+      targetCard.scrollIntoView?.({ block: 'nearest' });
+    }
+    navOptions.replaceModal.close();
+  }
+  if (navOptions.focusNav && navControl) {
+    const preferred = navControl.querySelector(`[data-detail-nav="${navOptions.focusNav}"]:not(:disabled)`)
+      || navControl.querySelector('[data-detail-nav]:not(:disabled)');
+    preferred?.focus({ preventScroll: true });
+  }
+  const canStepDetail = () => {
+    const modalRoot = $('#modalRoot');
+    if (modalRoot && modalRoot.lastChild !== mm.mask) return false;
+    const selectMenu = document.getElementById('selectMenu');
+    if (selectMenu && !selectMenu.hidden) return false;
+    return !document.querySelector?.('.entry-context-menu');
+  };
+  mm.mask.addEventListener('keydown', (ev) => {
+    if (ev.defaultPrevented || ev.isComposing || ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
+    if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+    if (!canStepDetail()) return;
+    const target = ev.target;
+    if (target?.isContentEditable || target?.matches?.('input, textarea, select')
+        || target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    ev.preventDefault();
+    stepDetail(ev.key === 'ArrowLeft' ? -1 : 1, false);
+  });
+  const blockSideNav = (ev) => {
+    if (ev.button === 3 || ev.button === 4) ev.preventDefault();
+  };
+  mm.mask.addEventListener('mousedown', blockSideNav);
+  mm.mask.addEventListener('auxclick', blockSideNav);
+  mm.mask.addEventListener('mouseup', (ev) => {
+    if (ev.button !== 3 && ev.button !== 4) return;
+    if (ev.defaultPrevented) return;
+    ev.preventDefault();
+    if (!canStepDetail()) return;
+    stepDetail(ev.button === 3 ? -1 : 1, false);
+  });
   bindCheckLineActions(body, entryId, e.check_lines || []);
   AdapterUI.decorateEntry(body,e,() => reopenEntryDetail(mm,entryId,{affectsStatus:true}));
 
@@ -7357,7 +7659,7 @@ function updateOcrSuggestBar() {
   if (!bar) return;
   const applicable = State.quickView === 'warning'
     ? State.entries.filter((entry) =>
-        entry.attachment_types?.invoice_pdf && !entry.attachment_types?.invoice_xml && !entry.ocr_recognized)
+        entry.invoice_type !== 'railway' && entry.attachment_types?.invoice_pdf && !entry.attachment_types?.invoice_xml && !entry.ocr_recognized)
     : [];
   if (!applicable.length || !ocrReady()) {
     bar.classList.add('hidden');
@@ -7389,11 +7691,12 @@ async function openOcrDialog(ids) {
   const paymentReady = paymentAi.available;
   const payment = recognition.payment || {};
   const entries = preview.entries || [];
-  const withPdf = entries.filter((it) => it.has_invoice_pdf);
+  const railwayCount = entries.filter(it => it.is_railway).length;
+  const withPdf = entries.filter((it) => it.has_invoice_pdf && !it.is_railway);
   const xmlCount = withPdf.filter((it) => it.has_invoice_xml).length;
   const existingCount = withPdf.filter((it) => it.existing_current_result).length;
   const canSkipExisting = ids.length > 1 && existingCount > 0;
-  const noPdfCount = entries.length - withPdf.length;
+  const noPdfCount = entries.filter(it => !it.has_invoice_pdf).length;
   // 只剩已识别过的发票时默认不勾，避免顺手点「开始识别」重复计费。
   const invoiceFresh = withPdf.length - existingCount;
   const invoiceNote = invoiceReady
@@ -7407,12 +7710,13 @@ async function openOcrDialog(ids) {
     : !payment.total ? '所选条目没有付款截图'
     : payment.pending ? `${payment.pending} 张待识别${payment.current ? ` · ${payment.current} 张已识别` : ''}`
     : `${payment.current} 张都已识别`;
+  const railwaySkipNote = railwayCount ? ` · ${railwayCount} 张铁路客票无需发票云识别` : '';
   const invoiceDefault = invoiceReady && invoiceFresh > 0 && !(paymentReady && payment.pending);
 
   const body = el('div');
   body.innerHTML = `
     <div class="recognition-choice-list">
-      <label class="recognition-choice${invoiceReady && withPdf.length ? '' : ' disabled'}"><input type="checkbox" id="cloudInvoice" ${invoiceDefault ? 'checked' : ''} ${invoiceReady && withPdf.length ? '' : 'disabled'}/><span><b>发票 · 阿里云 OCR</b><small>${invoiceNote}</small></span></label>
+      <label class="recognition-choice${invoiceReady && withPdf.length ? '' : ' disabled'}"><input type="checkbox" id="cloudInvoice" ${invoiceDefault ? 'checked' : ''} ${invoiceReady && withPdf.length ? '' : 'disabled'}/><span><b>发票 · 阿里云 OCR</b><small>${invoiceNote}${railwaySkipNote}</small></span></label>
       <label class="recognition-choice${paymentReady && payment.pending ? '' : ' disabled'}"><input type="checkbox" id="cloudPayment" ${paymentReady && payment.pending ? 'checked' : ''} ${paymentReady && payment.pending ? '' : 'disabled'}/><span><b>付款截图 · AI</b><small>${paymentNote}</small></span></label>
     </div>
     <div class="cloud-estimate" id="cloudInvoiceOptions" hidden>

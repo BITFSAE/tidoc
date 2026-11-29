@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from xml.sax.saxutils import escape
 
 from .export_context import (ROLE_LABELS, ROLE_TYPES, build_export_context, decimal_value,
-                             exact_sum, format_filename, get_path, safe_name, title_key)
+                             exact_sum, format_filename, get_path, project_railway, safe_name, title_key)
 
 GENERIC_COLUMNS = [
     {'id': 'index', 'source': 'row.index', 'label': '序号', 'width': 7, 'format': 'number'},
@@ -30,6 +30,18 @@ GENERIC_COLUMNS = [
     {'id': 'attachments', 'source': 'entry.attachment_count', 'label': '附件数', 'width': 8, 'format': 'number'},
 ]
 GENERIC_OVERVIEW = {'id': 'generic_overview', 'label': '总览 Excel', 'type': 'xlsx', 'rows': 'invoice_summary', 'payee_mode': 'none', 'amount_basis': 'invoice', 'filename': '报账总览.xlsx', 'columns': GENERIC_COLUMNS, 'xlsx': {'freeze_header': True, 'filter': True, 'totals': True}}
+RAILWAY_COLUMNS = [
+    {'id': 'invoice_type', 'source': 'entry.invoice_type', 'label': '票据类型', 'width': 12},
+    {'id': 'railway_business', 'source': 'entry.railway.business_label', 'label': '客票业务', 'width': 12},
+    {'id': 'passenger', 'source': 'entry.railway.passenger_name', 'label': '乘车人', 'width': 22},
+    {'id': 'departure', 'source': 'entry.railway.departure_station', 'label': '出发站', 'width': 14},
+    {'id': 'arrival', 'source': 'entry.railway.arrival_station', 'label': '到达站', 'width': 14},
+    {'id': 'train', 'source': 'entry.railway.train_number', 'label': '车次', 'width': 10},
+    {'id': 'travel_date', 'source': 'entry.railway.travel_date', 'label': '乘车日期', 'width': 12, 'format': 'date'},
+    {'id': 'departure_time', 'source': 'entry.railway.departure_time', 'label': '发车时间', 'width': 10},
+    {'id': 'seat_class', 'source': 'entry.railway.seat_class', 'label': '席别', 'width': 12},
+    {'id': 'ticket_number', 'source': 'entry.railway.ticket_number', 'label': '电子客票号', 'width': 28},
+]
 GENERIC_ATTACHMENTS = {'id': 'generic_attachments', 'label': '附件整理包', 'type': 'attachment_zip', 'rows': 'invoice_summary', 'payee_mode': 'none', 'filename': '附件整理包.zip', 'attachments': {'group_by': ['title', 'entry'], 'manifest': True}}
 GENERIC_MATERIALS = {'id':'generic_materials','label':'通用材料 PDF','type':'pdf_bundle','rows':'invoice_summary','payee_mode':'none','amount_basis':'invoice','filename':'{title.short_name}_材料.pdf','pdf':{'include_roles':['invoice','payment_screenshot','physical_image','inspection_pdf','other'],'image_layout':'a4_landscape_2','content_order':'entry','numbering':True}}
 
@@ -73,7 +85,7 @@ def _cell(value, row, col, fmt='text', style=None):
     return f'<c r="{ref}" t="inlineStr"' + (f' s="{style}"' if style is not None else '') + f'><is><t xml:space="preserve">{escape(_xml_text(value))}</t></is></c>'
 
 
-def _column_value(context, row, column):
+def _column_value(context, row, column, railway=None):
     source = column.get('source') or column.get('field') or column['id']
     aliases = {'total': 'row.invoice_total', 'paid_amount': 'row.paid_amount', 'invoice_no': 'entry.invoice.number', 'invoice_date': 'entry.invoice.date', 'seller': 'entry.invoice.seller', 'title': 'entry.title.name', 'claimant': 'entry.claimant.name', 'reviewer': 'entry.claimant.reviewer', 'actual_item_name': 'row.actual_name', 'quantity': 'row.quantity', 'unit': 'row.unit', 'amount': 'row.amount', 'notes': 'entry.notes', 'index': 'row.index'}
     source = aliases.get(source, source)
@@ -82,10 +94,15 @@ def _column_value(context, row, column):
     if source.startswith('entries.'):
         source = 'entry.' + source[8:]
     data = {**context, 'row': row, 'entry': row['entry'], 'invoice': row['entry']['invoice'], 'claimant': row['entry']['claimant'], 'title': row['entry']['title']}
+    if railway is not None:
+        data['entry'] = {**row['entry'], 'invoice_type': 'railway' if railway else 'general',
+                         'railway': railway}
     # Invoice-level columns display once even in expanded detail mode.
     if not row.get('first_for_invoice') and source in ('entry.total', 'entry.paid_amount', 'entry.invoice.total', 'invoice.total', 'invoice.paid_amount'):
         return None
     value = get_path(data, source)
+    if source == 'entry.invoice_type':
+        value = {'general': '普通发票', 'railway': '铁路客票'}.get(value, value)
     if source == 'row.title': value = row['title']['name'] if isinstance(row['title'],dict) else row['title']
     if source == 'row.claimant': value = row['claimant']['name'] if isinstance(row['claimant'],dict) else row['claimant']
     if source.endswith('status'):
@@ -112,8 +129,14 @@ def _atomic_file(out_path, writer):
     return out
 
 
-def write_xlsx(context, output, out_path):
+def write_xlsx(context, output, out_path, *, railway_entries=None):
     columns = output.get('columns') or GENERIC_COLUMNS
+    railway_by_id = {entry.get('id') or entry.get('entry_id'): project_railway(entry)
+                     for entry in railway_entries or [] if entry.get('invoice_type') == 'railway'}
+    if output.get('id') == 'generic_overview' and railway_by_id:
+        # Keep the ordinary overview unchanged; append ticket facts only when needed.
+        existing = {column.get('source') for column in columns}
+        columns = [*columns, *(column for column in RAILWAY_COLUMNS if column['source'] not in existing)]
     if not columns or len(columns) > 100:
         raise ValueError('Excel 列数应为 1–100')
     for column in columns:
@@ -129,7 +152,8 @@ def write_xlsx(context, output, out_path):
     for ri, row in enumerate(rows, 2):
         cells = []
         for ci, col in enumerate(columns,1):
-            value = _column_value(context, row, col)
+            value = _column_value(context, row, col, railway_by_id.get(row['entry']['id'], {})
+                                  if railway_by_id else None)
             values[ci-1].append(value)
             cells.append(_cell(value, ri, ci, col.get('format','text')))
         row_xml.append(f'<row r="{ri}">' + ''.join(cells) + '</row>')
@@ -187,7 +211,9 @@ def resource_digest(path):
     return h.hexdigest()
 
 
-def write_attachment_zip(context, output, resources, out_path, resources_root):
+def write_attachment_zip(context, output, resources, out_path, resources_root, *, railway_entries=None):
+    railway_by_id = {entry.get('id') or entry.get('entry_id'): project_railway(entry)
+                     for entry in railway_entries or [] if entry.get('invoice_type') == 'railway'}
     settings = output.get('attachments') or {}
     roles = settings.get('roles') or settings.get('include_roles')
     group_by = settings.get('group_by', ['title','entry'])
@@ -202,7 +228,8 @@ def write_attachment_zip(context, output, resources, out_path, resources_root):
                 if 'claimant' in group_by:
                     parts.append(safe_name(entry['claimant']['name']) + '_' + safe_name(entry['claimant']['id'])[:8])
                 if 'entry' in group_by:
-                    parts.append(f'{index:03d}_' + safe_name(entry['invoice_no'],'无发票号',28) + '_' + safe_name(entry['seller'],'未识别销售方',28) + '_' + safe_name(entry['total'],'无金额',16))
+                    label = railway_by_id.get(entry['id'], {}).get('route') or entry['seller']
+                    parts.append(f'{index:03d}_' + safe_name(entry['invoice_no'],'无发票号',28) + '_' + safe_name(label,'未识别销售方',28) + '_' + safe_name(entry['total'],'无金额',16))
                 if settings.get('directory') or settings.get('directory_template'):
                     pattern = settings.get('directory') or settings['directory_template']
                     # Only authored separators create directories; values are sanitized independently.
@@ -246,7 +273,7 @@ def write_attachment_zip(context, output, resources, out_path, resources_root):
 def export_overview_xlsx(entries_repo, profile_lookup, entry_ids, out_path):
     entries = [entry for eid in dict.fromkeys(entry_ids) if (entry := entries_repo.get(eid))]
     context = build_export_context(entries,output=GENERIC_OVERVIEW,profiles=profile_lookup)
-    return write_xlsx(context,GENERIC_OVERVIEW,out_path)
+    return write_xlsx(context,GENERIC_OVERVIEW,out_path,railway_entries=entries)
 
 
 def export_attachment_zip(entries_repo, attachments_root, profile_lookup, entry_ids, out_path):
@@ -256,4 +283,5 @@ def export_attachment_zip(entries_repo, attachments_root, profile_lookup, entry_
         for index,att in enumerate(entry.get('attachments') or []):
             resources.append({'id':att.get('id') or f'{entry["id"]}-{index}','entry_id':entry['id'],'path':att['stored_path'],'role_id':att.get('role_id') or ROLE_TYPES.get(att.get('type'),'other'),'original_name':att.get('original_name','')})
     context = build_export_context(entries,output=GENERIC_ATTACHMENTS,profiles=profile_lookup)
-    return write_attachment_zip(context,GENERIC_ATTACHMENTS,resources,out_path,attachments_root)
+    return write_attachment_zip(context,GENERIC_ATTACHMENTS,resources,out_path,attachments_root,
+                                railway_entries=entries)

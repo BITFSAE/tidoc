@@ -19,7 +19,10 @@ from pathlib import Path
 from ..engine.check_lines import (
     INSPECTION_CHECK_PREFIX, PAYMENT_CHECK_PREFIX, check_lines, open_categories, reviewed_texts,
 )
-from ..engine.models import ParsedInvoice
+from ..engine.models import (
+    INVOICE_TYPE_GENERAL, INVOICE_TYPE_RAILWAY, RAILWAY_FIELDS,
+    VALID_RAILWAY_BUSINESS_TYPES, ParsedInvoice,
+)
 from ..engine.money import d, money
 from .database import Database
 from .manual_changes import current_manual_fields, item_snapshot
@@ -32,7 +35,21 @@ VALUE_SOURCE_MANUAL = "manual"
 # These versions describe recognition rules, not the Tidoc release. Keep them
 # unchanged for ordinary app releases and bump only the affected value when its
 # local recognition logic or result contract changes.
-LOCAL_INVOICE_RECOGNITION_VERSION = "invoice-local-2026-11-28-3"
+LOCAL_INVOICE_RECOGNITION_VERSION = "invoice-local-2026-11-29-1"
+RAILWAY_FIELD_SET = frozenset(RAILWAY_FIELDS)
+_JSON_OBJ_OK = "json_valid(e.recognition_data) = 1 AND json_type(e.recognition_data) = 'object'"
+_SQL_INVOICE_TYPE = (
+    f"(CASE WHEN {_JSON_OBJ_OK} "
+    "AND json_extract(e.recognition_data, '$.invoice_type') = 'railway' "
+    "THEN 'railway' ELSE 'general' END)"
+)
+_SQL_RAILWAY_JSON = (
+    f"(CASE WHEN {_JSON_OBJ_OK} "
+    "AND json_extract(e.recognition_data, '$.invoice_type') = 'railway' "
+    "AND json_type(e.recognition_data, '$.railway') = 'object' "
+    "THEN json_extract(e.recognition_data, '$.railway') "
+    "ELSE '{}' END)"
+)
 PAYMENT_AI_RECOGNITION_VERSION = "payment-ai-2026-10-24"
 INVOICE_RECOGNITION_STATE_CURRENT = "current"
 INVOICE_RECOGNITION_STATE_OLDER = "older"
@@ -130,6 +147,63 @@ DEFAULT_MATERIAL_REQUIREMENTS = {
     "inspection_pdf": True,
     "paid_amount": True,
 }
+def _sql_railway_field(key: str) -> str:
+    """Build a malformed-JSON-safe SQLite expression for one railway text field."""
+    if key not in RAILWAY_FIELD_SET:
+        raise ValueError(f"不支持的铁路字段：{key}")
+    path = f"$.railway.{key}"
+    return (
+        f"(CASE WHEN {_JSON_OBJ_OK} "
+        "AND json_extract(e.recognition_data, '$.invoice_type') = 'railway' "
+        "AND json_type(e.recognition_data, '$.railway') = 'object' "
+        f"AND json_type(e.recognition_data, '{path}') = 'text' "
+        f"THEN CAST(json_extract(e.recognition_data, '{path}') AS TEXT) "
+        "ELSE '' END)"
+    )
+
+
+def _parse_recognition_dict(recognition_data: str | dict | None) -> dict | None:
+    if isinstance(recognition_data, dict):
+        return recognition_data
+    if not isinstance(recognition_data, str) or not recognition_data.strip():
+        return None
+    try:
+        decoded = json.loads(recognition_data)
+    except (TypeError, ValueError):
+        return None
+    return decoded if isinstance(decoded, dict) else None
+
+
+def normalize_railway_dict(raw: dict | None) -> dict[str, str]:
+    """Read only the engine's known string fields from persisted metadata."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {key: val for key, val in raw.items()
+           if key in RAILWAY_FIELD_SET and isinstance(val, str)}
+    if "business_type" in out and out["business_type"] not in VALID_RAILWAY_BUSINESS_TYPES:
+        out["business_type"] = "unknown"
+    return out
+
+
+def extract_railway_metadata(source: dict | None) -> tuple[str, dict[str, str]]:
+    """Safely extract (invoice_type, railway) from an entry dict or recognition payload."""
+    if not isinstance(source, dict):
+        return INVOICE_TYPE_GENERAL, {}
+    rec = _parse_recognition_dict(source.get("recognition_data"))
+    if rec is not None:
+        if rec.get("invoice_type") == INVOICE_TYPE_RAILWAY:
+            return INVOICE_TYPE_RAILWAY, normalize_railway_dict(rec.get("railway"))
+        return INVOICE_TYPE_GENERAL, {}
+    if source.get("invoice_type") == INVOICE_TYPE_RAILWAY:
+        return INVOICE_TYPE_RAILWAY, normalize_railway_dict(source.get("railway"))
+    return INVOICE_TYPE_GENERAL, {}
+
+
+def is_railway_entry(source: dict | None) -> bool:
+    """Return True when the entry or recognition payload represents a railway ticket."""
+    return extract_railway_metadata(source)[0] == INVOICE_TYPE_RAILWAY
+
+
 # 列表排序字段 -> (排序表达式, 缺省方向)
 SORT_COLUMNS = {
     "updated": ("e.updated_at", "desc"),
@@ -137,6 +211,7 @@ SORT_COLUMNS = {
     "date": ("e.invoice_date", "desc"),
     "amount": ("CAST(NULLIF(REPLACE(e.total, ',', ''), '') AS REAL)", "desc"),
     "seller": ("e.seller", "asc"),
+    "travel_date": (_sql_railway_field("travel_date"), "asc"),
 }
 # Historical flags only identify candidates. Current values and recognition
 # evidence decide which manual differences still exist.
@@ -292,6 +367,7 @@ class EntryRepo:
         if not row:
             return None
         entry = _decorate_check(_row_to_dict(row))
+        entry["invoice_type"], entry["railway"] = extract_railway_metadata(entry)
         entry["tags"] = json.loads(entry.get("tags") or "[]")
         entry["fields"] = self._fields(entry_id)
         entry["items"] = self._items(entry_id)
@@ -309,10 +385,11 @@ class EntryRepo:
         entry["has_payment"] = "payment_screenshot" in types
         entry["has_physical"] = "physical_image" in types
         entry["has_inspection"] = "inspection_pdf" in types
-        entry["completeness"] = self._completeness(entry, entry["fields"])
+        entry["completeness"], required_roles, paid_required = self._entry_policy_and_requirements(entry, entry["fields"])
         entry['diagnostics']=entry['completeness'].get('diagnostics',[])
+        entry["paid_required"] = paid_required
         if entry.get("scheme_revision_id"):
-            self._decorate_policy(entry)
+            self._decorate_policy(entry, required_roles=required_roles)
         entry["modified_fields"] = self._modified_fields_map([entry_id])[entry_id]
         entry["hub"] = self._hub_links_map([entry_id]).get(entry_id)
         return entry
@@ -382,21 +459,28 @@ class EntryRepo:
         return RecognitionContext(self._policy_context_for_revision(revision_id).titles)
 
     @staticmethod
-    def _material_roles(definition):
+    def _material_roles(definition, required_roles=None):
         declared = definition.get("declared_materials")
-        if not isinstance(declared, list):
-            return definition.get("materials", [])
-        declared = set(declared)
+        roles = definition.get("materials", [])
+        if isinstance(declared, list):
+            declared_set = set(declared)
+            roles = [
+                role for role in roles
+                if role.get("id") == "invoice" or role.get("id") in declared_set or (role.get("min_count") or 0) > 0
+            ]
         return [
-            role for role in definition.get("materials", [])
-            if role.get("id") == "invoice" or role.get("id") in declared or (role.get("min_count") or 0) > 0
+            {
+                **role,
+                "required": (role.get("id") in required_roles) if required_roles is not None else ((role.get("min_count") or 0) > 0),
+            }
+            for role in roles
         ]
 
-    def _decorate_policy(self, entry):
+    def _decorate_policy(self, entry, *, required_roles=None):
         definition = self._definition(entry.get("scheme_revision_id"))
         row = self.db.conn.execute("SELECT name FROM schemes WHERE id=?", (entry.get("scheme_id"),)).fetchone()
         entry["adapter"] = {"scheme_name": row[0] if row else "", "revision_id": entry["scheme_revision_id"], "definition": definition}
-        entry["material_roles"] = self._material_roles(definition)
+        entry["material_roles"] = self._material_roles(definition, required_roles=required_roles)
         entry["verification_visible"] = definition.get("effective_settings", {}).get("assist.verification_visible", True)
         entry["diagnostics"] = entry["completeness"].get("diagnostics", [])
         entry["extension_history"] = [dict(r) for r in self.db.conn.execute("SELECT * FROM extension_history WHERE scope='entry' AND owner_id=? ORDER BY id", (entry["id"],))]
@@ -552,74 +636,11 @@ class EntryRepo:
                 result[entry_id] = current_manual_fields(entry, candidates[entry_id])
         return result
 
-    def list(self, **filters) -> list[dict]:
-        """按抬头、报账人、状态、材料数量、关键词、金额、日期和归档状态过滤（设计文档 8.7）。"""
-        where, params = [], []
-        if filters.get("title"):
-            where.append("title = ?"); params.append(filters["title"])
-        if filters.get("scheme_id"):
-            where.append("e.scheme_id = ?"); params.append(filters["scheme_id"])
-        if filters.get("profile_id"):
-            where.append("profile_id = ?"); params.append(filters["profile_id"])
-        if filters.get("status"):
-            where.append("status = ?"); params.append(filters["status"])
-        if filters.get("check_status"):
-            where.append("check_status = ?"); params.append(filters["check_status"])
-        if filters.get("category"):
-            where.append("category = ?"); params.append(filters["category"])
-        if filters.get("seller"):
-            where.append("e.seller LIKE ?"); params.append(f"%{filters['seller']}%")
-        if filters.get("keyword"):
-            keyword = str(filters["keyword"]).strip()
-            kw = f"%{keyword}%"
-            amount_kw = f"%{keyword.replace(',', '').replace('¥', '').replace('￥', '').strip()}%"
-            # 关键词检索覆盖：发票号 / 销售方 / 购买方抬头 / 金额 / 实付 / 备注 / 物资 / 明细 / 分类
-            where.append("""(
-                e.invoice_no LIKE ? OR e.seller LIKE ? OR e.buyer_name LIKE ?
-                OR e.category LIKE ? OR REPLACE(e.total, ',', '') LIKE ?
-                OR EXISTS (SELECT 1 FROM entry_fields ef
-                           WHERE ef.entry_id = e.id AND ef.field IN ('notes','actual_item_name')
-                             AND ef.current LIKE ?)
-                OR EXISTS (SELECT 1 FROM entry_fields ef
-                           WHERE ef.entry_id = e.id AND ef.field = 'paid_amount'
-                             AND REPLACE(ef.current, ',', '') LIKE ?)
-                OR EXISTS (SELECT 1 FROM items it
-                           WHERE it.entry_id = e.id
-                             AND (it.name LIKE ? OR it.actual_name LIKE ?))
-            )""")
-            params += [kw, kw, kw, kw, amount_kw, kw, amount_kw, kw, kw]
-        if filters.get("date_from"):
-            where.append("e.invoice_date >= ?"); params.append(filters["date_from"])
-        if filters.get("date_to"):
-            where.append("e.invoice_date <= ?"); params.append(filters["date_to"])
-        if filters.get("modified_only"):
-            where.append(
-                f"EXISTS (SELECT 1 FROM ({MANUAL_MODIFICATIONS_SQL}) changes "
-                f"WHERE changes.entry_id = e.id)"
-            )
-        # 备注维度：有备注 / 无备注（记账备注即 entry_fields.notes 有非空当前值）
-        has_notes = filters.get("has_notes")
-        if has_notes is True or has_notes == "yes":
-            where.append("EXISTS (SELECT 1 FROM entry_fields ef WHERE ef.entry_id = e.id AND ef.field='notes' AND TRIM(ef.current) <> '')")
-        elif has_notes is False or has_notes == "no":
-            where.append("NOT EXISTS (SELECT 1 FROM entry_fields ef WHERE ef.entry_id = e.id AND ef.field='notes' AND TRIM(ef.current) <> '')")
-        payment_count = {"none": "= 0", "multiple": ">= 2"}.get(filters.get("payment_count"))
-        if payment_count:
-            where.append(
-                "(SELECT COUNT(*) FROM attachments a "
-                f"WHERE a.entry_id = e.id AND a.type = 'payment_screenshot') {payment_count}"
-            )
-        # 标签维度：命中任一标签即可（tags 以 JSON 数组字符串存，用 LIKE 粗匹配带引号的标签值）
-        tags = filters.get("tags")
-        if isinstance(tags, str):
-            tags = [tags]
-        if tags:
-            tag_clauses = []
-            for t in tags:
-                tag_clauses.append("e.tags LIKE ?")
-                params.append(f'%"{t}"%')
-            where.append("(" + " OR ".join(tag_clauses) + ")")
-        # 批次维度：属于某批次 / 不属于某批次
+    @staticmethod
+    def _scope_where_clauses(filters: dict) -> tuple[list[str], list]:
+        """Build batch/archive scope SQL clauses shared by list() and railway_filter_options()."""
+        where: list[str] = []
+        params: list = []
         if filters.get("batch_id"):
             where.append("EXISTS (SELECT 1 FROM batch_entries be WHERE be.entry_id = e.id AND be.batch_id = ?)")
             params.append(filters["batch_id"])
@@ -656,6 +677,226 @@ class EntryRepo:
                     )
                 )"""
             )
+        return where, params
+
+    def _railway_scope_stats(self, scope_where: list[str], params: list) -> dict:
+        railway_where = [f"{_SQL_INVOICE_TYPE} = 'railway'", *scope_where]
+        passenger_expr = _sql_railway_field("passenger_name")
+        departure_expr = _sql_railway_field("departure_station")
+        arrival_expr = _sql_railway_field("arrival_station")
+        business_expr = _sql_railway_field("business_type")
+        sql = (
+            f"SELECT DISTINCT TRIM({passenger_expr}) AS passenger_name, "
+            f"TRIM({departure_expr}) AS departure_station, "
+            f"TRIM({arrival_expr}) AS arrival_station, "
+            f"TRIM({business_expr}) AS business_type "
+            "FROM entries e WHERE " + " AND ".join(railway_where)
+        )
+        rows = self.db.conn.execute(sql, params).fetchall()
+        general_where = [f"NOT ({_SQL_INVOICE_TYPE} = 'railway')", *scope_where]
+        has_general = self.db.conn.execute(
+            "SELECT 1 FROM entries e WHERE " + " AND ".join(general_where) + " LIMIT 1",
+            params,
+        ).fetchone() is not None
+        passengers: set[str] = set()
+        departures: set[str] = set()
+        arrivals: set[str] = set()
+        business_types: set[str] = set()
+        has_missing_passenger = False
+        for row in rows:
+            if row["passenger_name"]:
+                passengers.add(row["passenger_name"])
+            else:
+                has_missing_passenger = True
+            if row["departure_station"]:
+                departures.add(row["departure_station"])
+            if row["arrival_station"]:
+                arrivals.add(row["arrival_station"])
+            btype = row["business_type"] or "unknown"
+            business_types.add(btype if btype in VALID_RAILWAY_BUSINESS_TYPES else "unknown")
+        return {
+            "has_railway": bool(rows),
+            "has_general": has_general,
+            "has_missing_passenger": has_missing_passenger,
+            "business_types": sorted(business_types),
+            "passenger_names": sorted(passengers),
+            "departure_stations": sorted(departures),
+            "arrival_stations": sorted(arrivals),
+        }
+
+    def railway_filter_options(self, **filters) -> dict:
+        """Return railway filter candidates scoped strictly by batch/archive filters."""
+        scope_where, params = self._scope_where_clauses(filters)
+        stats = self._railway_scope_stats(scope_where, params)
+        return {
+            "has_railway": stats["has_railway"],
+            "has_general": stats["has_general"],
+            "passenger_names": stats["passenger_names"],
+            "departure_stations": stats["departure_stations"],
+            "arrival_stations": stats["arrival_stations"],
+        }
+
+    def scope_filter_options(self, **filters) -> dict:
+        """Return titles, profiles, tags, and railway filter candidates for the active batch/archive scope."""
+        scope_where, params = self._scope_where_clauses(filters)
+        stats = self._railway_scope_stats(scope_where, params)
+        where_sql = (" WHERE " + " AND ".join(scope_where)) if scope_where else ""
+        title_rows = self.db.conn.execute(
+            f"SELECT DISTINCT TRIM(COALESCE(e.title, '')) AS title FROM entries e{where_sql}",
+            params,
+        ).fetchall()
+        profile_rows = self.db.conn.execute(
+            f"SELECT DISTINCT COALESCE(e.profile_id, '') AS profile_id FROM entries e{where_sql}",
+            params,
+        ).fetchall()
+        tag_rows = self.db.conn.execute(
+            f"SELECT DISTINCT e.tags FROM entries e{where_sql}",
+            params,
+        ).fetchall()
+        tags: set[str] = set()
+        for row in tag_rows:
+            if not row["tags"] or row["tags"] == "[]":
+                continue
+            try:
+                for tag in json.loads(row["tags"] or "[]"):
+                    if tag:
+                        tags.add(tag)
+            except (TypeError, ValueError):
+                pass
+        return {
+            **stats,
+            "titles": sorted(r["title"] for r in title_rows if r["title"]),
+            "profile_ids": sorted(r["profile_id"] for r in profile_rows if r["profile_id"]),
+            "tags": sorted(tags),
+        }
+
+    def list(self, **filters) -> list[dict]:
+        """按抬头、报账人、状态、材料数量、关键词、金额、日期和归档状态过滤（设计文档 8.7）。"""
+        where, params = [], []
+        if filters.get("title"):
+            where.append("title = ?"); params.append(filters["title"])
+        if filters.get("scheme_id"):
+            where.append("e.scheme_id = ?"); params.append(filters["scheme_id"])
+        if filters.get("profile_id"):
+            where.append("profile_id = ?"); params.append(filters["profile_id"])
+        if filters.get("status"):
+            where.append("status = ?"); params.append(filters["status"])
+        if filters.get("check_status"):
+            where.append("check_status = ?"); params.append(filters["check_status"])
+        if filters.get("category"):
+            where.append("category = ?"); params.append(filters["category"])
+        if filters.get("seller"):
+            where.append("e.seller LIKE ?"); params.append(f"%{filters['seller']}%")
+        invoice_type = filters.get("invoice_type")
+        if invoice_type and invoice_type != "all":
+            where.append(f"{_SQL_INVOICE_TYPE} = ?")
+            params.append(str(invoice_type).strip())
+        if filters.get("passenger_name"):
+            pname = str(filters["passenger_name"]).strip()
+            pexpr = _sql_railway_field("passenger_name")
+            if pname == "__missing__":
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({pexpr}) = '')")
+            elif pname:
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({pexpr}) = ?)")
+                params.append(pname)
+        if filters.get("railway_business_type"):
+            btype = str(filters["railway_business_type"]).strip()
+            bexpr = _sql_railway_field("business_type")
+            if btype == "unknown":
+                where.append(
+                    f"({_SQL_INVOICE_TYPE} = 'railway' "
+                    f"AND TRIM({bexpr}) NOT IN ('sale', 'refund'))"
+                )
+            elif btype:
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({bexpr}) = ?)")
+                params.append(btype)
+        if filters.get("departure_station"):
+            dep = str(filters["departure_station"]).strip()
+            if dep:
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({_sql_railway_field('departure_station')}) = ?)")
+                params.append(dep)
+        if filters.get("arrival_station"):
+            arr = str(filters["arrival_station"]).strip()
+            if arr:
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({_sql_railway_field('arrival_station')}) = ?)")
+                params.append(arr)
+        if filters.get("travel_date_from"):
+            tfrom = str(filters["travel_date_from"]).strip()
+            if tfrom:
+                texpr = _sql_railway_field("travel_date")
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({texpr}) <> '' AND TRIM({texpr}) >= ?)")
+                params.append(tfrom)
+        if filters.get("travel_date_to"):
+            tto = str(filters["travel_date_to"]).strip()
+            if tto:
+                texpr = _sql_railway_field("travel_date")
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND TRIM({texpr}) <> '' AND TRIM({texpr}) <= ?)")
+                params.append(tto)
+        if filters.get("train_number"):
+            train = str(filters["train_number"]).strip()
+            if train:
+                where.append(f"({_SQL_INVOICE_TYPE} = 'railway' AND LOWER({_sql_railway_field('train_number')}) LIKE LOWER(?))")
+                params.append(f"%{train}%")
+        if filters.get("keyword"):
+            keyword = str(filters["keyword"]).strip()
+            if keyword:
+                kw = f"%{keyword}%"
+                amount_kw = f"%{keyword.replace(',', '').replace('¥', '').replace('￥', '').strip()}%"
+                # 关键词检索覆盖：发票号 / 销售方 / 购买方抬头 / 金额 / 实付 / 备注 / 物资 / 明细 / 分类 / 铁路乘车人·车站·车次·票号
+                where.append(f"""(
+                    e.invoice_no LIKE ? OR e.seller LIKE ? OR e.buyer_name LIKE ?
+                    OR e.category LIKE ? OR REPLACE(e.total, ',', '') LIKE ?
+                    OR LOWER({_sql_railway_field('passenger_name')}) LIKE LOWER(?)
+                    OR LOWER({_sql_railway_field('departure_station')}) LIKE LOWER(?)
+                    OR LOWER({_sql_railway_field('arrival_station')}) LIKE LOWER(?)
+                    OR LOWER({_sql_railway_field('train_number')}) LIKE LOWER(?)
+                    OR LOWER({_sql_railway_field('ticket_number')}) LIKE LOWER(?)
+                    OR EXISTS (SELECT 1 FROM entry_fields ef
+                               WHERE ef.entry_id = e.id AND ef.field IN ('notes','actual_item_name')
+                                 AND ef.current LIKE ?)
+                    OR EXISTS (SELECT 1 FROM entry_fields ef
+                               WHERE ef.entry_id = e.id AND ef.field = 'paid_amount'
+                                 AND REPLACE(ef.current, ',', '') LIKE ?)
+                    OR EXISTS (SELECT 1 FROM items it
+                               WHERE it.entry_id = e.id
+                                 AND (it.name LIKE ? OR it.actual_name LIKE ?))
+                )""")
+                params += [kw, kw, kw, kw, amount_kw, kw, kw, kw, kw, kw, kw, amount_kw, kw, kw]
+        if filters.get("date_from"):
+            where.append("e.invoice_date >= ?"); params.append(filters["date_from"])
+        if filters.get("date_to"):
+            where.append("e.invoice_date <= ?"); params.append(filters["date_to"])
+        if filters.get("modified_only"):
+            where.append(
+                f"EXISTS (SELECT 1 FROM ({MANUAL_MODIFICATIONS_SQL}) changes "
+                f"WHERE changes.entry_id = e.id)"
+            )
+        # 备注维度：有备注 / 无备注（记账备注即 entry_fields.notes 有非空当前值）
+        has_notes = filters.get("has_notes")
+        if has_notes is True or has_notes == "yes":
+            where.append("EXISTS (SELECT 1 FROM entry_fields ef WHERE ef.entry_id = e.id AND ef.field='notes' AND TRIM(ef.current) <> '')")
+        elif has_notes is False or has_notes == "no":
+            where.append("NOT EXISTS (SELECT 1 FROM entry_fields ef WHERE ef.entry_id = e.id AND ef.field='notes' AND TRIM(ef.current) <> '')")
+        payment_count = {"none": "= 0", "multiple": ">= 2"}.get(filters.get("payment_count"))
+        if payment_count:
+            where.append(
+                "(SELECT COUNT(*) FROM attachments a "
+                f"WHERE a.entry_id = e.id AND a.type = 'payment_screenshot') {payment_count}"
+            )
+        # 标签维度：命中任一标签即可（tags 以 JSON 数组字符串存，用 LIKE 粗匹配带引号的标签值）
+        tags = filters.get("tags")
+        if isinstance(tags, str):
+            tags = [tags]
+        if tags:
+            tag_clauses = []
+            for t in tags:
+                tag_clauses.append("e.tags LIKE ?")
+                params.append(f'%"{t}"%')
+            where.append("(" + " OR ".join(tag_clauses) + ")")
+        # 批次与归档 scope 维度
+        scope_where, scope_params = self._scope_where_clauses(filters)
+        where.extend(scope_where)
+        params.extend(scope_params)
         for key, operator in (("amount_min", ">="), ("amount_max", "<=")):
             value = filters.get(key)
             if value is None or value == "":
@@ -668,6 +909,7 @@ class EntryRepo:
             params.append(normalized)
 
         # Evidence belongs to detail/rechecking, not every card in a large list.
+        # Project only invoice_type and the compact railway object safely via SQLite JSON1.
         columns = [row[1] for row in self.db.conn.execute("PRAGMA table_info(entries)")
                    if row[1] != "recognition_data"]
         hub_cols = (
@@ -677,22 +919,57 @@ class EntryRepo:
             ", h.owner_name AS _hub_owner_name, h.review_state AS _hub_review_state"
             ", h.review_note AS _hub_review_note, h.last_synced_at AS _hub_last_synced_at"
         )
+        railway_cols = (
+            f", {_SQL_INVOICE_TYPE} AS _proj_invoice_type"
+            f", {_SQL_RAILWAY_JSON} AS _proj_railway_json"
+        )
         sql = (
-            "SELECT " + ",".join(f'e."{name}"' for name in columns) + hub_cols
+            "SELECT " + ",".join(f'e."{name}"' for name in columns) + hub_cols + railway_cols
             + " FROM entries e LEFT JOIN hub_entry_links h ON h.entry_id = e.id"
         )
         if where:
             sql += " WHERE " + " AND ".join(where)
         # 排序：sort_dir 缺省时用各字段的常用方向；空值总排在最后，同值按最近更新排，列表顺序稳定。
-        column, default_dir = SORT_COLUMNS.get(filters.get("sort") or "updated", SORT_COLUMNS["updated"])
-        direction = "ASC" if (filters.get("sort_dir") or default_dir) == "asc" else "DESC"
-        sql += (f" ORDER BY ({column} IS NULL OR TRIM({column}) = '') ASC, {column} {direction},"
-                " e.updated_at DESC, e.id")
+        sort_key = filters.get("sort") or "updated"
+        if sort_key == "travel_date":
+            direction = "ASC" if (filters.get("sort_dir") or "asc") == "asc" else "DESC"
+            travel_date_expr = _sql_railway_field("travel_date")
+            departure_time_expr = _sql_railway_field("departure_time")
+            norm_time_expr = (
+                f"(CASE WHEN LENGTH(TRIM({departure_time_expr})) = 4 "
+                f"AND INSTR(TRIM({departure_time_expr}), ':') = 2 "
+                f"THEN '0' || TRIM({departure_time_expr}) "
+                f"ELSE TRIM({departure_time_expr}) END)"
+            )
+            sql += (
+                f" ORDER BY ({travel_date_expr} IS NULL OR TRIM({travel_date_expr}) = '') ASC,"
+                f" TRIM({travel_date_expr}) {direction},"
+                f" ({departure_time_expr} IS NULL OR TRIM({departure_time_expr}) = '') ASC,"
+                f" {norm_time_expr} {direction},"
+                " e.updated_at DESC, e.id"
+            )
+        else:
+            column, default_dir = SORT_COLUMNS.get(sort_key, SORT_COLUMNS["updated"])
+            direction = "ASC" if (filters.get("sort_dir") or default_dir) == "asc" else "DESC"
+            sql += (f" ORDER BY ({column} IS NULL OR TRIM({column}) = '') ASC, {column} {direction},"
+                    " e.updated_at DESC, e.id")
         rows = self.db.conn.execute(sql, params).fetchall()
         decorated = {}
         hub_links_by_entry: dict[str, dict | None] = {}
         for r in rows:
             drow = _row_to_dict(r)
+            proj_type = drow.pop("_proj_invoice_type", INVOICE_TYPE_GENERAL)
+            proj_railway_raw = drow.pop("_proj_railway_json", "{}")
+            if proj_type == INVOICE_TYPE_RAILWAY:
+                try:
+                    decoded_rail = json.loads(proj_railway_raw) if isinstance(proj_railway_raw, str) else proj_railway_raw
+                except (TypeError, ValueError):
+                    decoded_rail = {}
+                drow["invoice_type"] = INVOICE_TYPE_RAILWAY
+                drow["railway"] = normalize_railway_dict(decoded_rail)
+            else:
+                drow["invoice_type"] = INVOICE_TYPE_GENERAL
+                drow["railway"] = {}
             hub_remote = drow.pop("_hub_remote_entry_id", None)
             hub_server = drow.pop("_hub_server_url", None)
             hub_space = drow.pop("_hub_space_id", None)
@@ -839,10 +1116,11 @@ class EntryRepo:
             definition = self._definition(entry.get("scheme_revision_id")) or {}
             entry["extension_values"] = {f["id"]:extensions_by_entry[entry["id"]].get((entry.get("scheme_id"),definition.get("manifest",{}).get("package_id"),f["id"]),f.get("default")) for f in definition.get("fields",[]) if f["scope"] == "entry"}
             entry["_claimant"] = profile_info.get(entry["profile_id"],{})
-            entry["completeness"] = self._completeness(entry, ef)
+            entry["completeness"], required_roles, paid_required = self._entry_policy_and_requirements(entry, ef)
             entry['diagnostics']=entry['completeness'].get('diagnostics',[])
+            entry["paid_required"] = paid_required
             if definition:
-                entry["material_roles"] = self._material_roles(definition)
+                entry["material_roles"] = self._material_roles(definition, required_roles=required_roles)
                 entry["verification_visible"] = definition.get("effective_settings",{}).get("assist.verification_visible",True)
                 entry["diagnostics"] = entry["completeness"].get("diagnostics",[])
                 matches = [t for t in definition.get("scheme",{}).get("titles",[]) if t.get("id") == entry.get("title_profile_id")]
@@ -863,11 +1141,14 @@ class EntryRepo:
         - partial：介于两者之间。
         返回 {ready, status, missing:[中文缺项...]}。
         """
+        return self._entry_policy_and_requirements(entry, fields)[0]
+
+    def _entry_policy_and_requirements(self, entry: dict, fields: dict) -> tuple[dict, frozenset[str], bool]:
         if not entry.get('scheme_revision_id') and entry.get('adapter_sources'):
             diagnostic={'code':'EXTERNAL_SCHEME_PENDING','stage':'complete','severity':'required','target':'scheme','message':'来源方案尚未应用，请核对后选择本机报账方案。'}
-            return {'ready':False,'status':'partial' if entry.get('attachments') or entry.get('attachment_count') else 'draft','missing':[diagnostic['message']],'diagnostics':[diagnostic]}
+            return {'ready':False,'status':'partial' if entry.get('attachments') or entry.get('attachment_count') else 'draft','missing':[diagnostic['message']],'diagnostics':[diagnostic]}, frozenset({'invoice'}), False
         if entry.get("scheme_revision_id"):
-            from ..adapters.policy import evaluate_policy
+            from ..adapters.policy import entry_requirements, evaluate_policy
             definition = self._definition(entry["scheme_revision_id"])
             if "extension_values" not in entry:
                 entry["extension_values"], entry["historical_extension_values"] = self._extensions(entry)
@@ -884,29 +1165,32 @@ class EntryRepo:
                 row = self.db.conn.execute("SELECT id,name,reviewer FROM profiles WHERE id=?", (entry.get("profile_id"),)).fetchone()
                 claimant = dict(row) if row else {}
             paid = (fields.get("paid_amount") or {}).get("current")
+            invoice_type = entry.get("invoice_type") or extract_railway_metadata(entry)[0]
             any_material = bool(sum(counts.values()) or entry.get("attachment_count") or entry.get("attachments"))
             # Policy may only read these bounded business inputs. Reuse equivalent
             # inputs within a page instead of evaluating every rule on every card.
-            cache_key = (entry["scheme_revision_id"], entry.get("total"), paid,
+            cache_key = (entry["scheme_revision_id"], invoice_type, entry.get("total"), paid,
                          entry.get("title_profile_id"), entry.get("check_status")=="blocked",
                          claimant.get("reviewer") if definition.get("effective_settings",{}).get("profile.reviewer_required") else None,
                          tuple(sorted(counts.items())),
                          json.dumps(entry["extension_values"],sort_keys=True,separators=(",",":")),any_material)
             cached = self._policy_cache.get(cache_key)
             if cached is not None:
-                return {**cached,"missing":list(cached["missing"]),"diagnostics":[dict(d) for d in cached["diagnostics"]]}
-            context = {"invoice":{"total":entry.get("total") or None,"paid_amount":paid,"title_id":entry.get("title_profile_id"),"buyer_name":entry.get("buyer_name"),"buyer_tax_id":entry.get("buyer_tax_id")},
-                       "entry":{**entry,"fields":entry["extension_values"],"paid_amount":paid,"title_id":entry.get("title_profile_id"),"claimant":claimant},
+                comp, req_roles, paid_req = cached
+                return ({**comp,"missing":list(comp["missing"]),"diagnostics":[dict(d) for d in comp["diagnostics"]]}, req_roles, paid_req)
+            context = {"invoice":{"total":entry.get("total") or None,"paid_amount":paid,"title_id":entry.get("title_profile_id"),"buyer_name":entry.get("buyer_name"),"buyer_tax_id":entry.get("buyer_tax_id"),"type":invoice_type},
+                       "entry":{**entry,"invoice_type":invoice_type,"fields":entry["extension_values"],"paid_amount":paid,"title_id":entry.get("title_profile_id"),"claimant":claimant},
                        "title":{"id":entry.get("title_profile_id")}}
             diagnostics = evaluate_policy(definition,context,counts,stage="complete")
+            req_roles, paid_req = entry_requirements(definition, context)
             if entry.get("check_status") == "blocked":
                 diagnostics.append({"code":"INVOICE_BLOCKED","severity":"required","stage":"complete","target":"invoice","message":"校验未通过"})
             missing = [d["message"] for d in diagnostics if d.get("severity") in ("required","blocked")]
             result = {"ready":not missing,"status":"complete" if not missing else ("partial" if any_material else "draft"),"missing":missing,"diagnostics":diagnostics}
             if len(self._policy_cache)>=512:
                 self._policy_cache.clear()
-            self._policy_cache[cache_key]=result
-            return {**result,"missing":list(missing),"diagnostics":[dict(d) for d in diagnostics]}
+            self._policy_cache[cache_key]=(result, req_roles, paid_req)
+            return ({**result,"missing":list(missing),"diagnostics":[dict(d) for d in diagnostics]}, req_roles, paid_req)
         requirements = self.material_requirements()
         missing = []
         if requirements["invoice"] and not entry.get("has_invoice"):
@@ -928,7 +1212,8 @@ class EntryRepo:
             or entry.get("has_physical") or entry.get("has_inspection")
         )
         status = "complete" if ready else ("partial" if any_material else "draft")
-        return {"ready": ready, "status": status, "missing": missing}
+        req_roles = frozenset(k for k in ("invoice", "payment_screenshot", "physical_image", "inspection_pdf") if requirements.get(k))
+        return {"ready": ready, "status": status, "missing": missing}, req_roles, bool(requirements.get("paid_amount"))
 
     # ------------------------------------------------------------------ 可改字段更新
     def update_field(
@@ -1097,6 +1382,19 @@ class EntryRepo:
         """Refresh locally recognized party data while preserving manual corrections."""
         if field not in {"buyer_name", "seller", "buyer_tax_id", "seller_tax_id"}:
             raise ValueError("不支持的购销方字段。")
+        return self._update_recognized_field(entry_id, field, value, commit=commit)
+
+    def update_recognized_invoice_field(
+        self, entry_id: str, field: str, value: str, *, commit: bool = True
+    ) -> bool:
+        """Refresh locally recognized locked invoice fields while preserving manual corrections."""
+        if field not in {"invoice_no", "invoice_date", "buyer_name", "seller", "buyer_tax_id", "seller_tax_id"}:
+            raise ValueError("不支持的本地识别更新字段。")
+        return self._update_recognized_field(entry_id, field, value, commit=commit)
+
+    def _update_recognized_field(
+        self, entry_id: str, field: str, value: str, *, commit: bool = True
+    ) -> bool:
         if field in self.human_modified_locked_fields(entry_id):
             return False
         row = self.db.conn.execute(
@@ -1550,7 +1848,14 @@ class EntryRepo:
         entry = self.get(entry_id)
         if not entry:
             raise ValueError("条目不存在。")
-        parsed = ParsedInvoice.from_dict(json.loads(entry["recognition_data"])) if entry.get("recognition_data") else ParsedInvoice()
+        parsed = ParsedInvoice()
+        if entry.get("recognition_data"):
+            try:
+                decoded = json.loads(entry["recognition_data"])
+                if isinstance(decoded, dict):
+                    parsed = ParsedInvoice.from_dict(decoded)
+            except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+                parsed = ParsedInvoice()
         for name in ("invoice_no", "invoice_date", "seller", "seller_tax_id", "buyer_name", "buyer_tax_id"):
             setattr(parsed, name, entry.get(name) or "")
         parsed.total = d(entry.get("total"))

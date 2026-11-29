@@ -7,13 +7,14 @@ from contextvars import ContextVar
 from decimal import Decimal
 
 from .check_lines import AMOUNT_PREFIX, INVOICE_PREFIX, TITLE_PREFIX, tag
-from .fields import words_match_total
+from .fields import is_valid_iso_date, words_match_total
 from .models import (
     CHECK_BLOCKED,
     CHECK_PASS,
     CHECK_WARNING,
     FIELD_CONFLICT,
     FIELD_MISSING,
+    INVOICE_TYPE_RAILWAY,
     ISSUE_ADVISORY,
     ISSUE_STRONG,
     TOTAL_SOURCE_MAX_AMOUNT,
@@ -221,6 +222,8 @@ def recognition_issues(invoice: ParsedInvoice) -> list[CheckIssue]:
         if check.state == FIELD_CONFLICT:
             _issue(issues, f"{name}_conflict", ISSUE_STRONG, _conflict_message(label, check))
         elif check.state == FIELD_MISSING and not check.value and name in _MISSING_REMINDERS:
+            if invoice.invoice_type == INVOICE_TYPE_RAILWAY and name == "seller":
+                continue
             level = ISSUE_STRONG if name == "invoice_no" else ISSUE_ADVISORY
             _issue(issues, f"{name}_missing", level, f"未能识别{label}，请手动填写。")
         if "checksum_failed" in check.flags:
@@ -233,6 +236,36 @@ def recognition_issues(invoice: ParsedInvoice) -> list[CheckIssue]:
                 issues, f"{name}_invalid", ISSUE_ADVISORY,
                 f"{label}「{_safe(check.value)}」不是有效日期，请核对。",
             )
+    if invoice.invoice_type == INVOICE_TYPE_RAILWAY:
+        for field, label in (
+            ("passenger_name", "乘车人"), ("departure_station", "出发站"),
+            ("arrival_station", "到达站"), ("travel_date", "乘车日期"),
+            ("ticket_number", "电子客票号"),
+        ):
+            if not invoice.railway.get(field, "").strip():
+                _issue(issues, f"railway_{field}_missing", ISSUE_ADVISORY,
+                       f"未能识别{label}，请核对原始客票。")
+        if invoice.railway.get("business_type") == "sale" and not invoice.railway.get("train_number", "").strip():
+            _issue(issues, "railway_train_number_missing", ISSUE_ADVISORY, "未能识别车次，请核对原始客票。")
+        travel_date = invoice.railway.get("travel_date", "")
+        if travel_date and not is_valid_iso_date(travel_date):
+            _issue(
+                issues, "railway_travel_date_invalid", ISSUE_ADVISORY,
+                f"乘车日期「{_safe(travel_date)}」不是有效日期，请核对。",
+            )
+        business_type = invoice.railway.get("business_type", "")
+        business_raw = invoice.railway.get("business_type_raw", "")
+        if business_type not in ("sale", "refund"):
+            if business_raw:
+                _issue(
+                    issues, "railway_business_type_unknown", ISSUE_ADVISORY,
+                    f"铁路客票业务类型「{_safe(business_raw)}」暂未识别，请核对。",
+                )
+            else:
+                _issue(
+                    issues, "railway_business_type_unknown", ISSUE_ADVISORY,
+                    "未能识别铁路客票业务类型，请核对。",
+                )
     return issues
 
 
@@ -265,7 +298,8 @@ def check_invoice(invoice: ParsedInvoice, expected_title: str = "", context=None
                 "可能是明细识别不完整，请以发票总额为准。",
             ))
     else:
-        problems_warning.append(tag(INVOICE_PREFIX, "未能自动识别物品明细，请确认或补充。"))
+        if invoice.invoice_type != INVOICE_TYPE_RAILWAY:
+            problems_warning.append(tag(INVOICE_PREFIX, "未能自动识别物品明细，请确认或补充。"))
     problems_warning.extend(tag(_issue_prefix(issue.code), issue.message) for issue in strong_issues)
 
     # 抬头与购买方税号识别。税号不参与材料齐备度，但会形成可恢复、可重识别的

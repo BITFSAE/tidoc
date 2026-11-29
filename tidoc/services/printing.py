@@ -121,6 +121,8 @@ def execute_print_request(request,components_dir=None,cancel_check=None):
         raise RuntimeError('打印导出组件缺少所选输出能力，请检查更新。')
     if any(item['output'].get('pdf',{}).get('skip_blank_inspection_tails') for item in request['files']) and 'skip_blank_inspection_tails' not in status.get('pdf_features',[]):
         raise RuntimeError('剔除查验单空白尾页需要更新打印导出组件。')
+    if any((item['output'].get('pdf') or {}).get('page_layout','preserve')!='preserve' for item in request['files']) and 'page_layout' not in status.get('pdf_features',[]):
+        raise RuntimeError('调整 PDF 页面拼版需要更新打印导出组件。')
     missing_payee = any(
         item['output']['type'] == 'docx'
         and item['output'].get('payee_mode', 'none') != 'none'
@@ -179,7 +181,7 @@ def _entry_to_print_payload(entry,attachments_dir,profile):
     fields=entry.get('fields') or {}
     actual=(fields.get('actual_item_name',{}).get('current') or '').strip()
     items=list(entry.get('items') or [])
-    if not items and paths('invoice_pdf'):
+    if not items and entry.get('invoice_type') != 'railway' and paths('invoice_pdf'):
         try:
             from ..engine import parse_pdf
             parsed=parse_pdf(paths('invoice_pdf')[0])
@@ -192,8 +194,10 @@ def _entry_to_print_payload(entry,attachments_dir,profile):
         product=item.get('actual_name') or item.get('name','')
         rendered.append({'actual_name':actual if index==0 and actual else product,'product_name':product,'unit':item.get('unit') or '个','quantity':item.get('quantity') if item.get('quantity') not in (None,'') else '', 'total':item.get('total'),'seller':entry.get('seller',''),'invoice_no':entry.get('invoice_no','')})
     if not rendered:
-        name=actual or '未填写品名'
-        rendered=[{'actual_name':name,'product_name':name,'unit':'个','quantity':'1','total':entry.get('total'),'seller':entry.get('seller',''),'invoice_no':entry.get('invoice_no','')}]
+        from .export_context import project_entry
+        railway = entry.get('invoice_type') == 'railway'
+        name=actual or (project_entry(entry)['actual_name'] if railway else '未填写品名')
+        rendered=[{'actual_name':name,'product_name':name,'unit':'' if railway else '个','quantity':'' if railway else '1','total':entry.get('total'),'seller':entry.get('seller',''),'invoice_no':entry.get('invoice_no','')}]
     return {'entry_id':entry['id'],'title':entry.get('title',''),'invoice_no':entry.get('invoice_no',''),'invoice_date':entry.get('invoice_date',''),'seller':entry.get('seller',''),'total':entry.get('total'),'paid_amount':fields.get('paid_amount',{}).get('current'),'profile_name':profile.get('name',''),'reviewer':profile.get('reviewer',''),'items':rendered,'invoice_pdfs':paths('invoice_pdf'),'payment_images':paths('payment_screenshot'),'inspection_pdfs':paths('inspection_pdf')}
 
 

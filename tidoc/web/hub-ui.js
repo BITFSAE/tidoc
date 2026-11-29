@@ -577,13 +577,7 @@ const HubUI = (() => {
 
   function detailBannerHtml(entry) {
     const hub = entry?.hub;
-    if (!matchesCurrentHub(hub)) {
-      if (!state.connected) return '';
-      return `<div class="hub-detail-bar is-unlinked">
-        <span>未上传到共享区</span>
-        <button type="button" class="btn small ghost" data-hub-detail-push>上传到共享区</button>
-      </div>`;
-    }
+    if (!matchesCurrentHub(hub)) return '';
     const label = REVIEW_LABELS[hub.review_state] || hub.review_state || '已同步';
     const canPush = state.connected && (hub.review_state !== 'locked' || isAdmin());
     const canWithdraw = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
@@ -600,6 +594,22 @@ const HubUI = (() => {
         ${canWithdraw ? '<button type="button" class="btn small ghost" data-hub-detail-withdraw>撤回</button>' : ''}
       </div>
     </div>`;
+  }
+
+  function detailHeaderAction(entry, onChanged) {
+    if (!state.connected || matchesCurrentHub(entry?.hub) || typeof document === 'undefined' || !document.createElement) return null;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'modal-head-action';
+    button.setAttribute('data-hub-detail-push', '');
+    button.setAttribute('aria-label', '上传到共享区');
+    button.dataset.tooltip = '上传到共享区';
+    button.innerHTML = uiIcon('cloudUpload', 15) || uiIcon('cloud', 15);
+    button.onclick = () => openPushDialog([entry.id], {
+      preferredSpaceId: entry.hub?.space_id || '',
+      onDone: onChanged,
+    });
+    return button;
   }
 
   function bindDetailBanner(body, entry, onChanged) {
@@ -1403,6 +1413,7 @@ const HubUI = (() => {
     badgeHtml,
     cardNoteHtml,
     detailBannerHtml,
+    detailHeaderAction,
     bindDetailBanner,
     openSettings,
     openWorkspace,

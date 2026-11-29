@@ -28,6 +28,35 @@ TOTAL_SOURCE_MAX_AMOUNT = "max_amount"  # 最后兜底：取页面上最大的 �
 ISSUE_STRONG = "strong"      # 票面金额或关键字段互相矛盾，需要人工核对
 ISSUE_ADVISORY = "advisory"  # 辅助提示，例如税率估算、校验位
 
+INVOICE_TYPE_GENERAL = "general"
+INVOICE_TYPE_RAILWAY = "railway"
+VALID_INVOICE_TYPES = (INVOICE_TYPE_GENERAL, INVOICE_TYPE_RAILWAY)
+
+RAILWAY_BUSINESS_SALE = "sale"
+RAILWAY_BUSINESS_REFUND = "refund"
+RAILWAY_BUSINESS_UNKNOWN = "unknown"
+VALID_RAILWAY_BUSINESS_TYPES = (
+    RAILWAY_BUSINESS_SALE,
+    RAILWAY_BUSINESS_REFUND,
+    RAILWAY_BUSINESS_UNKNOWN,
+)
+
+RAILWAY_FIELDS = (
+    "passenger_name",
+    "departure_station",
+    "arrival_station",
+    "train_number",
+    "travel_date",
+    "departure_time",
+    "seat_class",
+    "carriage",
+    "seat_number",
+    "ticket_number",
+    "business_type",
+    "business_type_raw",
+    "passenger_id",
+)
+
 
 @dataclass
 class ParsedItem:
@@ -101,6 +130,8 @@ class ParsedInvoice:
     tax_rates: list = field(default_factory=list)  # 票面出现的税率（百分数），0 表示免税 / 不征税
     source_warnings: list[str] = field(default_factory=list)
     field_checks: dict = field(default_factory=dict)  # 字段名 -> FieldCheck
+    invoice_type: str = INVOICE_TYPE_GENERAL
+    railway: dict = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict) -> ParsedInvoice:
@@ -108,6 +139,25 @@ class ParsedInvoice:
         if not isinstance(data, dict):
             raise ValueError("发票识别记录必须是对象。")
         values = {name: data[name] for name in cls.__dataclass_fields__ if name in data}
+        invoice_type = data.get("invoice_type", INVOICE_TYPE_GENERAL)
+        if not isinstance(invoice_type, str) or invoice_type not in VALID_INVOICE_TYPES:
+            raise ValueError("发票识别记录中的 invoice_type 无效。")
+        values["invoice_type"] = invoice_type
+        if "railway" in data:
+            raw_railway = data["railway"]
+            if not isinstance(raw_railway, dict):
+                raise ValueError("发票识别记录中的 railway 必须是对象。")
+            allowed_keys = set(RAILWAY_FIELDS)
+            validated_railway: dict[str, str] = {}
+            for key, value in raw_railway.items():
+                if not isinstance(key, str) or key not in allowed_keys:
+                    raise ValueError("铁路客票记录包含不支持的字段。")
+                if not isinstance(value, str):
+                    raise ValueError(f"铁路客票字段 {key} 必须是文本。")
+                if key == "business_type" and value not in VALID_RAILWAY_BUSINESS_TYPES:
+                    raise ValueError("铁路客票业务类型无效。")
+                validated_railway[key] = value
+            values["railway"] = validated_railway
         for name in ("invoice_no", "invoice_date", "seller", "buyer_name", "buyer_tax_id",
                      "seller_tax_id", "source", "total_words_text", "total_source"):
             if name in values and not isinstance(values[name], str):
@@ -144,7 +194,16 @@ class ParsedInvoice:
             if not isinstance(item, dict) or any(not isinstance(item.get(name, ""), str)
                                                 for name in ("name", "actual_name", "unit", "spec")):
                 raise ValueError("发票识别明细无效。")
-        values["field_checks"] = {name: FieldCheck(**check) for name, check in data.get("field_checks", {}).items()}
+        values["field_checks"] = {
+            name: FieldCheck(
+                state=check.get("state", FIELD_MISSING),
+                value=check.get("value", ""),
+                candidates=dict(check.get("candidates", {})),
+                basis=check.get("basis", ""),
+                flags=tuple(check.get("flags", ())),
+            )
+            for name, check in data.get("field_checks", {}).items()
+        }
         values["items"] = [ParsedItem(
             name=item["name"], actual_name=item["actual_name"], unit=item["unit"],
             quantity=decimal(item["quantity"]) if item.get("quantity") not in (None, "") else None,
@@ -153,7 +212,7 @@ class ParsedInvoice:
         return cls(**values)
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "invoice_no": self.invoice_no,
             "invoice_date": self.invoice_date,
             "seller": self.seller,
@@ -174,6 +233,10 @@ class ParsedInvoice:
             "tax_rates": [str(rate) for rate in self.tax_rates],
             "field_checks": {name: check.to_dict() for name, check in self.field_checks.items()},
         }
+        if self.invoice_type != INVOICE_TYPE_GENERAL or self.railway:
+            data["invoice_type"] = self.invoice_type
+            data["railway"] = dict(self.railway)
+        return data
 
 
 @dataclass(frozen=True)

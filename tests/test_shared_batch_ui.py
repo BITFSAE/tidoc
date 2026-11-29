@@ -274,3 +274,26 @@ assert.match(barEl.innerHTML, /网络忙，请重试/);
 assert.match(barEl.innerHTML, /重试/);
 assert.doesNotMatch(barEl.innerHTML, /<span class="hub-batch-bar-msg">已是最新/);
 """)
+
+
+def test_unlinked_entry_detail_uses_subtle_header_icon_instead_of_banner():
+    run_hub(r"""
+await run('HubUI.refreshState()');
+const unlinked = { id: 'e-local', seller: '商店', hub: null };
+assert.equal(run(`HubUI.detailBannerHtml(${JSON.stringify(unlinked)})`), '');
+run(`globalThis.document.createElement = () => {
+  const attrs = new Map();
+  return {
+    type: '', className: '', innerHTML: '', dataset: {},
+    setAttribute(k, v) { attrs.set(k, v); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    onclick: null,
+  };
+}`);
+const btn = run(`HubUI.detailHeaderAction(${JSON.stringify(unlinked)}, () => {})`);
+assert.ok(btn && btn.className === 'modal-head-action');
+assert.equal(btn.getAttribute('aria-label'), '上传到共享区');
+const linked = { id: 'e-hub', hub: { remote_entry_id: 'r1', server_url: 'http://local.test', space_name: '十一月', review_state: 'submitted' } };
+assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(linked)}, () => {})`), null);
+assert.match(run(`HubUI.detailBannerHtml(${JSON.stringify(linked)})`), /hub-detail-bar/);
+""")

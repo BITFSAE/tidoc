@@ -103,6 +103,7 @@
           </div>
 
           <div class="quick-chips" id="quickChips" aria-label="筛选与分组">
+            <div class="chip-select hidden" id="invoiceTypeChip"><span class="chip-label">类型</span><select id="filterInvoiceType" aria-label="票据类型"><option value="">全部</option><option value="general">普通发票</option><option value="railway">铁路客票</option></select></div>
             <div class="chip-select chip-split title-filter-chip">
               <button type="button" class="chip-group-toggle" data-group-by="title" aria-label="按抬头分组" aria-pressed="false" data-tooltip="点击按抬头分组；右侧下拉框用于筛选">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4"/></svg>
@@ -145,12 +146,23 @@
               <option value="date">发票日期</option>
               <option value="amount">金额</option>
               <option value="seller">销售方</option>
+              <option value="travel_date" hidden disabled>乘车时间</option>
             </select>
             <button type="button" class="sort-dir-btn" id="sortDirBtn" data-dir="desc" title="从新到旧" aria-label="从新到旧">
               <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>
             </button>
           </div>
 
+        </div>
+
+        <div class="railway-filters hidden" id="railwayFilters" role="group" aria-label="铁路客票条件">
+          <span class="railway-filter-label">铁路客票</span>
+          <label class="railway-filter"><span>乘车人</span><select id="filterPassenger" aria-label="乘车人"><option value="">全部</option></select></label>
+          <label class="railway-filter"><span>业务</span><select id="filterRailwayBusiness" aria-label="客票业务类型"><option value="">全部</option><option value="sale">乘车票</option><option value="refund">退票费</option><option value="unknown">未识别</option></select></label>
+          <label class="railway-filter"><span>出发站</span><select id="filterDeparture" aria-label="出发站"><option value="">全部</option></select></label>
+          <label class="railway-filter"><span>到达站</span><select id="filterArrival" aria-label="到达站"><option value="">全部</option></select></label>
+          <div class="railway-filter railway-date-range"><span>乘车日期</span><input id="filterTravelFrom" type="date" aria-label="乘车日期起"/><span>至</span><input id="filterTravelTo" type="date" aria-label="乘车日期止"/></div>
+          <button type="button" class="link-btn" id="clearRailwayFilters">清空客票条件</button>
         </div>
 
         <div class="toolbar-view-row">
@@ -169,6 +181,7 @@
 
       <!-- 高级筛选面板（可折叠） -->
       <div class="advanced-panel hidden" id="advancedPanel">
+        <div class="railway-extra-filters hidden" id="railwayExtraFilters"><label class="railway-filter"><span>车次</span><input id="filterTrain" type="text" aria-label="车次" placeholder="如 G56" autocomplete="off"/></label></div>
         <div class="adv-grid">
           <div class="adv-field">
             <div class="adv-field-head">
@@ -233,6 +246,7 @@
           <div class="content-summary">
             <div class="stats" id="stats"></div>
           </div>
+          <div class="chip-toggle" id="railwayGroupControl"><span>分组</span><select id="entryGroupSelect" aria-label="列表分组"><option value="none">不分组</option><option value="title">抬头</option><option value="profile">报账人</option><option value="tag">标签</option><option value="passenger" hidden disabled>乘车人</option><option value="corridor" hidden disabled>往返</option></select></div>
           <div class="selection-bar empty" id="selectionBar" aria-label="批量操作">
             <span id="selCount">选择条目</span>
             <button class="selection-select-all" id="selectAllBtn" title="选择当前列表" aria-label="选择当前列表">
@@ -317,6 +331,7 @@
   <script src="bindle-ui.js?v=0.1.44-beta.5"></script>
   <script src="hub-ui.js?v=0.1.44-beta.5"></script>
   <script src="payment-ai-ui.js?v=0.1.44-beta.5"></script>
+  <script src="railway-ui.js?v=0.1.44-beta.5"></script>
   <script src="app.js?v=0.1.44-beta.5"></script>
 </body>
 </html>

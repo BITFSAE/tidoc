@@ -66,7 +66,7 @@ BUILTIN_ROLES = {
 # Core and standalone component read the same lightweight public data contract.
 FIELD_CATALOG = context_field_catalog()
 FILENAME_FIELDS = filename_field_catalog()
-RULE_COMPLETE_FIELDS = frozenset(('invoice.total', 'invoice.paid_amount', 'invoice.title_id',
+RULE_COMPLETE_FIELDS = frozenset(('invoice.total', 'invoice.paid_amount', 'invoice.title_id', 'invoice.type',
                                   'entry.total', 'entry.paid_amount', 'entry.title_id', 'title.id'))
 RULE_EXPORT_FIELDS = RULE_COMPLETE_FIELDS | frozenset(('payee.account_type', 'export.output_id'))
 

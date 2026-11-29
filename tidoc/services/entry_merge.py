@@ -13,7 +13,7 @@ from difflib import SequenceMatcher
 from itertools import zip_longest
 from typing import Any
 
-from ..db.entries import PAYMENT_AI_RECOGNITION_VERSION
+from ..db.entries import PAYMENT_AI_RECOGNITION_VERSION, extract_railway_metadata, normalize_railway_dict
 from ..db.manual_changes import ITEM_FIELDS, _number as _norm_number, item_values, same_value
 from ..engine.check_lines import (
     INSPECTION_CHECK_PREFIX,
@@ -273,6 +273,39 @@ def _canonical_scalar(field: str, value: Any) -> str:
     return text
 
 
+def _canonical_railway(entry: dict) -> tuple[str, dict[str, str]]:
+    invoice_type, railway = extract_railway_metadata(entry)
+    if invoice_type != "railway":
+        return "general", {}
+    cleaned = {
+        key: str(val).strip()
+        for key, val in sorted(railway.items())
+        if str(val or "").strip()
+    }
+    return "railway", cleaned
+
+
+def _railway_summary(invoice_type: str, railway: dict[str, str]) -> str:
+    if invoice_type != "railway":
+        return "非铁路发票"
+    dep = railway.get("departure_station", "")
+    arr = railway.get("arrival_station", "")
+    route = f"{dep or '出发站未识别'} → {arr or '到达站未识别'}" if (dep or arr) else ""
+    dt = " ".join(part for part in (railway.get("travel_date", ""), railway.get("departure_time", "")) if part)
+    biz = {"sale": "乘车票", "refund": "退票费", "unknown": "类型待核对"}.get(
+        railway.get("business_type", ""), ""
+    )
+    parts = [
+        railway.get("passenger_name", ""),
+        route,
+        dt,
+        railway.get("train_number", ""),
+        biz,
+    ]
+    text = " · ".join(part for part in parts if part)
+    return text or "铁路电子客票"
+
+
 def build_entry_snapshot(
     entry: dict,
     *,
@@ -320,6 +353,10 @@ def build_entry_snapshot(
     }
     if resolved_batch_note:
         snapshot["batch_note"] = resolved_batch_note
+    invoice_type, railway_meta = _canonical_railway(entry)
+    if invoice_type == "railway":
+        snapshot["invoice_type"] = "railway"
+        snapshot["railway"] = railway_meta
     return snapshot
 
 
@@ -1141,6 +1178,67 @@ def plan_entry_merge(
                         "archived_protected": archived,
                     })
 
+        # --- 3b. Railway ticket metadata (preserved independently of base columns) ---
+        loc_rail_type, loc_rail = _canonical_railway(local_entry)
+        inc_rail_type, inc_rail = _canonical_railway(incoming_entry)
+        if (loc_rail_type, loc_rail) != (inc_rail_type, inc_rail):
+            rail_status = rail_default = rail_summary = None
+            prefer_incoming = False
+            if base_snapshot is not None:
+                base_rail_type = "railway" if base_snapshot.get("invoice_type") == "railway" else "general"
+                base_rail = (
+                    {k: v.strip() for k, v in normalize_railway_dict(base_snapshot.get("railway")).items() if v.strip()}
+                    if base_rail_type == "railway"
+                    else {}
+                )
+                # 三方合并：只有一方改过就采用改过的一方，两边都改过才判定冲突。
+                if (inc_rail_type, inc_rail) != (base_rail_type, base_rail):
+                    if (loc_rail_type, loc_rail) == (base_rail_type, base_rail):
+                        if loc_rail_type == "general" and inc_rail_type == "railway":
+                            rail_status, rail_default, rail_summary = "auto_add", "use_incoming", "补充铁路客票信息"
+                        else:
+                            rail_status = "conflict" if archived else "auto_update"
+                            rail_default = "keep_local" if archived else "use_incoming"
+                            rail_summary = (
+                                "对方已改为非铁路发票" if inc_rail_type != "railway" else "对方已更新铁路客票信息"
+                            )
+                        prefer_incoming = True
+                    else:
+                        rail_status, rail_default, rail_summary = "conflict", "keep_local", "双方均有调整"
+            elif loc_rail_type == "general" and inc_rail_type == "railway":
+                rail_status, rail_default, rail_summary = "auto_add", "use_incoming", "补充铁路客票信息"
+                prefer_incoming = True
+            elif (
+                loc_rail_type == "railway"
+                and inc_rail_type == "railway"
+                and all(inc_rail.get(k) == v for k, v in loc_rail.items())
+            ):
+                rail_status, rail_default, rail_summary = "auto_add", "use_incoming", "补充铁路客票字段"
+                prefer_incoming = True
+            else:
+                rail_status, rail_default = "conflict", "keep_local"
+                rail_summary = "包内为非铁路发票" if inc_rail_type != "railway" else "与本机铁路客票信息不同"
+            if rail_status:
+                use_label = (
+                    "清除铁路信息" if inc_rail_type != "railway"
+                    else "补充铁路信息" if rail_status == "auto_add" else "采用包内"
+                )
+                keep_choice = _choice_option("keep_local", "保留本机")
+                use_choice = _choice_option("use_incoming", use_label)
+                items.append({
+                    "key": "railway",
+                    "kind": "railway",
+                    "field": "railway",
+                    "label": "铁路客票信息",
+                    "status": rail_status,
+                    "default_choice": rail_default,
+                    "choices": [use_choice, keep_choice] if prefer_incoming else [keep_choice, use_choice],
+                    "local_value": _railway_summary(loc_rail_type, loc_rail),
+                    "incoming_value": _railway_summary(inc_rail_type, inc_rail),
+                    "change_summary": rail_summary,
+                    "archived_protected": archived if rail_status == "conflict" else False,
+                })
+
         # --- 4. Line items ---
         loc_items_norm = item_values(local_entry.get("items") or [])
         inc_items_norm = item_values(incoming_entry.get("items") or [])
@@ -1436,9 +1534,11 @@ def plan_entry_merge(
         line for line in _non_material_check_lines(str(incoming_entry.get("check_message") or ""))
         if line not in _non_material_check_lines(str(local_entry.get("check_message") or ""))
     ]
-    # Also check recognition_data fill when empty locally
+    # Also check recognition_data fill when empty locally (without double-counting railway upgrades)
+    has_railway_item = any(item["kind"] == "railway" for item in items)
     fills_recognition_data = bool(
-        str(incoming_entry.get("recognition_data") or "").strip()
+        not has_railway_item
+        and str(incoming_entry.get("recognition_data") or "").strip()
         and not str(local_entry.get("recognition_data") or "").strip()
     )
     fills_source = bool(
@@ -1470,6 +1570,11 @@ def plan_entry_merge(
                 if item["status"] == "auto_update":
                     replacement_count += 1
         elif item["kind"] == "base_field":
+            if item["status"] in {"auto_add", "auto_update"}:
+                base_filled_count += 1
+                if item["status"] == "auto_update":
+                    replacement_count += 1
+        elif item["kind"] == "railway":
             if item["status"] in {"auto_add", "auto_update"}:
                 base_filled_count += 1
                 if item["status"] == "auto_update":

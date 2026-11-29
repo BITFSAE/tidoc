@@ -62,8 +62,14 @@ def test_scan_files_pairs_selected_pdf_and_xml_by_invoice_number(tmp_path):
     pdf = tmp_path / f"{number}.pdf"
     xml = tmp_path / f"数电发票-{number}.xml"
     other = tmp_path / "98765432109876543210.pdf"
-    for path in (pdf, xml, other):
-        path.write_bytes(b"placeholder")
+    from pypdf import PdfWriter
+    for path in (pdf, other):
+        writer = PdfWriter()
+        writer.add_blank_page(width=595, height=396)
+        writer.add_metadata({"/Title": f"电子发票 发票号码：{path.stem}"})
+        with path.open("wb") as stream:
+            writer.write(stream)
+    xml.write_text(f"<Invoice><EIid>{number}</EIid></Invoice>", encoding="utf-8")
 
     for selection in ([pdf, xml], [xml, pdf]):
         r = scan_files(selection)
@@ -81,7 +87,11 @@ def test_scan_files_pairs_selected_pdf_and_xml_by_invoice_number(tmp_path):
 
 
 def test_scan_folder_accepts_messy_invoice_pdfs_without_xml(tmp_path):
-    (tmp_path / "微信保存的文件(1).pdf").write_bytes(b"not a real pdf")
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=396)
+    with (tmp_path / "微信保存的文件(1).pdf").open("wb") as stream:
+        writer.write(stream)
     (tmp_path / "A-77889900.xml").write_text("<bad/>", encoding="utf-8")
     (tmp_path / "付款截图.png").write_bytes(b"img")
 
@@ -280,7 +290,11 @@ def test_windows_tax_verification_ocr_runs_powershell_hidden(monkeypatch, tmp_pa
         return SimpleNamespace(stdout="发票号码：26952000001672381651", stderr="")
 
     pdf = tmp_path / "查验单.pdf"
-    pdf.write_bytes(b"pdf")
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=396)
+    with pdf.open("wb") as stream:
+        writer.write(stream)
     monkeypatch.setattr(folder_import.sys, "platform", "win32")
     monkeypatch.setattr(folder_import.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(folder_import.subprocess, "run", fake_run)
@@ -311,7 +325,11 @@ def test_api_classifies_inspection_pdf_material_invoice_no(api, tmp_path):
 
 
 def test_scan_folder_does_not_match_short_numeric_pdf_stem_to_xml(tmp_path):
-    (tmp_path / "26.pdf").write_bytes(b"not a real pdf")
+    from pypdf import PdfWriter
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=396)
+    with (tmp_path / "26.pdf").open("wb") as stream:
+        writer.write(stream)
     (tmp_path / "立创商城发票-7556653A-26957000000103383662.xml").write_text("<bad/>", encoding="utf-8")
 
     r = scan_folder(tmp_path)

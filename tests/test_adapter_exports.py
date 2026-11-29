@@ -787,10 +787,16 @@ def test_old_component_does_not_silently_ignore_option(planner_setup, monkeypatc
     plan = planner.preview([eid], ['generic_materials'], options)
     assert not plan['ok']
     assert any(d['code'] == 'PRINT_COMPONENT_UPDATE_REQUIRED' for d in plan['diagnostics'])
+    layout_options = {'output_options': {'generic_materials': {'pdf': {'page_layout': 'a4_landscape_4'}}}}
+    layout_plan = planner.preview([eid], ['generic_materials'], layout_options)
+    assert not layout_plan['ok']
+    assert any(d['code'] == 'PRINT_COMPONENT_UPDATE_REQUIRED' for d in layout_plan['diagnostics'])
     assert planner.preview([eid], ['generic_materials'])['ok']
     # 历史任务重新生成不经过预检，调用组件前也必须检查能力。
     with pytest.raises(RuntimeError, match='需要更新'):
         printing.execute_print_request({'files': [{'output': {'type': 'pdf_bundle', 'pdf': {'skip_blank_inspection_tails': True}}}]})
+    with pytest.raises(RuntimeError, match='需要更新'):
+        printing.execute_print_request({'files': [{'output': {'type': 'pdf_bundle', 'pdf': {'page_layout': 'a4_landscape_4'}}}]})
 
 
 def test_pdf_tail_option_rejects_non_boolean_input(planner_setup):

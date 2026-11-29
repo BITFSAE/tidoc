@@ -415,7 +415,67 @@ SHIM = """<script>(function () {
     });
   }
 
-  if (query.get("dialog") === "warning-detail") warningDetail();
+  function selectAndNotify(select, value) {
+    select.value = value;
+    select.dispatchEvent(new Event("change", {bubbles: true}));
+  }
+  function optionByText(select, text) {
+    return Array.from(select.options).find(function (option) { return option.textContent.trim() === text; });
+  }
+  // 只看铁路客票：工具条的「类型」筛选。
+  function railwayOnly(done) {
+    var type = document.getElementById("filterInvoiceType");
+    var option = type && optionByText(type, "铁路客票");
+    if (option && type.value !== option.value) selectAndNotify(type, option.value);
+    until(function () {
+      return State.entries.length && State.entries.every(function (entry) { return entry.invoice_type === "railway"; });
+    }, done);
+  }
+  // 按「乘车人」或「往返」分组，并按乘车时间排序。
+  function railwayGroup(label, done) {
+    var select = document.getElementById("entryGroupSelect");
+    var option = select && optionByText(select, label);
+    if (!option || option.hidden || option.disabled) return;
+    selectAndNotify(select, option.value);
+    var sort = document.getElementById("sortSelect");
+    var sortOption = sort && optionByText(sort, "乘车时间");
+    if (sortOption) selectAndNotify(sort, sortOption.value);
+    until(function () {
+      return State.groupBy === option.value && document.querySelectorAll(".entry-group").length > 1 &&
+        document.querySelectorAll(".entry-card").length === State.entries.length;
+    }, done);
+  }
+  function railwayScene(name) {
+    until(function () {
+      return State.batches.find(function (batch) { return batch.name === "11 月差旅报账"; });
+    }, async function (batch) {
+      await focusBatch(batch.id);
+      until(function () {
+        return State.entries.some(function (entry) { return entry.invoice_type === "railway"; });
+      }, function () {
+        if (name === "railway-detail" || name === "railway-refund") {
+          var type = name === "railway-refund" ? "refund" : "sale";
+          var entry = State.entries.find(function (item) {
+            return item.invoice_type === "railway" && item.railway.business_type === type &&
+              (type === "refund" || item.railway.train_number === "G56");
+          });
+          if (!entry) return;
+          openEntryDetail(entry.id);
+          until(function () { return document.querySelector(".modal .railway-detail-summary"); },
+            function () { settle(900); });
+          return;
+        }
+        railwayOnly(function () {
+          railwayGroup(name === "railway-routes" ? "往返" : "乘车人",
+            function () { settle(900); });
+        });
+      });
+    });
+  }
+  if (/^railway-/.test(query.get("dialog") || "")) {
+    document.addEventListener("DOMContentLoaded", function () { railwayScene(query.get("dialog")); });
+  }
+  else if (query.get("dialog") === "warning-detail") warningDetail();
   else if (query.get("dialog") === "payment-ai") paymentAi();
   else if (query.get("sprite")) sprite();
   else if (scenes[query.get("dialog")]) {

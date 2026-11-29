@@ -429,6 +429,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                     entry.get("invoice_no")
                     and parsed.invoice_no
                     and parsed.invoice_no != entry["invoice_no"]
+                    and parsed.invoice_type != "railway"
                 ):
                     raise ValueError("附件中的发票号码与当前条目不一致")
 
@@ -446,6 +447,21 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                             and self.entries.fill_recognized_total(
                                 entry_id, parsed.total, commit=False)):
                         entry["total"] = str(parsed.total)
+                    for field in ("invoice_no", "invoice_date"):
+                        candidate = getattr(parsed, field)
+                        evidence = parsed.field_checks.get(field)
+                        if field in manual_fields:
+                            setattr(parsed, field, entry.get(field) or "")
+                        elif (
+                            getattr(parsed, "invoice_type", "general") == "railway"
+                            and candidate
+                            and evidence
+                            and evidence.state in {FIELD_AGREE, FIELD_VERIFIED}
+                        ):
+                            if self.entries.update_recognized_invoice_field(
+                                entry_id, field, candidate, commit=False
+                            ):
+                                entry[field] = candidate
                     for field in ("seller", "buyer_name"):
                         candidate = getattr(parsed, field)
                         evidence = parsed.field_checks.get(field)
@@ -855,6 +871,14 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         return entries
 
     @_guard
+    def railway_filter_options(self, filters=None):
+        return self.entries.railway_filter_options(**(filters or {}))
+
+    @_guard
+    def scope_filter_options(self, filters=None):
+        return self.entries.scope_filter_options(**(filters or {}))
+
+    @_guard
     def list_titles(self):
         return self.entries.all_titles()
 
@@ -1197,7 +1221,11 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
             if suffix != ".xml":
                 raise ValueError("发票 XML 只能添加 .xml 文件。")
             parsed = parse_invoice_files(xml_path=path,context=self._recognition_context(entry_id=entry_id))
-            if not parsed.invoice_no or not (parsed.seller or parsed.buyer_name):
+            is_railway = (
+                getattr(parsed, "invoice_type", "general") == "railway"
+                and bool(getattr(parsed, "railway", None))
+            )
+            if not parsed.invoice_no or not (parsed.seller or parsed.buyer_name or is_railway):
                 raise ValueError("这个 XML 不是可识别的官方电子发票 XML。")
             _validate_same_invoice(entry, parsed.invoice_no, path.name)
             return
@@ -1600,7 +1628,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
             entry = self.entries.get(entry_id)
             if not entry:
                 preview.append({"entry_id": entry_id, "has_invoice_pdf": False, "has_invoice_xml": False,
-                                "existing_result": False, "pending_count": 0})
+                                "is_railway": False, "existing_result": False, "pending_count": 0})
                 continue
             attachments = entry.get("attachments") or []
             pdf = next((a for a in attachments if a["type"] == TYPE_INVOICE_PDF), None)
@@ -1623,6 +1651,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                 "entry_id": entry_id,
                 "invoice_no": entry.get("invoice_no") or "",
                 "seller": entry.get("seller") or "",
+                "is_railway": entry.get("invoice_type") == "railway",
                 "has_invoice_pdf": has_pdf,
                 "page_count": page_count,
                 "has_invoice_xml": has_xml,

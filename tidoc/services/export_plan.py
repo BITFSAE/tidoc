@@ -106,7 +106,7 @@ class ExportPlanner:
             if not entry.get('batch_id') and entry.get('batches'):
                 entry['batch_id']=entry['batches'][0].get('id') or entry['batches'][0].get('batch_id')
             definition=self.adapters.context_for_entry(entry)
-            if not entry.get('items'):
+            if not entry.get('items') and entry.get('invoice_type') != 'railway':
                 from ..engine import RecognitionContext, parse_pdf
                 for attachment in entry.get('attachments',[]):
                     if attachment.get('type')!='invoice_pdf':
@@ -144,7 +144,9 @@ class ExportPlanner:
             state.append({'entry':entry,'definition':definition,'profile':profile,'scheme_name':scheme['name'],'payees':payees,'extensions':extensions})
         return digest_data(state)
 
-    def _effective_output(self,output,definition,options,batch_settings=None):
+    _PDF_PAGE_LAYOUTS = ('preserve', 'a4_portrait_1', 'a4_portrait_2', 'a4_portrait_4', 'a4_landscape_1', 'a4_landscape_2', 'a4_landscape_4')
+
+    def _effective_output(self,output,definition,options,batch_settings=None,*,default_page_layout=None):
         from ..adapters.registry import SETTINGS
         from ..adapters.resolver import _valid_setting
         out=deepcopy(output)
@@ -193,8 +195,15 @@ class ExportPlanner:
             if 'skip_blank_inspection_tails' in changed:
                 pdf['skip_blank_inspection_tails']=skip_tails
             mapping={'numbering':'print.numbering','image_layout':'print.image_layout','content_order':'print.content_order'}
-            if set(changed)-set(mapping)-{'skip_blank_inspection_tails'}:
-                raise ValueError('本次导出只能覆盖编号、图片布局、材料顺序或查验单空白尾页选项。')
+            if set(changed)-set(mapping)-{'skip_blank_inspection_tails','page_layout'}:
+                raise ValueError('本次导出只能覆盖编号、图片布局、材料顺序、查验单空白尾页或 PDF 页面拼版选项。')
+            if 'page_layout' in changed or 'page_layout' in options:
+                layout=changed['page_layout'] if 'page_layout' in changed else options['page_layout']
+                if layout not in self._PDF_PAGE_LAYOUTS:
+                    raise ValueError('PDF 页面拼版选项无效。')
+                pdf['page_layout']=layout
+            elif 'page_layout' not in pdf and default_page_layout:
+                pdf['page_layout']=default_page_layout
             for name,key in mapping.items():
                 declared=pdf.get(name,SETTINGS[key]['default'])
                 resolved=setting(key,declared)
@@ -291,7 +300,10 @@ class ExportPlanner:
                 relevant['fields']=[field for field in relevant.get('fields',[]) if field['scope']!='payee']
         for entry in context['entries']:
             raw=raw_by_id[entry['id']]
-            policy_context={**context,'entry':entry,'invoice':entry['invoice'],'definition':definition}
+            entry_type=raw.get('invoice_type') or 'general'
+            policy_invoice={**entry['invoice'],'type':entry_type}
+            policy_entry={**entry,'invoice_type':entry_type,'invoice':policy_invoice}
+            policy_context={**context,'entry':policy_entry,'invoice':policy_invoice,'definition':definition}
             if output.get('when'):
                 applies=evaluate_condition(output['when'],policy_context,stage='export')
                 if applies is not True:
@@ -343,6 +355,7 @@ class ExportPlanner:
             elif output['type']=='pdf_bundle' and len({(entry['scheme_id'],entry['revision_id']) for entry in context['entries']})>1 and 'cross_scheme_pdf' not in status.get('render_features',[]):add('PRINT_COMPONENT_UPDATE_REQUIRED','跨方案合并 PDF，需要更新打印导出组件。')
             elif output['type']=='docx' and output['payee_mode']!='none' and context.get('payee') is None and 'incomplete_payee' not in status.get('render_features',[]):add('PRINT_COMPONENT_UPDATE_REQUIRED','缺少收款信息时生成文档，需要更新打印导出组件。')
             elif output.get('pdf',{}).get('skip_blank_inspection_tails') and 'skip_blank_inspection_tails' not in status.get('pdf_features',[]):add('PRINT_COMPONENT_UPDATE_REQUIRED','剔除查验单空白尾页需要更新打印导出组件。')
+            elif (output.get('pdf',{}).get('page_layout') or 'preserve')!='preserve' and 'page_layout' not in status.get('pdf_features',[]):add('PRINT_COMPONENT_UPDATE_REQUIRED','调整 PDF 页面拼版需要更新打印导出组件。')
         if template:
             try:
                 from tidoc_print.template_validation import validate_template
@@ -422,6 +435,11 @@ class ExportPlanner:
         if output_ids is None and options.get("output_ids") is not None:
             output_ids=options["output_ids"]
         loaded=self._load_entries(entry_ids)
+        default_page_layout=None
+        if loaded and all(entry.get('invoice_type')=='railway' for entry,_ in loaded):
+            from .printing import component_status
+            if 'page_layout' in (component_status(self.data_root.components_dir).get('pdf_features') or []):
+                default_page_layout='a4_landscape_4'
         profiles={profile['id']:profile for profile in self.profiles.list()}
         by_revision={}
         for entry,definition in loaded:
@@ -442,7 +460,7 @@ class ExportPlanner:
                 enabled=declared['id'] in configured_defaults if configured_defaults is not None else declared.get('default_selected',False)
                 if selected_for_binding is not None and declared['id'] not in selected_for_binding or selected_for_binding is None and not enabled:continue
                 selected_any=True
-                output=self._effective_output(declared,definition,binding_options)
+                output=self._effective_output(declared,definition,binding_options,default_page_layout=default_page_layout)
                 subgroup={}
                 group_by=output.get('group_by') or []
                 references=json.dumps(output,ensure_ascii=False)
@@ -465,7 +483,7 @@ class ExportPlanner:
                         entry=deepcopy(entry)
                         entry['batch']={'id':'','name':'未进批次（本次导出）','notes':'','fields':deepcopy(temporary_batch)}
                     batch_settings=(entry.get('batch') or {}).get('output_settings')
-                    entry_output=self._effective_output(declared,definition,binding_options,batch_settings)
+                    entry_output=self._effective_output(declared,definition,binding_options,batch_settings,default_page_layout=default_page_layout)
                     explicit_payee=(options.get('payee_ids_by_binding') or {}).get(binding_key,(options.get('payee_ids_by_revision') or {}).get(revision,options.get('payee_id'))) if entry_output['payee_mode']=='single' else None
                     payee=self.adapters.payees.resolve(sid,profile_id=entry.get('profile_id'),payee_id=explicit_payee,batch_id=entry.get('batch_id'),mode=entry_output['payee_mode'])
                     projected=project_entry(entry,profiles.get(entry.get('profile_id')),definition)
@@ -532,6 +550,15 @@ class ExportPlanner:
                 p=Path(generic_filename);generic_filename=safe_name(p.stem,max_len=95)+'_'+group_id[:8]+p.suffix
             used.add(generic_filename.casefold())
             files.append({'group_id':group_id,'output':output,'context':context,'filename':generic_filename,'resources':resources})
+            from .export_context import project_railway
+
+            railway_entries = [
+                {'id': entry['id'], 'invoice_type': 'railway', 'railway': project_railway(entry)}
+                for entry in raw if entry.get('invoice_type') == 'railway'
+            ]
+            if railway_entries:
+                # Core-only supplement; keep the installed printer's context v1 intact.
+                files[-1]['railway_entries'] = railway_entries
             groups.append({'group_id':group_id,'scheme_id':None,'title':None,'batch':None,'payee':None,'entry_ids':entry_ids,'output_id':output['id'],'filename':files[-1]['filename'],'totals':context['totals']})
         for generic_output in (GENERIC_MATERIALS,*MATERIAL_PDF_OUTPUTS):
             recognized.add(generic_output['id'])
@@ -542,7 +569,7 @@ class ExportPlanner:
                 subjects.setdefault(title_key(projected['title'],entry['id']),[]).append(entry)
             for subject,raw in subjects.items():
                 raw=[{**entry,'extension_values':{},'batch':({**entry['batch'],'fields':{}} if entry.get('batch') else None)} for entry in raw]
-                output=self._effective_output(generic_output,{},options)
+                output=self._effective_output(generic_output,{},options,default_page_layout=default_page_layout)
                 roles=list(dict.fromkeys(['invoice']+[(att.get('role_id') or ROLE_TYPES.get(att.get('type'),'other')) for entry in raw for att in entry.get('attachments',[])]))
                 if generic_output['id']==GENERIC_MATERIALS['id']:output['pdf']['include_roles']=roles
                 context=build_export_context(raw,output=output,profiles=profiles,options={key:value for key,value in options.items() if key in ('date','sort_by','numbering','image_layout','content_order')})
@@ -661,8 +688,10 @@ class ExportPlanner:
             if core_count:self._set_progress(job_id,'rendering_core',0,core_count,message=progress_message('rendering_core',core_types))
             for item in job['snapshot']['files']:
                 check();kind=item['output']['type'];path=staging/item['filename']
-                if kind=='xlsx':write_xlsx(item['context'],item['output'],path)
-                elif kind=='attachment_zip':write_attachment_zip(item['context'],item['output'],item.get('resources') or [],path,self.root)
+                if kind=='xlsx':write_xlsx(item['context'],item['output'],path,
+                                          railway_entries=item.get('railway_entries'))
+                elif kind=='attachment_zip':write_attachment_zip(item['context'],item['output'],item.get('resources') or [],path,self.root,
+                                                                railway_entries=item.get('railway_entries'))
                 else:print_files.append(item)
                 if kind in ('xlsx','attachment_zip'):
                     core_completed+=1

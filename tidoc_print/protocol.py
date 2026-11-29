@@ -15,6 +15,9 @@ from . import __version__, missing_dependencies
 
 LEGACY_SCHEME = 'builtin_adapters/org.bitfsae.reimbursement/scheme.json'
 LEGACY_TEMPLATES = ('templates/报账说明模板.docx', 'templates/验收单模板.docx')
+# PDF 页面拼版档位：preserve 保留原页面；其余按 A4 方向与每张页数拼版。
+PAGE_LAYOUTS = ('preserve', 'a4_portrait_1', 'a4_portrait_2', 'a4_portrait_4',
+                'a4_landscape_1', 'a4_landscape_2', 'a4_landscape_4')
 
 
 class ProtocolError(ValueError):
@@ -53,7 +56,7 @@ def capabilities():
             legacy_available = False
     docx = schema_available and catalog_available and not any(name in missing for name in ('docx','docxtpl','jinja2'))
     pdf = schema_available and not any(name in missing for name in ('pypdf','PIL','reportlab'))
-    return {'component':'tidoc_print','version':__version__,'ipc_versions':(([1] if legacy_available else [])+[2]) if schema_available else [],'context_versions':[1] if schema_available else [], 'render_features':(['incomplete_payee'] if docx else []) + (['cross_scheme_pdf'] if pdf else []), 'renderers':(['docx'] if docx else []) + (['pdf_bundle'] if pdf else []), 'pdf_features':(['skip_blank_inspection_tails'] if pdf else []), 'adapter_capabilities':(['output.docx.v1'] if docx else []) + (['output.pdf.v1'] if pdf else []), 'missing':missing, 'limits':{'timeout_seconds':120,'context_bytes':16*1024*1024,'loop_depth':3},'cancel':True}
+    return {'component':'tidoc_print','version':__version__,'ipc_versions':(([1] if legacy_available else [])+[2]) if schema_available else [],'context_versions':[1] if schema_available else [], 'render_features':(['incomplete_payee'] if docx else []) + (['cross_scheme_pdf'] if pdf else []), 'renderers':(['docx'] if docx else []) + (['pdf_bundle'] if pdf else []), 'pdf_features':(['skip_blank_inspection_tails', 'page_layout'] if pdf else []), 'adapter_capabilities':(['output.docx.v1'] if docx else []) + (['output.pdf.v1'] if pdf else []), 'missing':missing, 'limits':{'timeout_seconds':120,'context_bytes':16*1024*1024,'loop_depth':3},'cancel':True}
 
 
 def _safe_relative(value):
@@ -120,6 +123,9 @@ def validate_request(request):
             raise ProtocolError('打印组件只接收 Word 和材料 PDF')
         if not isinstance((output.get('pdf') or {}).get('skip_blank_inspection_tails',False),bool):
             raise ProtocolError('剔除查验单空白尾页选项应为开关。')
+        page_layout = (output.get('pdf') or {}).get('page_layout', 'preserve')
+        if page_layout not in PAGE_LAYOUTS:
+            raise ProtocolError('PDF 页面拼版选项无效。')
         context = item.get('context')
         if not isinstance(context,dict):raise ProtocolError('模板上下文必须为 JSON 对象')
         try:

@@ -30,6 +30,8 @@ from .models import (
     FIELD_CONFLICT,
     FIELD_MISSING,
     FIELD_VERIFIED,
+    INVOICE_TYPE_RAILWAY,
+    RAILWAY_FIELDS,
     TOTAL_SOURCE_DERIVED,
     TOTAL_SOURCE_LABEL,
     TOTAL_SOURCE_MAX_AMOUNT,
@@ -40,6 +42,17 @@ from .models import (
     ParsedItem,
 )
 from .money import d, money, parse_amount
+from .railway import (
+    MAX_RAILWAY_XML_BYTES,
+    REPRINTED_RAILWAY_PDF_ERROR,
+    extract_railway_from_pdf_path,
+    is_railway_xbrl,
+    looks_like_reprinted_railway_pdf,
+    parse_railway_xbrl_root,
+    parse_railway_xml,
+    safe_parse_xml_file,
+    xml_rate_percent,
+)
 
 
 def clean_item_name(name: str) -> str:
@@ -54,19 +67,10 @@ def _child_text(elem: ET.Element, tag: str) -> str:
 
 # --------------------------------------------------------------------------- XML
 
-def _xml_rate_percent(text: str) -> Decimal | None:
-    """XML 里的税率写成小数（0.130000），统一成百分数 13；已经是百分数的原样保留。"""
-    rate = parse_amount(text.rstrip("%"))
-    if rate is None or rate < 0:
-        return None
-    percent = rate * 100 if rate <= 1 and "%" not in text else rate
-    return Decimal(format(percent.normalize(), "f"))
+_xml_rate_percent = xml_rate_percent
 
 
-def parse_xml(path: str | Path) -> ParsedInvoice:
-    path = Path(path)
-    root = ET.parse(path).getroot()
-
+def _parse_general_xml_root(root: ET.Element) -> ParsedInvoice:
     # 总额和合计字段用严格转换：缺失或读不出来就是缺失，不能悄悄变成 0。
     total_text = _child_text(root, "TotalTax-includedAmount")
     total = parse_amount(total_text)
@@ -124,6 +128,16 @@ def parse_xml(path: str | Path) -> ParsedInvoice:
         last = item
 
     return invoice
+
+
+def parse_xml(path: str | Path) -> ParsedInvoice:
+    path = Path(path)
+    root = safe_parse_xml_file(path, max_bytes=16 * 1024 * 1024)
+    if is_railway_xbrl(root):
+        if path.stat().st_size > MAX_RAILWAY_XML_BYTES:
+            raise ValueError("XML 文件体积超出安全限制。")
+        return parse_railway_xbrl_root(root, source="xml")
+    return _parse_general_xml_root(root)
 
 
 # --------------------------------------------------------------------------- PDF
@@ -1194,7 +1208,13 @@ def _parse_columnar_pdf_items(lines: list[str]) -> list[ParsedItem]:
 
 def parse_pdf(path: str | Path, context=None) -> ParsedInvoice:
     path = Path(path)
+    if path.exists():
+        railway_invoice = extract_railway_from_pdf_path(path)
+        if railway_invoice is not None:
+            return railway_invoice
     text = _pdf_text(path)
+    if looks_like_reprinted_railway_pdf(text):
+        raise ValueError(REPRINTED_RAILWAY_PDF_ERROR)
     invoice = _parse_invoice_text(text, source="pdf", context=context)
     layout_text = layout_invoice = layout_parties = None
     positioned_layout = False
@@ -1675,11 +1695,17 @@ def _cross_check_pdf(invoice: ParsedInvoice, path, context) -> None:
     """Keep XML authoritative and report disagreements with the supplied PDF."""
     try:
         pdf = parse_pdf(path, context=context)
-    except (OSError, ValueError, PyPdfError, DependencyError):
-        invoice.source_warnings.append("随附 PDF 无法读取，尚未与 XML 核对，请检查发票文件。")
+    except (OSError, ValueError, PyPdfError, DependencyError) as exc:
+        if invoice.invoice_type == INVOICE_TYPE_RAILWAY and "缺少原始票据信息" in str(exc):
+            invoice.source_warnings.append("随附铁路 PDF 缺少原始票据信息，尚未与 XML 核对，请检查发票文件。")
+        else:
+            invoice.source_warnings.append("随附 PDF 无法读取，尚未与 XML 核对，请检查发票文件。")
         return
-    if not pdf.invoice_no and not pdf.seller and pdf.total_present is False:
+    if not pdf.invoice_no and not pdf.seller and not pdf.railway and pdf.total_present is False:
         invoice.source_warnings.append("随附 PDF 未能读出发票内容，尚未与 XML 核对，请对照原件检查。")
+        return
+    if invoice.invoice_type != pdf.invoice_type:
+        invoice.source_warnings.append("随附 PDF 与 XML 的发票类型不一致，尚未与 XML 核对，请检查发票文件。")
         return
     for name in ("invoice_no", "invoice_date", "seller", "seller_tax_id", "buyer_name", "buyer_tax_id", "total"):
         xml_value = str(getattr(invoice, name))
@@ -1689,7 +1715,10 @@ def _cross_check_pdf(invoice: ParsedInvoice, path, context) -> None:
                 continue
             same = money(invoice.total) == money(pdf.total)
         else:
-            if not xml_value or not pdf_value:
+            if invoice.invoice_type == INVOICE_TYPE_RAILWAY:
+                if not xml_value and not pdf_value:
+                    continue
+            elif not xml_value or not pdf_value:
                 continue
             same = compact_text(xml_value) == compact_text(pdf_value)
         flags = _tax_id_flags(xml_value) if name.endswith("tax_id") else ()
@@ -1699,26 +1728,43 @@ def _cross_check_pdf(invoice: ParsedInvoice, path, context) -> None:
             FIELD_AGREE if same else FIELD_CONFLICT, xml_value,
             {"xml": xml_value, "pdf": pdf_value}, basis="xml", flags=flags,
         )
+    if invoice.invoice_type == INVOICE_TYPE_RAILWAY:
+        for key in RAILWAY_FIELDS:
+            xml_val = invoice.railway.get(key, "")
+            pdf_val = pdf.railway.get(key, "")
+            if (xml_val or pdf_val) and compact_text(xml_val) != compact_text(pdf_val):
+                invoice.source_warnings.append("随附 PDF 与 XML 中的铁路客票信息不一致，请核对。")
+                break
 
 
 def parse_invoice_files(xml_path: str | Path | None = None, pdf_path: str | Path | None = None, context=None) -> ParsedInvoice:
     """给定 XML / PDF 路径（可只给其一），返回最优解析结果。
 
-    两类 XML：
-    - 电子发票 XML（根节点含 EIid/SellerName/...）走 parse_xml，结构化可靠。
+    三类 XML：
+    - 铁路电子客票 XBRL XML（含 rai 命名空间）走 parse_railway_xbrl_root。
+    - 电子发票 XML（根节点含 EIid/SellerName/...）走 _parse_general_xml_root，结构化可靠。
     - Aspose 从 PDF 转出来的版面 XML（Glyphs/Text 流）走 parse_aspose_xml，是 PDF 文本流的替代。
-    自动识别：检测根节点的标签名决定走哪条。
+    自动识别：检测根节点的命名空间或标签名决定走哪条。
     """
     if xml_path:
-        root = ET.parse(xml_path).getroot()
+        xml_file = Path(xml_path)
+        root = safe_parse_xml_file(xml_file, max_bytes=16 * 1024 * 1024)
+        if is_railway_xbrl(root):
+            if xml_file.stat().st_size > MAX_RAILWAY_XML_BYTES:
+                raise ValueError("XML 文件体积超出安全限制。")
+            invoice = parse_railway_xbrl_root(root, source="xml")
+            if pdf_path:
+                invoice.source = "xml+pdf"
+                _cross_check_pdf(invoice, pdf_path, context)
+            return invoice
         if _is_electronic_invoice_xml(root):
-            invoice = parse_xml(xml_path)
+            invoice = _parse_general_xml_root(root)
             if pdf_path:
                 invoice.source = "xml+pdf"
                 _cross_check_pdf(invoice, pdf_path, context)
             return invoice
         # 否则当作 Aspose 版面 XML
-        invoice = parse_aspose_xml(xml_path, context=context)
+        invoice = parse_aspose_xml(xml_file, context=context)
         if pdf_path:
             invoice.source = "aspose-xml+pdf"
         return invoice

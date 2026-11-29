@@ -19,7 +19,7 @@ from pathlib import Path
 from pypdf.errors import DependencyError, PyPdfError
 
 from ..db.attachments import TYPE_INVOICE_PDF, TYPE_INVOICE_XML
-from ..db.entries import EntryRepo
+from ..db.entries import EntryRepo, is_railway_entry
 from ..db.ocr_results import OcrRepo
 from ..engine.money import d, money
 from ..ocr_normalization import normalize_invoice_data
@@ -355,6 +355,7 @@ def plan_entry_update(
 ) -> dict:
     """计算 OCR 结果与条目当前值的差异及处理决策（不落库，可重复计算）。"""
     source = str(entry.get("source") or "")
+    railway_authoritative = is_railway_entry(entry)
     # XML 不一定是创建条目时的来源：常见流程是先导 PDF，之后再补官方 XML。
     # 因此以当前是否存在 XML 附件为准；没有附件信息时回退到 source 字段。
     # source 里出现 xml 不一定代表官方电子 XML（aspose-xml 只是 PDF 版面兜底），
@@ -363,14 +364,16 @@ def plan_entry_update(
         source in {"xml", "xml+pdf"}
         if xml_authoritative is None
         else bool(xml_authoritative)
-    )
+    ) or railway_authoritative
     closure_pass = bool(normalized.get("closure_pass"))
 
     field_rows = []
     for field in COMPARED_FIELDS:
         local = str(entry.get(field) or "").strip()
         ocr = str(normalized.get(field) or "").strip()
-        if _value_same(field, local, ocr):
+        if railway_authoritative:
+            action = "same" if _value_same(field, local, ocr) else "local_preferred"
+        elif _value_same(field, local, ocr):
             action = "same"
         elif not ocr:
             action = "ocr_empty"
@@ -393,7 +396,7 @@ def plan_entry_update(
         entry.get("items") or [], normalized.get("items") or []
     )
     items_differ = item_update_kind != "same"
-    items_action = "same" if item_update_kind == "same" else "pending"
+    items_action = "same" if item_update_kind == "same" or railway_authoritative else "pending"
 
     pending = [row["field"] for row in field_rows if row["action"] == "pending"]
     if items_action == "pending":
@@ -497,6 +500,9 @@ def run_ocr_for_entries(
         entry = entries_repo.get(entry_id)
         if not entry:
             skipped.append({"entry_id": entry_id, "reason": "条目不存在"})
+            continue
+        if is_railway_entry(entry):
+            skipped.append({"entry_id": entry_id, "reason": "铁路电子客票无需调用阿里云 OCR"})
             continue
         attachments = entry.get("attachments") or []
         pdf = next((a for a in attachments if a["type"] == TYPE_INVOICE_PDF), None)
@@ -663,8 +669,8 @@ def result_view(
     view["latest"] = latest
     view["plan"] = plan_entry_update(
         entry, normalized, human_modified,
-        # 有发票附件时按附件判断；旧库没有任何发票附件时退回 source 字段。
-        xml_authoritative=has_xml if has_invoice_attachment else None,
+        # 铁路客票与有发票附件的条目按内嵌结构化权威数据保护；旧库无发票附件时退回 source 字段。
+        xml_authoritative=True if is_railway_entry(entry) else (has_xml if has_invoice_attachment else None),
     )
     view["ocr_items"] = normalized.get("items") or []
     view["normalized"] = normalized
@@ -768,11 +774,13 @@ def _infer_legacy_applied_changes(
 
 
 def _xml_flag(entry: dict) -> bool | None:
-    """判断条目是否以 XML 为权威来源；列表与详情两种条目形态都兼容。
+    """判断条目是否以 XML 或铁路内嵌数据为权威来源；列表与详情两种条目形态都兼容。
 
     返回 None 表示没有任何发票附件，回退到 source 字段判断
     （见 plan_entry_update 的回退逻辑）。
     """
+    if is_railway_entry(entry):
+        return True
     attachments = entry.get("attachments")
     if attachments is not None:
         types = {a["type"] for a in attachments}
@@ -836,6 +844,8 @@ def sync_ocr_states(
 
 def apply_ocr_field(entries_repo: EntryRepo, ocr_repo: OcrRepo, entry_id: str, field: str) -> dict:
     """用户在详情里采用某个 OCR 字段值。"""
+    if is_railway_entry(entries_repo.get(entry_id)):
+        raise ValueError("铁路电子客票使用原票数据，无需采用阿里云识别结果。")
     latest = ocr_repo.latest(entry_id)
     if not latest:
         raise ValueError("该条目还没有阿里云识别结果。")
@@ -867,6 +877,8 @@ def apply_ocr_field(entries_repo: EntryRepo, ocr_repo: OcrRepo, entry_id: str, f
 
 def apply_ocr_items(entries_repo: EntryRepo, ocr_repo: OcrRepo, entry_id: str) -> dict:
     """用户在详情里采用整套阿里云明细。"""
+    if is_railway_entry(entries_repo.get(entry_id)):
+        raise ValueError("铁路电子客票使用原票数据，无需采用阿里云识别结果。")
     latest = ocr_repo.latest(entry_id)
     if not latest:
         raise ValueError("该条目还没有阿里云识别结果。")

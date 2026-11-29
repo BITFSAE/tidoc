@@ -10,7 +10,7 @@ import pytest
 SOURCE = Path(__file__).resolve().parents[1] / "tidoc/web/app.js"
 
 
-def run_selection(script):
+def run_selection(script, *, railway=False):
     node = shutil.which("node")
     if not node:
         pytest.skip("需要 Node 执行前端源码")
@@ -43,7 +43,7 @@ const sandbox = {document, assert, makeNode, setTimeout, clearTimeout, console, 
   window: {matchMedia: () => ({}), addEventListener() {}},
 };
 vm.createContext(sandbox);
-for (const name of ['qr-ticket.js', 'bindle-ui.js', 'payment-ai-ui.js', 'app.js']) {
+for (const name of ['qr-ticket.js', 'bindle-ui.js', 'payment-ai-ui.js', ...(process.argv[3] === 'railway' ? ['railway-ui.js'] : []), 'app.js']) {
   vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), name), 'utf8'), sandbox, {filename: name});
 }
 vm.runInContext(`
@@ -57,7 +57,7 @@ vm.runInContext(`
 `, sandbox);
 vm.runInContext(process.argv[2], sandbox);
 """
-    result = subprocess.run([node, "-e", harness, str(SOURCE), script],
+    result = subprocess.run([node, "-e", harness, str(SOURCE), script, "railway" if railway else ""],
                             capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr
 
@@ -83,13 +83,16 @@ def test_repeated_select_all_does_not_revisit_cards_and_updates_the_action():
     run_selection(r"""
 State.selected.add('filtered-out');
 selectAllVisible();
-assert.equal(State.selected.size, 2000);
-assert.equal(State.selected.has('filtered-out'), false);
+assert.equal(State.selected.size, 2001);
+assert.equal(State.selected.has('filtered-out'), true);
+assert.equal(document.querySelector('#selCount').textContent, '已选 2001（筛选外 1）');
 assert.equal(document.querySelector('#selectAllBtn').label.textContent, '取消全选');
 resetReads();
 selectAllVisible();
 assert.equal(readCount(), 0);
 toggleSelectAllVisible();
+assert.deepEqual([...State.selected], ['filtered-out']);
+clearEntrySelection();
 assert.equal(State.selected.size, 0);
 assert.equal(document.querySelector('#selectAllBtn').label.textContent, '全选');
 """)

@@ -51,6 +51,8 @@ const Api = (() => {
 
   return {
     ready: waitReady,
+    railwayFilterOptions: (filters = {}) => call('railway_filter_options', filters),
+    scopeFilterOptions: (filters = {}) => call('scope_filter_options', filters),
     listSchemes: (includeDisabled=false) => call('list_schemes',includeDisabled),
     schemeDetails: (id=null) => call('scheme_details',id),
     schemeRevisionHistory: (id) => call('scheme_revision_history',id),

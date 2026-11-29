@@ -22,7 +22,7 @@
         ".jpg",
         ".jpeg"
       ],
-      "min_count": 1,
+      "min_count": 0,
       "max_count": null,
       "order": 1,
       "quick_action": true,

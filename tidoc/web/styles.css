@@ -886,7 +886,7 @@ html[data-scrollbars="classic"] .stats.is-scrollable { padding-bottom: 4px; marg
 .entry-list[data-density="compact"] .entry-inline-actions { display: none; }
 .entry-list[data-density="compact"] .entry-inline-actions.with-detail { display: grid; }
 .entry-list[data-density="compact"] .entry-inline-actions.with-detail > :not(.entry-detail-action) { display: none; }
-.entry-list[data-density="compact"] .entry-inline-actions.with-detail .entry-detail-action { width: 100%; margin-top: 5px; }
+.entry-list[data-density="compact"] .entry-inline-actions.with-detail .entry-detail-action { width: 100%; margin-top: 5px; grid-column: 1 / -1; }
 .entry-list[data-density="compact"] .entry-total { font-size: 15px; }
 .entry-list[data-density="compact"] .entry-paid { display: none; }
 .entry-list[data-density="compact"] .badge { padding: 1px 6px; }
@@ -904,6 +904,8 @@ html[data-scrollbars="classic"] .stats.is-scrollable { padding-bottom: 4px; marg
   border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; cursor: pointer;
   min-width: 0;
+  /* 卡片自己的宽度决定详情按钮写「详情」还是「打开详情」；用卡片作容器，按钮文字不会反过来撑宽查询。 */
+  container-type: inline-size; container-name: entrycard;
 }
 /* 长列表只排版和绘制视口附近的卡片；auto 会记住已渲染过的真实高度。
    只在 Chromium（Windows 的 WebView2）上启用：macOS 的 WebKit 在卡片重新进入视口时有
@@ -977,11 +979,17 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .entry-paid.muted { color: var(--ink-faint); font-style: italic; }
 .entry-detail-action { width: 100%; margin-top: 5px; }
 .entry-inline-actions { display: grid; grid-template-columns: repeat(2, minmax(42px, 1fr)); gap: 4px; }
+.entry-inline-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 .entry-inline-actions .entry-detail-action { width: auto; margin-top: 0; }
+.detail-label-short { display: none; }
+@container entrycard (max-width: 640px) {
+  .detail-label-full { display: none; }
+  .detail-label-short { display: inline; }
+}
 .entry-inline-actions button, .entry-detail-action {
   border: 1px solid var(--line); background: var(--panel-raised); color: var(--ink-soft);
   border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 500; cursor: pointer;
-  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
   transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-press) var(--ease-out);
 }
 .entry-inline-actions button:active, .entry-detail-action:active { transform: scale(0.965); }
@@ -1328,17 +1336,31 @@ input[type="date"] { color: var(--ink-soft); }
 .modal-head .modal-subhead { font-size: 12px; color: var(--ink-soft); margin-top: 2px; line-height: 1.45; }
 .modal-body { min-height: 0; padding: 18px 20px; overflow-y: auto; overscroll-behavior: contain; font-size: 13.5px; line-height: 1.55; }
 .modal-foot { padding: 12px 20px; border-top: 1px solid var(--line-soft); display: flex; align-items: center; justify-content: flex-end; gap: 8px; background: var(--panel-chrome); }
-.modal-close {
+.modal-head-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.modal-head-action, .modal-close {
   border: none; background: transparent; cursor: pointer; color: var(--ink-faint);
   width: 30px; height: 30px; flex: 0 0 30px; padding: 0; border-radius: 7px;
   display: grid; place-items: center; line-height: 0;
   transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-press) var(--ease-out);
 }
-.modal-close svg { display: block; width: 15px; height: 15px; }
-.modal-close:hover { background: var(--surface-hover); color: var(--ink); }
-.modal-close:active { transform: scale(0.94); }
-.modal-close:focus-visible { outline: 2px solid var(--primary-ring-strong); outline-offset: 1px; }
-.modal-title-row { min-width: 0; display: flex; align-items: center; gap: 10px; }
+.modal-head-action svg, .modal-close svg { display: block; width: 15px; height: 15px; }
+.modal-head-action:hover, .modal-close:hover { background: var(--surface-hover); color: var(--ink); }
+.modal-head-action:hover { color: var(--primary); }
+.modal-head-action:disabled { opacity: .34; cursor: default; pointer-events: none; }
+.modal-head-action:active, .modal-close:active { transform: scale(0.94); }
+.modal-head-action:focus-visible, .modal-close:focus-visible { outline: 2px solid var(--primary-ring-strong); outline-offset: 1px; }
+.modal-title-row { min-width: 0; flex: 1 1 auto; display: flex; align-items: center; gap: 10px; }
+.detail-nav {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 0 2px; border-radius: 8px;
+  background: var(--paper-2); border: 1px solid var(--line-soft);
+}
+.detail-nav .modal-head-action { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 6px; }
+.detail-nav-pos {
+  min-width: 36px; text-align: center; padding: 0 4px;
+  font-size: 11.5px; font-weight: 600; color: var(--ink-soft);
+  font-variant-numeric: tabular-nums; user-select: none; white-space: nowrap;
+}
 .modal-title-copy { min-width: 0; display: flex; flex-direction: column; }
 .title-chip.lg { font-size: 12px; padding: 3px 11px; }
 
@@ -3013,4 +3035,54 @@ details.settings-block { padding-top:0; padding-bottom:0; }
 @media (max-width: 720px) {
   .hub-batch-detail-row { grid-template-columns: 1fr; gap: 4px; }
   .hub-batch-detail-row-actions { justify-content: flex-start; }
+}
+
+/* 铁路信息沿用发票列表的同一套表面：开票日期、乘车日期和金额各自独立。 */
+.railway-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; }
+.railway-filter-label { color: var(--ink-soft); font-size: 11px; font-weight: 600; }
+.railway-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; color: var(--ink-soft); font-size: 11px; }
+.railway-filter > span { white-space: nowrap; }
+.railway-filter .select-trigger { min-height: 30px; height: 30px; padding: 0 8px; font-size: 12px; min-width: 68px; max-width: 155px; }
+.railway-filter.is-filtered .select-trigger { background: var(--primary-soft); border-color: var(--primary-line); color: var(--univ-ink); }
+.railway-filter input { min-height: 30px; height: 30px; padding: 0 6px; font-size: 12px; }
+.railway-date-range input { width: 128px; }
+.railway-extra-filters { display: flex; align-items: center; }
+.railway-extra-filters input { width: 110px; }
+#railwayGroupControl { margin-left: auto; background: transparent; box-shadow: none; border-color: transparent; }
+#railwayGroupControl:focus-within { border-color: var(--primary); }
+.railway-kind { display: inline-flex; align-items: center; white-space: nowrap; font-size: 10px; font-weight: 600; color: var(--ink-soft); background: var(--paper-2); padding: 2px 6px; border-radius: 4px; }
+.railway-kind.is-refund { color: var(--ink); }
+.railway-card-facts { gap: 4px 10px; }
+.railway-card-facts > span { white-space: nowrap; }
+.railway-passenger { display: inline-flex; gap: 4px; min-width: 0; max-width: 100%; }
+.railway-passenger b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.railway-number { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.railway-card-note { margin-top: 5px; min-width: 0; display: flex; }
+.railway-detail-summary { padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.railway-detail-route { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.railway-detail-route h3 { margin: 0; font-size: 20px; font-weight: 650; line-height: 1.4; }
+.railway-detail-amount { display: grid; grid-template-columns: auto auto; align-items: center; gap: 10px; flex-shrink: 0; font-size: 12px; color: var(--ink-soft); }
+.railway-detail-amount [data-locked] { font-size: 22px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.railway-detail-amount .locked-val { cursor: text; padding: 2px 4px; border-radius: 4px; }
+.railway-detail-amount .locked-val:hover { background: var(--surface-hover); }
+.railway-detail-amount .locked-input { display: none; width: 120px; }
+.railway-detail-amount .locked-editing .locked-val { display: none; }
+.railway-detail-amount .locked-editing .locked-input { display: block; }
+.railway-detail-facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 12px; color: var(--ink-soft); font-size: 12px; }
+.railway-detail-facts b { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.railway-fee-note { margin: 10px 0 0; font-size: 12px; color: var(--ink-soft); }
+@media (max-width: 760px) {
+  .railway-filters { gap: 6px 10px; }
+  .railway-filter-label { width: 100%; }
+  .railway-date-range { flex-wrap: wrap; }
+  .railway-detail-route { align-items: start; gap: 12px; }
+  .railway-detail-route h3 { font-size: 17px; }
+  .railway-detail-amount { grid-template-columns: auto; gap: 2px; text-align: right; }
+  .railway-detail-amount [data-locked] { font-size: 19px; }
+  .railway-detail-facts { gap: 7px 14px; }
+}
+.railway-owner { margin-bottom: 14px; }
+@media (max-width: 760px) {
+  /* 分组下拉常驻，窄屏时让统计单独占一行，避免和分组、选择栏挤在一起。 */
+  .content-head .content-summary { flex-basis: 100%; }
 }

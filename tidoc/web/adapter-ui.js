@@ -1131,6 +1131,18 @@ const AdapterUI = (() => {
         }
       };
       const supportsSkipTails = component.pdf_features?.includes('skip_blank_inspection_tails');
+      const supportsPageLayout = component.pdf_features?.includes('page_layout');
+      const allRailway = !!entries.length && entries.every(entry => entry.invoice_type === 'railway');
+      const anyRailway = entries.some(entry => entry.invoice_type === 'railway');
+      const PDF_PAGE_LAYOUT_OPTS = [
+        ['preserve', '原尺寸（每页 1 张）'],
+        ['a4_landscape_1', 'A4 横版 · 每页 1 张'],
+        ['a4_landscape_2', 'A4 横版 · 每页 2 张'],
+        ['a4_landscape_4', 'A4 横版 · 每页 4 张'],
+        ['a4_portrait_1', 'A4 竖版 · 每页 1 张'],
+        ['a4_portrait_2', 'A4 竖版 · 每页 2 张'],
+        ['a4_portrait_4', 'A4 竖版 · 每页 4 张'],
+      ];
       const outputRow = (output, binding, checked, definition = null, spec = {}) => {
         const supported = canRender(output.type);
         const label = spec.label || output.label;
@@ -1168,11 +1180,27 @@ const AdapterUI = (() => {
             if (next.binding) input.dataset.outputBinding = next.binding; else delete input.dataset.outputBinding;
             row.title = outputDescription(next.output, next.definition);
             modeRow.title = row.title;
+            if (info.pageLayoutInput && !info.pageLayoutCustomized) {
+              info.pageLayoutInput.value = next.output.pdf?.page_layout || (allRailway ? 'a4_landscape_4' : 'preserve');
+            }
           });
           const control = el('div', 'settings-row-control'); control.append(mode); modeRow.append(control);
           extra.append(modeRow);
         }
         const includesInspection = (output.pdf?.roles || output.pdf?.include_roles || ['inspection_pdf']).includes('inspection_pdf');
+        if (output.type === 'pdf_bundle' && supportsPageLayout && (anyRailway || (output.pdf?.page_layout && output.pdf.page_layout !== 'preserve') || spec.alternatives?.some(choice => choice.output?.pdf?.page_layout && choice.output.pdf.page_layout !== 'preserve'))) {
+          const layoutRow = el('label', 'settings-row export-output-mode');
+          layoutRow.append(el('span', 'settings-row-copy', '<b>PDF 页面拼版</b>'));
+          const layoutSelect = el('select');
+          layoutSelect.setAttribute('aria-label', label + '的页面拼版');
+          layoutSelect.innerHTML = PDF_PAGE_LAYOUT_OPTS.map(([val, text]) => `<option value="${esc(val)}">${esc(text)}</option>`).join('');
+          layoutSelect.value = output.pdf?.page_layout || (allRailway ? 'a4_landscape_4' : 'preserve');
+          layoutSelect.addEventListener('change', () => { info.pageLayoutCustomized = true; });
+          const layoutControl = el('div', 'settings-row-control'); layoutControl.append(layoutSelect); layoutRow.append(layoutControl);
+          extra.append(layoutRow);
+          info.pageLayoutInput = layoutSelect;
+          info.pageLayoutHolder = layoutRow;
+        }
         if (output.type === 'pdf_bundle' && (includesInspection || spec.alternatives?.length)) {
           const suffix = meta.size;
           const holder = el('div', 'export-pdf-options');
@@ -1305,6 +1333,7 @@ const AdapterUI = (() => {
         for (const [input, info] of meta) {
           if (info.extraHolder) info.extraHolder.hidden = !input.checked;
           if (info.skipTailsHolder) info.skipTailsHolder.hidden = !input.checked || !(info.output.pdf?.roles || info.output.pdf?.include_roles || ['inspection_pdf']).includes('inspection_pdf');
+          if (info.pageLayoutHolder) info.pageLayoutHolder.hidden = !input.checked;
         }
         adjust.hidden = !adjustForms.some(f => f.groups.some(g => !g.holder.hidden)) && ![...meta].some(([input, info]) => input.checked && info.extraHolder);
         run.disabled = !on.length || checking || generating;
@@ -1328,10 +1357,15 @@ const AdapterUI = (() => {
             (binding ? (outputOptions[binding] ||= {}) : genericOutputOptions)[output.id] = configured;
           }
         }
-        for (const [input, { output, binding, skipTailsInput }] of meta) {
-          if (!skipTailsInput) continue;
+        for (const [input, { output, binding, skipTailsInput, pageLayoutInput }] of meta) {
+          if (!skipTailsInput && !pageLayoutInput) continue;
           const owner = binding ? (outputOptions[binding] ||= {}) : genericOutputOptions;
-          ((owner[output.id] ||= {}).pdf ||= {}).skip_blank_inspection_tails = input.checked && skipTailsInput.checked;
+          if (skipTailsInput) {
+            ((owner[output.id] ||= {}).pdf ||= {}).skip_blank_inspection_tails = input.checked && skipTailsInput.checked;
+          }
+          if (pageLayoutInput && input.checked) {
+            ((owner[output.id] ||= {}).pdf ||= {}).page_layout = pageLayoutInput.value;
+          }
         }
         return {
           date: $('[data-export-date]', body).value, payee_id: payeeSelect.value || null, output_options_by_binding: outputOptions,

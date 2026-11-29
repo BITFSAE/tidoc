@@ -255,6 +255,7 @@
     "invoice.seller": "text",
     "invoice.title_id": "text",
     "invoice.total": "money",
+    "invoice.type": "text",
     "payee": "object",
     "payee.account_number": "text",
     "payee.account_type": "select",

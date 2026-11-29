@@ -7,7 +7,9 @@ import os
 import re
 import stat
 import tempfile
+import threading
 import zipfile
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
@@ -72,9 +74,35 @@ def _read_source(path):
     else: problems.append(_diag('SOURCE_NOT_FOUND','适配包路径不存在。',str(p)))
     return files,problems
 
+_SCHEMA_VALIDATOR_CACHE_MAXSIZE = 32
+_SCHEMA_VALIDATOR_CACHE_LOCK = threading.Lock()
+_SCHEMA_VALIDATOR_CACHE: OrderedDict[bytes, Draft202012Validator] = OrderedDict()
+
+
+def _get_schema_validator(schema_path: Path) -> Draft202012Validator:
+    raw = schema_path.read_bytes()
+    digest = hashlib.sha256(raw).digest()
+    with _SCHEMA_VALIDATOR_CACHE_LOCK:
+        validator = _SCHEMA_VALIDATOR_CACHE.get(digest)
+        if validator is not None:
+            _SCHEMA_VALIDATOR_CACHE.move_to_end(digest)
+            return validator
+    schema = json.loads(raw.decode('utf-8'))
+    validator = Draft202012Validator(schema)
+    with _SCHEMA_VALIDATOR_CACHE_LOCK:
+        existing = _SCHEMA_VALIDATOR_CACHE.get(digest)
+        if existing is not None:
+            _SCHEMA_VALIDATOR_CACHE.move_to_end(digest)
+            return existing
+        _SCHEMA_VALIDATOR_CACHE[digest] = validator
+        maxsize = max(0, int(_SCHEMA_VALIDATOR_CACHE_MAXSIZE))
+        while len(_SCHEMA_VALIDATOR_CACHE) > maxsize:
+            _SCHEMA_VALIDATOR_CACHE.popitem(last=False)
+        return validator
+
+
 def _schema_validate(name, data):
-    schema=json.loads((SCHEMA_DIR/JSON_FILES[name]).read_text(encoding='utf-8'))
-    validator=Draft202012Validator(schema)
+    validator = _get_schema_validator(SCHEMA_DIR / JSON_FILES[name])
     return [_diag('SCHEMA_INVALID',e.message,name,'/'+ '/'.join(map(str,e.absolute_path))) for e in sorted(validator.iter_errors(data),key=lambda x:list(map(str,x.absolute_path)))]
 
 def _check_docx(path, data):

@@ -372,3 +372,150 @@ def test_declared_materials_only_cover_roles_the_package_configures():
     assert minimal.definition['declared_materials'] == ['invoice']
     injected = {role['id'] for role in minimal.definition['materials']}
     assert {'invoice', 'payment_screenshot', 'physical_image', 'inspection_pdf'} <= injected
+
+
+def test_schema_validate_reuses_compiled_validator_for_identical_schema(monkeypatch):
+    import tidoc.adapters.loader as loader
+
+    with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+        loader._SCHEMA_VALIDATOR_CACHE.clear()
+
+    real_validator_cls = loader.Draft202012Validator
+    constructed = []
+
+    def counting_validator(schema, *args, **kwargs):
+        constructed.append(schema)
+        return real_validator_cls(schema, *args, **kwargs)
+
+    monkeypatch.setattr(loader, 'Draft202012Validator', counting_validator)
+    manifest = json.loads((ROOT / 'examples' / 'adapters' / 'minimal' / 'manifest.json').read_text('utf-8'))
+
+    assert loader._schema_validate('manifest.json', manifest) == []
+    assert loader._schema_validate('manifest.json', manifest) == []
+    assert loader._schema_validate('manifest.json', manifest) == []
+    assert len(constructed) == 1
+
+
+def test_schema_validate_same_path_schema_update_does_not_use_stale_validator(monkeypatch, tmp_path):
+    import tidoc.adapters.loader as loader
+
+    with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+        loader._SCHEMA_VALIDATOR_CACHE.clear()
+
+    schema_path = tmp_path / 'manifest.schema.json'
+    schema_v1 = {
+        '$schema': 'https://json-schema.org/draft/2020-12/schema',
+        'type': 'object',
+        'required': ['code'],
+        'properties': {'code': {'type': 'string', 'minLength': 1}},
+        'additionalProperties': False,
+    }
+    # Same byte length as schema_v1 (minLength 1 -> 5) to ensure content-hash detects in-place edits.
+    schema_v2 = {
+        '$schema': 'https://json-schema.org/draft/2020-12/schema',
+        'type': 'object',
+        'required': ['code'],
+        'properties': {'code': {'type': 'string', 'minLength': 5}},
+        'additionalProperties': False,
+    }
+    raw_v1 = json.dumps(schema_v1)
+    raw_v2 = json.dumps(schema_v2)
+    assert len(raw_v1) == len(raw_v2)
+
+    monkeypatch.setattr(loader, 'SCHEMA_DIR', tmp_path)
+    schema_path.write_text(raw_v1, encoding='utf-8')
+    assert loader._schema_validate('manifest.json', {'code': 'ab'}) == []
+
+    schema_path.write_text(raw_v2, encoding='utf-8')
+    diagnostics = loader._schema_validate('manifest.json', {'code': 'ab'})
+    assert len(diagnostics) == 1
+    assert diagnostics[0]['code'] == 'SCHEMA_INVALID'
+    assert diagnostics[0]['location'] == '/code'
+
+
+def test_schema_validate_valid_then_invalid_preserves_errors_and_paths():
+    from jsonschema import Draft202012Validator
+    import tidoc.adapters.loader as loader
+
+    with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+        loader._SCHEMA_VALIDATOR_CACHE.clear()
+
+    valid_manifest = json.loads((ROOT / 'examples' / 'adapters' / 'minimal' / 'manifest.json').read_text('utf-8'))
+    assert loader._schema_validate('manifest.json', valid_manifest) == []
+
+    invalid_manifest = {
+        **valid_manifest,
+        'package_id': 123,
+        'requires': {'capabilities': 'not-a-list'},
+        'unexpected_field': True,
+    }
+    cached_diags = loader._schema_validate('manifest.json', invalid_manifest)
+
+    raw_schema = json.loads((loader.SCHEMA_DIR / loader.JSON_FILES['manifest.json']).read_text('utf-8'))
+    expected_validator = Draft202012Validator(raw_schema)
+    expected_diags = [
+        loader._diag('SCHEMA_INVALID', e.message, 'manifest.json', '/' + '/'.join(map(str, e.absolute_path)))
+        for e in sorted(expected_validator.iter_errors(invalid_manifest), key=lambda x: list(map(str, x.absolute_path)))
+    ]
+
+    assert cached_diags
+    assert cached_diags == expected_diags
+    assert {d['location'] for d in cached_diags} >= {'/package_id', '/requires/capabilities', '/'}
+
+
+def test_schema_validator_cache_is_bounded_lru(monkeypatch, tmp_path):
+    import tidoc.adapters.loader as loader
+
+    with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+        loader._SCHEMA_VALIDATOR_CACHE.clear()
+
+    monkeypatch.setattr(loader, 'SCHEMA_DIR', tmp_path)
+    monkeypatch.setattr(loader, '_SCHEMA_VALIDATOR_CACHE_MAXSIZE', 3)
+    schema_path = tmp_path / 'manifest.schema.json'
+
+    for min_len in range(1, 7):
+        schema = {
+            '$schema': 'https://json-schema.org/draft/2020-12/schema',
+            'type': 'object',
+            'properties': {'value': {'type': 'string', 'minLength': min_len}},
+        }
+        schema_path.write_text(json.dumps(schema), encoding='utf-8')
+        assert loader._schema_validate('manifest.json', {'value': 'x' * min_len}) == []
+        with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+            assert len(loader._SCHEMA_VALIDATOR_CACHE) <= 3
+
+    with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+        assert len(loader._SCHEMA_VALIDATOR_CACHE) == 3
+
+
+def test_schema_validate_is_thread_safe_under_concurrent_calls():
+    from concurrent.futures import ThreadPoolExecutor
+    import tidoc.adapters.loader as loader
+
+    with loader._SCHEMA_VALIDATOR_CACHE_LOCK:
+        loader._SCHEMA_VALIDATOR_CACHE.clear()
+
+    pkg = load_package(ROOT / 'examples' / 'adapters' / 'generic')
+    defn = pkg.definition
+    valid_manifest = defn['manifest']
+    invalid_manifest = {**valid_manifest, 'package_id': 999}
+    valid_scheme = defn['scheme']
+    invalid_scheme = {**valid_scheme, 'titles': 'bad-titles'}
+
+    def worker(idx: int):
+        for step in range(25):
+            if (idx + step) % 4 == 0:
+                assert loader._schema_validate('manifest.json', valid_manifest) == []
+            elif (idx + step) % 4 == 1:
+                diags = loader._schema_validate('manifest.json', invalid_manifest)
+                assert diags and diags[0]['code'] == 'SCHEMA_INVALID' and diags[0]['location'] == '/package_id'
+            elif (idx + step) % 4 == 2:
+                assert loader._schema_validate('scheme.json', valid_scheme) == []
+            else:
+                diags = loader._schema_validate('scheme.json', invalid_scheme)
+                assert diags and diags[0]['code'] == 'SCHEMA_INVALID' and diags[0]['location'] == '/titles'
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(worker, i) for i in range(8)]
+        for fut in futures:
+            fut.result()

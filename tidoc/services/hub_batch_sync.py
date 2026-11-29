@@ -2814,14 +2814,15 @@ class HubBatchSyncManager:
                             dict.fromkeys(pull_res.get("status_updated_entry_ids") or [])
                         )
                         applied_remote_snap_digests = dict(pull_res.get("remote_snapshot_digests") or {})
-                        applied_all = list(
-                            dict.fromkeys(
-                                applied_imported_entry_ids + applied_updated_entry_ids + applied_status_entry_ids
-                            )
+                        applied_content_ids = list(
+                            dict.fromkeys(applied_imported_entry_ids + applied_updated_entry_ids)
                         )
-                        if self._payment_ai_flags_getter is not None and applied_all:
+                        applied_all = list(
+                            dict.fromkeys(applied_content_ids + applied_status_entry_ids)
+                        )
+                        if self._payment_ai_flags_getter is not None and applied_content_ids:
                             avail, enabled = self._payment_ai_flags_getter()
-                            for eid in applied_all:
+                            for eid in applied_content_ids:
                                 if avail:
                                     entries_repo.refresh_payment_check(eid, remind_pending=enabled)
                                 elif entries_repo.has_imported_payment_recognition(eid):
@@ -3114,9 +3115,28 @@ class HubBatchSyncManager:
                     r_rev = int(rmeta.get("revision") or 0)
                     remote_snap_digest = str(rmeta.get("snapshot_digest") or "")
                     prev = entry_sync_states.get(eid)
+                    is_member_locked = rmeta.get("review_state") == "locked" and user_role != "admin"
                     if local_digest == remote_snap_digest and (
-                        prev is None or prev.get("bundle_digest") == b_digest
+                        prev is None or prev.get("bundle_digest") == b_digest or is_member_locked
                     ):
+                        # Metadata-only drift (e.g. bundle digest schema updates, profile
+                        # display changes, or check_message refreshes) cannot be pushed once
+                        # locked and must not report unuploaded local modifications.
+                        if (
+                            is_member_locked
+                            and prev is not None
+                            and (
+                                prev.get("bundle_digest") != b_digest
+                                or int(prev.get("remote_revision") or 0) != r_rev
+                            )
+                        ):
+                            updated_state = {
+                                "bundle_digest": b_digest,
+                                "remote_revision": r_rev,
+                            }
+                            if prev.get("imported_only"):
+                                updated_state["imported_only"] = True
+                            entry_sync_states[eid] = updated_state
                         unchanged_count += 1
                         if fp_info is not None and _file_stats_unchanged(fp_info.file_stats):
                             pending_cache_updates[eid] = _EntryFingerprintCacheRecord(

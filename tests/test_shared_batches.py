@@ -12,6 +12,7 @@ import pytest
 from tidoc.api import Api
 from tidoc.engine.models import ParsedInvoice
 from tidoc.services.entry_merge import build_entry_snapshot, load_exchange_bases, snapshot_digest
+from tidoc.services.hub_batch_sync import _read_batch_links, _write_batch_links
 from tidoc.services.hub_sync import HubClient, HubError
 from tidoc_hub.server import HubConfig, create_server
 
@@ -1073,3 +1074,78 @@ def test_stop_and_resume_batch_sync_preserves_progress(env, monkeypatch):
     info_done, _ = _wait_batch_settled(admin_api, local_batch)
     assert info_done["state"] == "synced"
     assert all(admin_api.entries.get(eid)["hub"]["remote_entry_id"] for eid in eids)
+
+
+def test_locked_entry_with_stale_bundle_digest_stays_synced_for_member(env):
+    base = env["base_url"]
+    admin_api: Api = env["admin_api"]
+    member_api: Api = env["member_a_api"]
+
+    assert admin_api.hub_connect_token(base, env["admin_token"])["ok"]
+    inv = admin_api.hub_create_invite("member", 5, 30)["data"]["invite"]["code"]
+    assert member_api.hub_join(base, inv, "王队员", "李汇总")["ok"]
+
+    admin_batch = admin_api.create_batch("审核不误报")["data"]["id"]
+    space_id = admin_api.hub_link_batch(batch_id=admin_batch, space_id="", auto_sync=False)["data"]["shared"]["space_id"]
+    member_batch = member_api.hub_link_batch(batch_id="", space_id=space_id, auto_sync=False)["data"]["batch_id"]
+
+    m_eid = member_api.entries.create(
+        env["member_a_pid"],
+        parsed=ParsedInvoice(invoice_no="26113000000088112233", seller="稳态器件店", total="89.40"),
+    )
+    member_api.add_entries_to_batch(member_batch, [m_eid])
+    assert member_api.hub_sync_batch(member_batch)["ok"]
+    _wait_batch_settled(member_api, member_batch)
+
+    assert admin_api.hub_sync_batch(admin_batch)["ok"]
+    _wait_batch_settled(admin_api, admin_batch)
+    a_eid = admin_api.get_batch(admin_batch)["data"]["entry_ids"][0]
+    assert admin_api.hub_review_entry(a_eid, "locked", "", push_local=False)["ok"]
+
+    # Member pulls the locked review state -> must settle to 'synced' cleanly.
+    assert member_api.hub_sync_batch(member_batch)["ok"]
+    info_locked, _ = _wait_batch_settled(member_api, member_batch)
+    assert info_locked["state"] == "synced"
+
+    # Simulate stale bundle_digest (e.g. upgrade from older client digest schema) and a stale
+    # suppressed locked entry, plus local metadata-only drift (check_message) with unchanged snapshot.
+    links, _ = _read_batch_links(member_api.db.conn)
+    rec = links[member_batch]
+    rec["entry_sync_states"][m_eid] = {
+        **rec["entry_sync_states"][m_eid],
+        "bundle_digest": "legacy-beta7-bundle-digest",
+    }
+    rec["suppressed_conflicts"] = {
+        m_eid: {
+            "bundle_digest": "legacy-beta7-bundle-digest",
+            "remote_revision": 2,
+            "reason": "locked",
+            "message": "条目已被审核锁定，本地修改未上传",
+        }
+    }
+    rec["last_state"] = "conflict"
+    rec["conflict_count"] = 1
+    _write_batch_links(member_api.db.conn, links, commit=True)
+    member_api.db.conn.execute(
+        "UPDATE entries SET check_status = 'warning', check_message = '付款提醒变更' WHERE id = ?",
+        (m_eid,),
+    )
+    member_api.db.conn.commit()
+    member_api._hub_sync_manager()._cache_invalidate_batch_locked(member_batch)
+
+    assert member_api.hub_sync_batch(member_batch)["ok"]
+    info_after, _ = _wait_batch_settled(member_api, member_batch)
+    assert info_after["state"] == "synced"
+    assert info_after["conflict_count"] == 0
+    rep = member_api.hub_batch_sync_report(member_batch)["data"]["report"]
+    assert rep["items"] == []
+    assert rep["unchanged_count"] == 1
+
+    # Real local content edit on the locked entry still reports 'locked'.
+    member_api.entries.update_field(m_eid, "notes", "锁定后真实修改", env["member_a_pid"])
+    assert member_api.hub_sync_batch(member_batch)["ok"]
+    info_edited, _ = _wait_batch_settled(member_api, member_batch)
+    assert info_edited["state"] == "conflict"
+    rep_edited = member_api.hub_batch_sync_report(member_batch)["data"]["report"]
+    assert len(rep_edited["items"]) == 1
+    assert rep_edited["items"][0]["status"] == "locked"

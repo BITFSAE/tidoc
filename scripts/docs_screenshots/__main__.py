@@ -30,13 +30,11 @@ tidoc/web 前端接到真实的 Api 上，再用无界面的 Chrome 或 Edge 按
 - status-views.png                            工具条、批次、状态视图和统计条
 - grouped-entries.png                         按报账人分组的通栏标题与批次统计
 - import-preview.png                          批量导入预览，含 XML+PDF、只有 PDF、付款截图和查验单
-- railway-groups.png                          按乘车人分组的铁路客票列表
-- railway-routes.png                          按城市方向分组的往返车票
-- railway-detail.png / railway-refund.png       铁路客票与退票费详情
 - hub-entries.png / hub-pull-preview.png       共享条目列表与拉取预览
 - hub-upload-stopped.png                      停止上传后的进度与继续操作
 
-`railway-routes-narrow.png`（740 像素窄窗）和 `railway-routes-dark.png`（深色主题）只用于视检，
+铁路客票截图（`railway-groups`、`railway-routes`、`railway-detail`、`railway-refund`）和
+`railway-routes-narrow.png`（740 像素窄窗）、`railway-routes-dark.png`（深色主题）只用于视检，
 默认不生成；需要时用 `--only` 指定，并用 `--out output/…` 放到不参与文档的目录。
 
 另生成 docs/public/og-image.png（1200×630，见 og.py），内容取自本次的深色主界面图。
@@ -137,16 +135,16 @@ SHOTS = [
     Shot("status-views", scene="status-views", kind="isolate", full_width=True),
     Shot("grouped-entries", scene="grouped-entries", lossless=True),
     Shot("import-preview", scene="import-preview", kind="dialog", expect_width=880, size=(1200, 1600)),
-    Shot("railway-groups", scene="railway-groups", size=(1200, 1000), lossless=True),
-    Shot("railway-routes", scene="railway-routes", size=(1200, 1000), lossless=True),
-    Shot("railway-detail", scene="railway-detail", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
-    Shot("railway-refund", scene="railway-refund", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
 ]
 
 # 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
 INSPECT_SHOTS = [
     *(Shot(f"detail-return-{mode}", scene=f"detail-return-{mode}", lossless=True)
       for mode in ("close", "next", "escape", "mask", "x", "refresh", "relist")),
+    Shot("railway-groups", scene="railway-groups", size=(1200, 1000), lossless=True),
+    Shot("railway-routes", scene="railway-routes", size=(1200, 1000), lossless=True),
+    Shot("railway-detail", scene="railway-detail", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
+    Shot("railway-refund", scene="railway-refund", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
     Shot("railway-routes-narrow", scene="railway-routes", size=(740, 1100), lossless=True),
     Shot("railway-routes-dark", "dark", scene="railway-routes", size=(1200, 1000), lossless=True),
 ]

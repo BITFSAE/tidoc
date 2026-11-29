@@ -29,7 +29,6 @@ const usageSidebar = [
       { text: '核对识别结果', link: '/guide/check' },
       { text: '筛选、标签与批次', link: '/guide/organize' },
       { text: '导出、打印与交接', link: '/guide/export' },
-      { text: '铁路电子客票', link: '/guide/railway' },
       { text: '设置与数据', link: '/guide/settings' }
     ]
   },

@@ -303,7 +303,9 @@ def test_selected_cards_use_a_quiet_wash_not_a_heavy_ring():
     # 选中另有一条左缘短竖线作形状线索，键盘焦点的光晕规则不能丢。
     bar=css.split('.entry-card.selected::before {',1)[1].split('}',1)[0]
     assert 'width: 3px' in bar and 'var(--primary)' in bar
-    assert '.entry-card.selected:focus-visible {' in css
+    for selector in ('.entry-card.selected:focus-visible', '.entry-card.selected.detail-return-focus:focus'):
+        focus = re.search(re.escape(selector) + r'[^{}]*\{([^}]+)\}', css)
+        assert focus and 'border-color: var(--primary)' in focus[1] and 'box-shadow:' in focus[1]
 
 
 def test_card_title_dot_has_distinct_colours_in_both_themes():

@@ -127,13 +127,30 @@ def make_server(work_dir, scene, sprite_titles, sprite_heights, sprite_width):
         else:
             ids = _seed_reviews(reviewer, member, member_profile, space_id, work_dir)
 
+        if scene == "hub-member-setup":
+            hub.db.create_user("示例队员", role="member", reviewer="示例审核人")
+            ids = [entry["id"] for entry in reviewer_api.entries.list()]
+        if scene == "hub-member-login":
+            member.hub_disconnect()
+        if scene == "hub-member-first-run":
+            member_api.db.close()
+            member_api = Api(str(work_dir / "fresh-device"))
+            backend = Backend(member_api)
+            backend.set_app_preference("tidoc.update.autoCheck", "0")
+            scheme = next(item for item in backend.list_schemes() if item["package_id"] == PACKAGE_ID)
+            backend.complete_adapter_setup(scheme["id"])
+
+        if scene == "hub-account-mismatch":
+            _, other_token = hub.db.create_user("示例队员", role="member")
+            member.hub_connect_token(hub_url, other_token)
+
         batch_id = ""
-        if scene in {"hub-batch-settings", "hub-shared-batch", "hub-batch-menu"}:
+        if scene in {"hub-batch-settings", "hub-shared-batch", "hub-batch-menu", "hub-account-mismatch", "hub-member-returned"}:
             batch_id = member.create_batch(SPACE_NAME, "", ids)["id"]
             member.hub_link_batch(batch_id, space_id, False)
 
         web = bridge.make_server(
-            member_api, sprite_titles, sprite_heights, sprite_width,
+            reviewer_api if scene == "hub-member-setup" else member_api, sprite_titles, sprite_heights, sprite_width,
             hub_shot={"spaceId": space_id, "entryIds": ids, "batchId": batch_id},
         )
         yield web

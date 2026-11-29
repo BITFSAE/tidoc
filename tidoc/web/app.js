@@ -1335,6 +1335,7 @@ function currentFilters() {
   else if (State.quickView === 'modified') f.modified_only = true;
   else if (State.quickView === 'ocr') f.ocr_recognized = true;
   else if (State.quickView === 'ocr_pending') f.ocr_pending = true;
+  else if (State.quickView === 'hub_needs_fix') f.hub_review_state = 'needs_fix';
 
   if (check) f.check_status = check;
   if (profile) f.profile_id = profile;
@@ -4620,7 +4621,7 @@ function openProfileManager(forceCreate) {
   function renderList() {
     const list = el('div', 'profile-list');
     if (!State.profiles.length) {
-      list.innerHTML = '<div class="hint">还没有报账人。</div>';
+      list.innerHTML = '<p class="empty-sub">还没有报账人。</p>';
       return list;
     }
     State.profiles.forEach((p) => {
@@ -4677,7 +4678,9 @@ function openProfileManager(forceCreate) {
     key: 'profiles',
     wide: true,
     body: wrap,
-    footer: [addBtn, mkBtn('关闭', 'ghost', () => m.close())],
+    footer: [...(forceCreate && !State.profiles.length ? [mkBtn('已有个人登录码，直接登录', 'ghost', () => {
+      m.close(); HubUI.openSettings();
+    })] : []), addBtn, mkBtn('关闭', 'ghost', () => m.close())],
   });
 }
 

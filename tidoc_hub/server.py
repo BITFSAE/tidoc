@@ -269,7 +269,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                     "api_version": 1,
                     "storage": self.server.store.mode,
                     "max_blob_bytes": self.server.config.max_blob_bytes,
-                    "features": ["batch_blob_upload", "incremental_push", "space_sync_state"],
+                    "features": ["batch_blob_upload", "incremental_push", "space_sync_state", "member_accounts"],
                 })
                 return
 
@@ -287,6 +287,15 @@ class _HubHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "token": token, "user": user})
                 return
 
+            if method == "POST" and rel_path == "/api/v1/login":
+                if not self.server.join_limiter.allow(self._client_ip()):
+                    self._send_error(429, "登录请求过于频繁，请稍后再试。", code="rate_limited")
+                    return
+                body = self._read_json()
+                user, token = self.server.db.login_member(body.get("name"), body.get("login_code"))
+                self._send_json(200, {"ok": True, "user": user, "token": token})
+                return
+
             if method == "GET" and rel_path == "/api/v1/me":
                 user = self._require_auth()
                 self._send_json(200, {"ok": True, "user": user})
@@ -297,7 +306,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                 user = self._require_auth()
                 include_archived = (qs.get("include_archived", ["0"])[0] == "1")
                 spaces = self.server.db.list_spaces(user, include_archived=include_archived)
-                self._send_json(200, {"ok": True, "spaces": spaces, "features": ["batch_blob_upload", "incremental_push", "space_sync_state"]})
+                self._send_json(200, {"ok": True, "spaces": spaces, "features": ["batch_blob_upload", "incremental_push", "space_sync_state", "member_accounts"]})
                 return
 
             if method == "POST" and rel_path == "/api/v1/spaces":
@@ -325,6 +334,22 @@ class _HubHandler(BaseHTTPRequestHandler):
                 return
 
             # Admin invites & users
+            if method == "POST" and rel_path == "/api/v1/admin/member-profiles":
+                admin = self._require_auth(admin=True)
+                body = self._read_json()
+                result = self.server.db.initialize_members(admin, body.get("profiles"), apply=body.get("apply") is True,
+                                                          operation_id=body.get("operation_id", ""))
+                self._send_json(200, {"ok": True, **result})
+                return
+
+            m_reset = re.fullmatch(r"/api/v1/admin/users/([a-zA-Z0-9_-]+)/login-code", rel_path)
+            if method == "POST" and m_reset:
+                admin = self._require_auth(admin=True)
+                self._read_json()
+                result = self.server.db.reset_member_code(admin, m_reset.group(1))
+                self._send_json(200, {"ok": True, **result})
+                return
+
             if method == "GET" and rel_path == "/api/v1/admin/invites":
                 self._require_auth(admin=True)
                 self._send_json(200, {"ok": True, "invites": self.server.db.list_invites()})

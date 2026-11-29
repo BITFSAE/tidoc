@@ -436,6 +436,55 @@ def test_same_field_conflict_preserves_values_and_stops_repush(env):
     assert admin_api.get_batch(admin_batch)["data"]["shared_batch"]["state"] == "synced"
 
 
+def test_copied_links_from_another_account_are_not_reported_as_synced(env):
+    from tidoc.services.hub_sync import upsert_hub_link
+
+    admin = env["admin_api"]
+    member = env["member_a_api"]
+    hub = env["hub"]
+    assert admin.hub_connect_token(env["base_url"], env["admin_token"])["ok"]
+    invite = admin.hub_create_invite("member", 1, 30)["data"]["invite"]["code"]
+    # Matching display names must not grant access to the original uploader's records.
+    assert member.hub_join(env["base_url"], invite, "李汇总", "队长")["ok"]
+    admin_batch = admin.create_batch("账号归属")["data"]["id"]
+    space = admin.hub_link_batch(admin_batch, "", False)["data"]["shared"]["space_id"]
+    member_batch = member.hub_link_batch("", space, False)["data"]["batch_id"]
+    parsed = ParsedInvoice(invoice_no="26999000000000000999", total="22.00")
+    source = admin.entries.create(env["admin_pid"], parsed=parsed)
+    admin.add_entries_to_batch(admin_batch, [source])
+    assert admin.hub_sync_batch(admin_batch)["ok"]
+    _wait_batch_settled(admin, admin_batch)
+    original_link = admin.entries.get(source)["hub"]
+    remote = admin._hub_client().get_space_entry(space, original_link["remote_entry_id"])
+    copied = member.entries.create(env["member_a_pid"], parsed=parsed)
+    member.add_entries_to_batch(member_batch, [copied])
+    upsert_hub_link(
+        member.db.conn, copied, server_url=env["base_url"], space_id=space,
+        space_name="账号归属", remote_entry=remote, synced_at="2026-11-29T12:00:00",
+    )
+    member.db.conn.commit()
+    assert admin.hub_review_entry(source, "needs_fix", "请补材料", push_local=False)["ok"]
+
+    hub.clear_requests()
+    generation = member.hub_sync_tick()["data"]["generation"]
+    for _ in range(2):
+        assert member.hub_sync_batch(member_batch)["ok"]
+        info, tick = _wait_batch_settled(member, member_batch)
+        assert info["state"] == "conflict"
+        assert info["conflict_count"] == 1
+        assert "审核状态未同步" in info["message"]
+        report = member.hub_batch_sync_report(member_batch)["data"]["report"]
+        assert report["counts"]["unchanged"] == 0
+        assert report["counts"]["remote_unavailable"] == 1
+        assert report["issue_count"] == 1
+        assert report["items"][0]["entry_id"] == copied
+        assert "原上传账号" in report["items"][0]["message"]
+        assert tick["generation"] == generation
+    assert member.entries.get(copied)["hub"]["remote_revision"] == original_link["remote_revision"]
+    assert not any(path.endswith("/push") for _, path in hub.snapshot_requests())
+    assert admin.entries.get(source)["hub"]["review_state"] == "needs_fix"
+
+
 def test_review_lock_withdraw_and_cross_account_isolation(env):
     hub: _TrackedHubServer = env["hub"]
     base = env["base_url"]

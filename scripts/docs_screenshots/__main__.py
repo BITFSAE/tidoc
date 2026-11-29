@@ -150,6 +150,13 @@ INSPECT_SHOTS = [
 ]
 
 HUB_SHOTS = [
+    Shot("hub-member-login", scene="hub-member-login", kind="dialog", expect_width=880, size=(1200, 1000)),
+    Shot("hub-member-first-run", scene="hub-member-first-run", kind="dialog", expect_width=880, size=(1200, 1000)),
+    Shot("hub-member-setup", scene="hub-member-setup", kind="dialog", expect_width=880, size=(1200, 1100)),
+    Shot("hub-member-setup-narrow", scene="hub-member-setup", kind="dialog", size=(740, 1100), full_width=True),
+    Shot("hub-member-returned", scene="hub-member-returned", lossless=True),
+    Shot("hub-account-mismatch", scene="hub-account-mismatch", lossless=True),
+    Shot("hub-account-mismatch-narrow", scene="hub-account-mismatch", size=(740, 1100), lossless=True),
     Shot("hub-batch-settings", scene="hub-batch-settings", kind="dialog", expect_width=460),
     Shot("hub-shared-batch", scene="hub-shared-batch", lossless=True),
     Shot("hub-batch-menu", scene="hub-batch-menu", kind="isolate", lossless=True),

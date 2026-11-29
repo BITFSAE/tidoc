@@ -27,10 +27,13 @@ from .entry_merge import build_entry_snapshot, record_exchange_base, snapshot_di
 HUB_CONFIG_META_KEY = "tidoc.hub.config"
 HUB_TOKEN_META_KEY = "tidoc.hub.token"
 HUB_BATCH_LINKS_META_KEY = "tidoc.hub.batchLinks"
+HUB_RECEIVE_IGNORED_META_KEY = "tidoc.hub.receiveIgnored"
 
 AUTO_SYNC_INTERVAL_SECONDS = 5.0
 MAX_AUTO_SYNC_BACKOFF_SECONDS = 60.0
 SELECTIVE_FETCH_LIMIT = 8
+MEMBER_DISCOVERY_TASK = "__member_discovery__"
+MEMBER_DISCOVERY_INTERVAL_SECONDS = 15.0
 
 
 def _now_iso() -> str:
@@ -103,6 +106,18 @@ def _meta_set(conn: sqlite3.Connection, key: str, value: str) -> None:
         "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (key, value),
     )
+
+
+def _receive_key(server_url, user_id, space_id):
+    return hashlib.sha256(json.dumps([server_url, user_id, space_id]).encode()).hexdigest()
+
+
+def _receive_ignored(conn):
+    try:
+        value = json.loads(_meta_get(conn, HUB_RECEIVE_IGNORED_META_KEY) or "[]")
+        return set(value) if isinstance(value, list) else set()
+    except (TypeError, ValueError):
+        return set()
 
 
 def _read_hub_credentials(conn: sqlite3.Connection) -> tuple[bool, str, str, str, str]:
@@ -342,6 +357,7 @@ def _bundle_sync_digest(
 
 
 _REPORT_STATUS_PRIORITY = {
+    "remote_unavailable": 0,
     "error": 0,
     "pull_conflict": 1,
     "conflict": 2,
@@ -359,6 +375,7 @@ _REPORT_STATUS_PRIORITY = {
     "withdrawn": 14,
 }
 _ATTENTION_REPORT_STATUSES = {
+    "remote_unavailable",
     "error",
     "pull_conflict",
     "conflict",
@@ -427,6 +444,7 @@ def _build_report_payload(
         "locked": 0,
         "duplicate": 0,
         "other_space": 0,
+        "remote_unavailable": 0,
         "space_closed": 0,
         "stopped": 0,
         "pending": 0,
@@ -545,6 +563,7 @@ def _build_shared_info(
         "progress": copy.deepcopy(rt.get("progress")) if (checking and rt.get("visible_syncing") and rt.get("progress")) else None,
         "issue_count": issue_count,
         "report_counts": report_counts,
+        "needs_fix_count": int(record.get("needs_fix_count") or 0),
     }
 
 
@@ -624,6 +643,8 @@ class HubBatchSyncManager:
         self._rerun_manual: dict[str, bool] = {}
         self._user_stop_requested: set[str] = set()
         self._runtime: dict[str, dict[str, Any]] = {}
+        self._discovery_due_at = 0.0
+        self._discovery_error = ""
 
     @property
     def generation(self) -> int:
@@ -742,6 +763,8 @@ class HubBatchSyncManager:
             _write_batch_links(conn, links, commit=True)
 
     def on_account_changed(self, conn: sqlite3.Connection, new_server_url: str, new_user_id: str) -> None:
+        self._discovery_due_at = 0.0
+        self._discovery_error = ""
         with self._lock:
             self._account_epoch += 1
             for bid in list(self._batch_epochs) + list(self._runtime):
@@ -995,6 +1018,10 @@ class HubBatchSyncManager:
             raise ValueError("请指定要解除关联的批次。")
         links, pruned = _read_batch_links(conn)
         removed = links.pop(bid, None)
+        if removed:
+            ignored = _receive_ignored(conn)
+            ignored.add(_receive_key(removed.get("server_url"), removed.get("user_id"), removed.get("space_id")))
+            _meta_set(conn, HUB_RECEIVE_IGNORED_META_KEY, json.dumps(sorted(ignored)))
         if removed is not None or pruned:
             _write_batch_links(conn, links, commit=True)
         with self._lock:
@@ -1023,6 +1050,7 @@ class HubBatchSyncManager:
             raise ValueError("该批次尚未关联共享批次。")
         connected, cur_url, cur_uid, _tok, _role = _read_hub_credentials(conn)
         flag = bool(enabled)
+        rec.pop("space_archived", None)
         if flag:
             if not connected or rec.get("server_url") != cur_url or rec.get("user_id") != cur_uid:
                 raise ValueError("当前未连接到该共享批次对应的账号，无法开启自动同步。")
@@ -1400,6 +1428,10 @@ class HubBatchSyncManager:
                 self._runtime.pop(bid, None)
 
             if connected:
+                cfg = json.loads(_meta_get(conn, HUB_CONFIG_META_KEY) or "{}")
+                if cfg.get("auto_receive_batches") and cfg.get("role") == "member" and now_mono >= self._discovery_due_at:
+                    if MEMBER_DISCOVERY_TASK not in self._queued_manual and self._running_batch != MEMBER_DISCOVERY_TASK:
+                        self._enqueue_locked(MEMBER_DISCOVERY_TASK, manual=False)
                 for bid, rec in links.items():
                     batch_info = existing.get(bid)
                     if not batch_info or batch_info["archived"]:
@@ -1430,7 +1462,10 @@ class HubBatchSyncManager:
                     runtime=self._runtime.get(bid),
                 )
             gen = self._generation
-        return {"batches": batches_out, "generation": gen}
+        result = {"batches": batches_out, "generation": gen}
+        if connected and cfg.get("auto_receive_batches"):
+            result["discovery_error"] = self._discovery_error
+        return result
 
     def link_batch(
         self,
@@ -1581,6 +1616,9 @@ class HubBatchSyncManager:
             record["other_space_count"] = other_cnt
             record["other_space_names"] = other_names
             links[target_bid] = record
+            ignored = _receive_ignored(conn)
+            ignored.discard(_receive_key(cur_url, cur_uid, resolved_sid))
+            _meta_set(conn, HUB_RECEIVE_IGNORED_META_KEY, json.dumps(sorted(ignored)))
             _write_batch_links(conn, links, commit=True)
 
         with self._lock:
@@ -1615,6 +1653,7 @@ class HubBatchSyncManager:
                 batch_id, force_manual = self._queue.popleft()
                 self._queued_manual.pop(batch_id, None)
                 self._running_batch = batch_id
+                task_epoch = self._account_epoch
                 rt = self._runtime.setdefault(batch_id, {})
                 rt["queued"] = False
                 rt["running"] = True
@@ -1624,9 +1663,18 @@ class HubBatchSyncManager:
                     rt["message"] = "正在同步…"
 
             try:
-                self._run_sync_task(batch_id, force_manual=force_manual)
+                if batch_id == MEMBER_DISCOVERY_TASK:
+                    self._run_member_discovery()
+                else:
+                    self._run_sync_task(batch_id, force_manual=force_manual)
             except Exception as exc:  # noqa: BLE001
-                self._record_worker_error(batch_id, f"同步异常：{exc}")
+                if batch_id == MEMBER_DISCOVERY_TASK:
+                    with self._lock:
+                        if task_epoch == self._account_epoch:
+                            self._discovery_error = f"接收共享批次失败：{exc}"
+                            self._discovery_due_at = time.monotonic() + MAX_AUTO_SYNC_BACKOFF_SECONDS
+                else:
+                    self._record_worker_error(batch_id, f"同步异常：{exc}")
             finally:
                 with self._lock:
                     self._running_batch = ""
@@ -1641,6 +1689,68 @@ class HubBatchSyncManager:
                             rt["visible_syncing"] = False
                     if rerun is not None and not self._stop_event.is_set():
                         self._enqueue_locked(batch_id, manual=rerun)
+
+    def _run_member_discovery(self):
+        worker_db, adapters, _entries, _attachments, _batches = self._open_worker_repos()
+        try:
+            conn = worker_db.conn
+            connected, url, uid, token, role = _read_hub_credentials(conn)
+            cfg = json.loads(_meta_get(conn, HUB_CONFIG_META_KEY) or "{}")
+            if not connected or role != "member" or not cfg.get("auto_receive_batches"):
+                return
+            with self._lock:
+                epoch = self._account_epoch
+            client = self._get_worker_client(url, token)
+            spaces = client.list_spaces(include_archived=False)
+            new_batches = []
+            with worker_db.transaction():
+                live_cfg = json.loads(_meta_get(conn, HUB_CONFIG_META_KEY) or "{}")
+                with self._lock:
+                    if self._stop_event.is_set() or epoch != self._account_epoch:
+                        return
+                    if _read_hub_credentials(conn)[1:4] != (url, uid, token) or not live_cfg.get("auto_receive_batches"):
+                        return
+                    links, _ = _read_batch_links(conn)
+                    ignored = _receive_ignored(conn)
+                    known = {rec.get("space_id"): bid for bid, rec in links.items() if rec.get("server_url") == url and rec.get("user_id") == uid}
+                    for space in spaces:
+                        existing_bid = known.get(space["id"])
+                        if existing_bid:
+                            rec = links[existing_bid]
+                            local = conn.execute("SELECT archived FROM batches WHERE id=?", (existing_bid,)).fetchone()
+                            if rec.get("auto_received") and rec.get("space_archived") and local and not local["archived"]:
+                                rec.update(auto_sync=True, space_archived=False, last_state="manual", last_message="等待接收材料")
+                                new_batches.append(existing_bid)
+                            continue
+                        if (not int(space.get("entry_count") or 0)
+                                or _receive_key(url, uid, space["id"]) in ignored):
+                            continue
+                        bid, now = uuid.uuid4().hex, _now_iso()
+                        try:
+                            scheme_id, revision_id = adapters.default_binding()
+                        except ValueError:
+                            scheme_id = revision_id = None
+                        conn.execute(
+                            "INSERT INTO batches(id,name,note,archived,created_at,updated_at,default_scheme_id,default_revision_id) VALUES(?,?,'',0,?,?,?,?)",
+                            (bid, space["name"], now, now, scheme_id, revision_id),
+                        )
+                        links[bid] = {"space_id": space["id"], "space_name": space["name"],
+                                      "server_url": url, "user_id": uid, "auto_sync": True,
+                                      "auto_received": True, "last_state": "manual", "last_message": "等待接收材料"}
+                        known[space["id"]] = bid
+                        new_batches.append(bid)
+                    if new_batches:
+                        _write_batch_links(conn, links, commit=False)
+            with self._lock:
+                if epoch == self._account_epoch:
+                    self._discovery_due_at = time.monotonic() + MEMBER_DISCOVERY_INTERVAL_SECONDS
+                    self._discovery_error = ""
+                    if new_batches:
+                        self.bump_generation()
+                        for bid in new_batches:
+                            self._enqueue_locked(bid, manual=False)
+        finally:
+            worker_db.close()
 
     def _open_worker_repos(self) -> tuple[_WorkerDatabase, AdapterService, EntryRepo, AttachmentRepo, BatchRepo]:
         worker_db = _WorkerDatabase(self._db_path)
@@ -1835,6 +1945,7 @@ class HubBatchSyncManager:
                     "auto_sync": False,
                     "last_state": "paused",
                     "last_message": msg,
+                    "space_archived": True,
                 },
             )
             with self._lock:
@@ -1980,6 +2091,9 @@ class HubBatchSyncManager:
                     r_rev = int((p_entry.get("hub_meta") or {}).get("revision") or 0)
                     if rid:
                         preview_meta_by_rid[rid] = _entry_display_fields(p_entry)
+                    archived_local = bool(matched_id and any(b.get("archived") for b in p_entry.get("existing_batches") or []))
+                    if rec.get("auto_received") and archived_local:
+                        action = "conflict"
                     if action == "unchanged" and not p_entry.get("hub_review_changed"):
                         continue
                     if action == "conflict":
@@ -1991,6 +2105,7 @@ class HubBatchSyncManager:
                             "remote_revision": r_rev,
                             "local_digest": ldigest,
                             "local_entry_id": matched_id,
+                            "message": "本机条目位于已归档批次，请核对共享变化后处理" if archived_local else "双方均有修改，需核对共享变化",
                         }
                         continue
                     if matched_id:
@@ -2027,7 +2142,7 @@ class HubBatchSyncManager:
                     try:
                         apply_opts = {
                             "batch_id": batch_id,
-                            "move_existing_entries": False,
+                            "move_existing_entries": bool(rec.get("auto_received") and user_role == "member"),
                             "selected_entry_indexes": auto_apply_indexes,
                         }
                         if pull_scheme_id:
@@ -2189,7 +2304,7 @@ class HubBatchSyncManager:
                     "remote_entry_id": str(conflict_rid),
                     **disp,
                     "status": "pull_conflict",
-                    "message": "双方均有修改，需核对共享变化",
+                    "message": str((pc_info or {}).get("message") or "双方均有修改，需核对共享变化"),
                 })
 
             batch_entry_rows = conn.execute(
@@ -2202,6 +2317,7 @@ class HubBatchSyncManager:
             locked_or_conflict_msgs: list[str] = []
             next_suppressed: dict[str, dict] = {}
             closed_space_pending = False
+            unavailable_count = 0
 
             for eid in batch_entry_ids:
                 if eid in pull_conflict_local_ids:
@@ -2269,7 +2385,25 @@ class HubBatchSyncManager:
                     rid = str(lnk["remote_entry_id"])
                     rmeta = remote_meta_by_id.get(rid)
                     if not rmeta:
-                        unchanged_count += 1
+                        # A member's listing excludes records uploaded by another account.
+                        # Cached links do not prove access, even when profile names match.
+                        other_account = (
+                            user_role != "admin"
+                            and lnk.get("owner_user_id")
+                            and lnk["owner_user_id"] != user_id
+                        )
+                        unavailable_count += 1
+                        report_items.append({
+                            "entry_id": eid,
+                            "remote_entry_id": rid,
+                            **disp,
+                            "status": "remote_unavailable",
+                            "message": (
+                                "由其他账号上传，请使用原上传账号连接。"
+                                if other_account else
+                                "请联系管理员核对共享记录是否仍存在，以及当前账号是否有权限。"
+                            ),
+                        })
                         continue
                     r_rev = int(rmeta.get("revision") or 0)
                     remote_snap_digest = str(rmeta.get("snapshot_digest") or "")
@@ -2633,7 +2767,7 @@ class HubBatchSyncManager:
         real_suppressed = {
             eid: item for eid, item in next_suppressed.items() if (item or {}).get("reason") != "other_space"
         }
-        conflict_count = len(new_pull_conflicts) + len(real_suppressed)
+        conflict_count = len(new_pull_conflicts) + len(real_suppressed) + unavailable_count
         other_space_count = len(other_space_suppressed)
         other_space_names = sorted(
             {
@@ -2666,6 +2800,8 @@ class HubBatchSyncManager:
                 stop_parts.append(f"{len(new_pull_conflicts)} 条待拉取核对")
             if real_suppressed:
                 stop_parts.append(f"{len(real_suppressed)} 条未上传（锁定或冲突）")
+            if unavailable_count:
+                stop_parts.append(f"{unavailable_count} 条共享记录无法读取，审核状态未同步，请查看明细核对账号")
             final_msg = f"已停止（{'；'.join(stop_parts)}）" if stop_parts else "已停止同步"
         elif conflict_count > 0:
             final_state = "conflict"
@@ -2674,6 +2810,8 @@ class HubBatchSyncManager:
                 conflict_parts.append(f"{len(new_pull_conflicts)} 条待拉取核对")
             if real_suppressed:
                 conflict_parts.append(f"{len(real_suppressed)} 条未上传（锁定或冲突）")
+            if unavailable_count:
+                conflict_parts.append(f"{unavailable_count} 条共享记录无法读取，审核状态未同步，请查看明细核对账号")
             if other_space_count:
                 conflict_parts.append(_format_other_space_message(other_space_count, other_space_names))
             final_msg = "；".join(parts + conflict_parts)
@@ -2689,6 +2827,8 @@ class HubBatchSyncManager:
 
         # If local_changed interrupted pull, don't cache remote_version so next tick retries pull cleanly.
         cached_version = "" if (local_changed_retry or pushed_count or stopped_early) else remote_version
+        if pushed_count:
+            self.bump_generation()
 
         self._commit_batch_meta(
             batch_id,
@@ -2713,6 +2853,7 @@ class HubBatchSyncManager:
                 "pull_conflicts": new_pull_conflicts,
                 "suppressed_conflicts": next_suppressed,
                 "last_report": report_payload,
+                "needs_fix_count": 0,  # Recomputed from committed local links below.
             },
         )
         with self._lock:
@@ -2787,6 +2928,18 @@ class HubBatchSyncManager:
                     existing_tomb = preserved_deleted.get(rid)
                     if existing_tomb is not None and int((existing_tomb or {}).get("revision") or 0) <= int(cleared_rev or 0):
                         preserved_deleted.pop(rid, None)
+            new_name = updates.get("space_name")
+            renamed = False
+            if cur.get("auto_received") and new_name and new_name != cur.get("space_name"):
+                renamed = conn.execute(
+                    "UPDATE batches SET name=?,updated_at=? WHERE id=? AND name=?",
+                    (new_name, _now_iso(), batch_id, cur.get("space_name")),
+                ).rowcount
+            if "needs_fix_count" in updates:
+                updates["needs_fix_count"] = conn.execute(
+                    "SELECT COUNT(*) FROM batch_entries b JOIN hub_entry_links h ON h.entry_id=b.entry_id WHERE b.batch_id=? AND h.server_url=? AND h.space_id=? AND h.review_state='needs_fix'",
+                    (batch_id, server_url, space_id),
+                ).fetchone()[0]
             cur.update(updates)
             if "auto_sync" not in updates:
                 cur["auto_sync"] = preserved_auto
@@ -2794,6 +2947,8 @@ class HubBatchSyncManager:
             links[batch_id] = cur
             _write_batch_links(conn, links, commit=False)
             conn.commit()
+            if renamed:
+                self.bump_generation()
             return True
         except Exception:
             try:

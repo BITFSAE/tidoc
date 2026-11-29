@@ -2950,6 +2950,14 @@ details.settings-block { padding-top:0; padding-bottom:0; }
 .hub-quick-create { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .hub-quick-create input { flex: 1; min-width: 140px; }
 .hub-admin-panel { margin-top: 12px; }
+.hub-member-table-wrap { overflow-x: auto; margin: 12px 0; }
+.hub-member-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.hub-member-table th, .hub-member-table td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); }
+.hub-member-table td:first-child { min-width: 100px; }
+.hub-member-table td:last-child { white-space: nowrap; }
+.hub-member-table small { display: block; color: var(--ink-soft); margin-top: 3px; }
+.hub-member-table select { width: 100%; min-width: 200px; max-width: 480px; }
+.hub-member-code { user-select: text; font-size: 18px; overflow-wrap: anywhere; }
 .hub-admin-list { display: flex; flex-direction: column; gap: 6px; }
 .hub-admin-row {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

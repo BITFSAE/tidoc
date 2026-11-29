@@ -20,9 +20,9 @@ let dialog, refreshed = 0, nextId = 0;
 const timers = new Map(), calls = [], notices = [];
 let settings = {connected: true, server_url: 'http://local.test', user_id: 'member', role: 'member'};
 let links = {}, tick = {batches: {}, generation: 0};
-function el() {
+function el(_tag, _className, html = '') {
   const children = new Map();
-  return {classList: {toggle() {}, add() {}, remove() {}}, disabled: false, checked: false, value: '', innerHTML: '',
+  return {classList: {toggle() {}, add() {}, remove() {}}, disabled: false, checked: false, value: '', innerHTML: html,
     textContent: '', appendChild() {}, focus() {}, addEventListener() {},
     querySelector(selector) {
       if (!children.has(selector)) children.set(selector, el());
@@ -124,6 +124,74 @@ assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /共�
 links.batch.state = 'conflict';
 await run('HubUI.refreshState()');
 assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /待核对/);
+""")
+
+
+def test_inaccessible_records_open_reasons_instead_of_an_empty_pull_preview():
+    run_hub(r"""
+links = {batch: {space_id: 'nov', state: 'conflict', conflict_count: 1, issue_count: 1,
+  report_counts: {remote_unavailable: 1}, message: '审核状态未同步'}};
+await run('HubUI.refreshState()');
+assert.match(barEl.innerHTML, /审核状态未同步/);
+assert.doesNotMatch(barEl.innerHTML, /data-hub-bar-changes/);
+await run("HubUI.openBatchChanges({id:'batch',name:'采购'})");
+assert.ok(calls.some(item => Array.isArray(item) && item[0] === 'report'));
+assert.equal(notices.length, 0);
+""")
+
+
+def test_personal_login_uses_existing_account_and_honors_receive_choice():
+    run_hub(r"""
+settings = {connected: false, default_url: 'http://local.test'};
+context.State.profiles = [{name: '示例成员'}];
+context.Api.hubLogin = async (...args) => {
+  calls.push(['login', ...args]);
+  settings = {connected: true, server_url: args[0], user_id: 'fixed-member', name: args[1],
+    role: 'member', auto_receive_batches: args[3]};
+  return {hub: settings};
+};
+await run('HubUI.openSettings()');
+assert.match(dialog.body.innerHTML, /个人登录码/);
+dialog.body.querySelector('[name="hubJoinMode"]:checked').value = 'login';
+dialog.body.querySelector('#hubServerUrl').value = 'http://local.test';
+dialog.body.querySelector('#hubLoginName').value = '示例成员';
+dialog.body.querySelector('#hubLoginCode').value = 'TD-TEST-CODE';
+dialog.body.querySelector('#hubLoginAutoReceive').checked = false;
+await dialog.body.querySelector('#hubConnectBtn').onclick();
+assert.deepEqual(calls[0], ['login', 'http://local.test', '示例成员', 'TD-TEST-CODE', false]);
+assert.equal(dialog.body.querySelector('#hubLoginCode').value, '');
+assert.match(dialog.body.innerHTML, /自动接收我的新共享批次/);
+assert.equal(refreshed, 1);
+assert.equal(notices.some(message => /不正确|失败/.test(message)), false);
+""")
+
+
+def test_member_initialization_requires_ambiguous_choice_and_exports_after_apply():
+    run_hub(r"""
+context.Api.hubInitializeMembers = async (apply, choices) => {
+  calls.push(['initialize', apply, choices]);
+  return apply ? {assigned_count: 3} : {profiles: [
+    {id: 'profile', name: '示例成员', reviewer: '审核人', user_id: '', entry_count: 3,
+      candidates: [{id: 'existing', name: '示例成员', created_at: '2026-01-01'}]},
+  ]};
+};
+await run('HubUI.openMemberSetup()');
+assert.match(dialog.body.innerHTML, /有同名账号，请选择/);
+assert.match(dialog.body.innerHTML, /查看、补材料和接收审核意见/);
+let choice = '';
+dialog.body.querySelectorAll = () => [{dataset: {memberProfile: 'profile'}, get value() {return choice;}}];
+await dialog.footer[1].onclick();
+assert.equal(calls.filter(item => item[0] === 'initialize').length, 1);
+assert.match(notices[0], /同名账号/);
+choice = 'existing';
+await dialog.footer[1].onclick();
+const apply = calls.find(item => item[0] === 'initialize' && item[1]);
+assert.equal(apply[2].profile, 'existing');
+assert.equal(dialog.title, '报账人账号已分配');
+context.Api.hubExportMemberAccounts = async () => ({path: '/fictional/member-accounts.xlsx', count: 1, missing_codes: 0});
+await dialog.footer[1].onclick();
+assert.equal(dialog.title, '账号表格已导出');
+assert.match(dialog.body.innerHTML, /表格含个人登录码/);
 """)
 
 

@@ -448,6 +448,16 @@ class HubClient:
     def sync_state(self, space_id: str) -> dict:
         return self._request_json("GET", f"/api/v1/spaces/{space_id}/sync-state")
 
+    def login_member(self, name: str, login_code: str) -> dict:
+        return self._request_json("POST", "/api/v1/login", {"name": name, "login_code": login_code})
+
+    def initialize_members(self, profiles: list[dict], *, apply: bool = False, operation_id: str = "") -> dict:
+        return self._request_json("POST", "/api/v1/admin/member-profiles",
+                                  {"profiles": profiles, "apply": apply, "operation_id": operation_id})
+
+    def reset_member_code(self, user_id: str) -> dict:
+        return self._request_json("POST", f"/api/v1/admin/users/{user_id}/login-code", {})
+
     def get_space_entry(self, space_id: str, entry_id: str) -> dict:
         res = self._request_json("GET", f"/api/v1/spaces/{space_id}/entries/{entry_id}")
         return res["entry"]
@@ -1066,6 +1076,8 @@ def preview_pull(
         review_changed = (
             str(local_review.get("review_state") or "") != hub_meta["review_state"]
             or str(local_review.get("review_note") or "") != hub_meta["review_note"]
+            or str(local_review.get("owner_user_id") or "") != hub_meta["owner_user_id"]
+            or int(local_review.get("remote_revision") or 0) != hub_meta["revision"]
         )
         entry["hub_review_changed"] = bool(matched_id and review_changed)
         source_adapter = entry.get("adapter") or {}

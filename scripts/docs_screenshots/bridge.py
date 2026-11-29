@@ -196,6 +196,50 @@ SHIM = """<script>(function () {
         until(function () { return document.querySelector("[data-hub-batch-mark]"); }, settle);
       });
     },
+    "hub-member-login": function () {
+      until(function () { return State.profiles.length; }, async function () {
+        await HubUI.openSettings();
+        until(function () { return document.querySelector("#hubLoginCode"); }, settle);
+      });
+    },
+    "hub-member-first-run": function () {
+      until(function () {
+        return Array.from(document.querySelectorAll(".modal-foot button")).some(function (b) {
+          return b.textContent === "已有个人登录码，直接登录";
+        });
+      }, settle);
+    },
+    "hub-member-setup": function () {
+      hubReady(async function () {
+        await HubUI.openMemberSetup();
+        until(function () { return document.querySelector("[data-member-profile]"); }, settle);
+      });
+    },
+    "hub-member-returned": function () {
+      hubReady(async function () {
+        await HubUI.refreshState();
+        await focusBatch(hubShot.batchId);
+        await HubUI.syncBatch(State.currentBatch);
+        until(function () {
+          return document.querySelector("[data-hub-needs-fix]") && State.entries.some(function (e) { return e.hub?.review_state === "needs_fix"; });
+        }, settle);
+      });
+    },
+    "hub-account-mismatch": function () {
+      hubReady(async function () {
+        await HubUI.refreshState();
+        await focusBatch(hubShot.batchId);
+        await HubUI.syncBatch(State.currentBatch);
+        until(function () {
+          return document.querySelector("#hubBatchBar")?.textContent.includes("审核状态未同步");
+        }, function () {
+          document.querySelector("[data-hub-bar-detail]")?.click();
+          until(function () {
+            return document.querySelector(".hub-batch-detail-row")?.textContent.includes("原上传账号");
+          }, settle);
+        });
+      });
+    },
     "hub-batch-menu": function () {
       hubReady(async function () {
         await HubUI.refreshState();

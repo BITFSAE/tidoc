@@ -779,6 +779,9 @@ class EntryRepo:
             where.append("e.scheme_id = ?"); params.append(filters["scheme_id"])
         if filters.get("profile_id"):
             where.append("profile_id = ?"); params.append(filters["profile_id"])
+        if filters.get("hub_review_state"):
+            where.append("EXISTS (SELECT 1 FROM hub_entry_links hr WHERE hr.entry_id=e.id AND hr.review_state=?)")
+            params.append(filters["hub_review_state"])
         if filters.get("status"):
             where.append("status = ?"); params.append(filters["status"])
         if filters.get("check_status"):

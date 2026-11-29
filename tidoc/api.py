@@ -1044,6 +1044,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         batch = self.batches.get(batch_id)
         if not batch:
             raise ValueError("批次不存在。")
+        self._hub_sync_manager().unlink_batch(self.db.conn, batch_id)
         if not delete_entries:
             self.batches.delete(batch_id)
             return {"deleted": batch_id, "deleted_entries": 0, "cleanup_warning": ""}

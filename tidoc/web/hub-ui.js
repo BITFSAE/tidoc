@@ -38,6 +38,7 @@ const HubUI = (() => {
     conflict: '待核对', partial: '部分未上传', error: '同步失败', paused: '已暂停', offline: '等待连接',
   };
   const REPORT_STATUS_META = {
+    remote_unavailable: { label: '无法同步', tone: 'warn' },
     error: { label: '失败', tone: 'error' },
     pull_conflict: { label: '待拉取核对', tone: 'warn' },
     conflict: { label: '版本冲突', tone: 'warn' },
@@ -128,7 +129,8 @@ const HubUI = (() => {
       ? ` ${Number(shared.conflict_count)}`
       : (status === 'partial' && Number(shared.other_space_count || 0) > 0 ? ` ${Number(shared.other_space_count)}` : '');
     const title = `共享批次 · ${shared.space_name || batch.name} · ${label}${shared.message ? `：${shared.message}` : ''}`;
-    return `<span class="batch-shared-mark is-${esc(status)}" data-hub-batch-mark="${esc(batch.id)}" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('cloud', 12)}${attention ? `<span>${esc(label)}${esc(countSuffix)}</span>` : ''}</span>`;
+    const returned = Number(shared.needs_fix_count || 0);
+    return `<span class="batch-shared-mark is-${esc(status)}" data-hub-batch-mark="${esc(batch.id)}" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('cloud', 12)}${attention ? `<span>${esc(label)}${esc(countSuffix)}</span>` : ''}${returned ? `<span class="hub-needs-fix">待修改 ${returned}</span>` : ''}</span>`;
   }
 
   function formatSyncTime(iso) {
@@ -210,12 +212,17 @@ const HubUI = (() => {
     const renderKey = JSON.stringify([
       batch.id, status, msgText, metaParts,
       !!shared.can_stop, !!shared.can_resume, !!shared.stopping,
+      Number(shared.needs_fix_count || 0), State.quickView,
       issueCount, isExpanded, isLoadingReport, cachedReport || null,
     ]);
     if (ds.renderKey === renderKey && bar.innerHTML) return;
     ds.renderKey = renderKey;
 
     let primaryActions = '';
+    if (Number(shared.needs_fix_count || 0) > 0 || State.quickView === 'hub_needs_fix') {
+      const selected = State.quickView === 'hub_needs_fix';
+      primaryActions += `<button type="button" class="btn small ghost" data-hub-needs-fix aria-pressed="${selected}">${selected ? '显示全部条目' : `待修改 ${Number(shared.needs_fix_count)}`}</button>`;
+    }
     if (shared.can_stop) {
       primaryActions += `<button type="button" class="btn small ghost" data-hub-bar-stop ${shared.stopping ? 'disabled' : ''}>${shared.stopping ? '停止中…' : '停止'}</button>`;
     } else if (shared.can_resume) {
@@ -223,7 +230,9 @@ const HubUI = (() => {
     } else if (status !== 'paused') {
       primaryActions += `<button type="button" class="btn small ghost" data-hub-bar-sync>${status === 'error' ? '重试同步' : '立即同步'}</button>`;
     }
-    if (status === 'conflict' || Number(shared.conflict_count || 0) > 0) {
+    const unavailableOnly = Number(shared.report_counts?.remote_unavailable || 0) > 0
+      && Number(shared.conflict_count || 0) === Number(shared.report_counts.remote_unavailable);
+    if (!unavailableOnly && (status === 'conflict' || Number(shared.conflict_count || 0) > 0)) {
       primaryActions += '<button type="button" class="btn small ghost" data-hub-bar-changes>核对变化</button>';
     }
     if (showDetailBtn) {
@@ -252,6 +261,7 @@ const HubUI = (() => {
           counts.locked ? `<span class="hub-batch-detail-chip is-warn">已锁定 ${counts.locked}</span>` : '',
           counts.duplicate ? `<span class="hub-batch-detail-chip is-error">重复发票 ${counts.duplicate}</span>` : '',
           counts.other_space ? `<span class="hub-batch-detail-chip is-warn">关联其他批次 ${counts.other_space}</span>` : '',
+          counts.remote_unavailable ? `<span class="hub-batch-detail-chip is-warn">无法读取 ${counts.remote_unavailable}</span>` : '',
           counts.stopped ? `<span class="hub-batch-detail-chip is-warn">已停止 ${counts.stopped}</span>` : '',
           counts.pending ? `<span class="hub-batch-detail-chip">未处理 ${counts.pending}</span>` : '',
           counts.error ? `<span class="hub-batch-detail-chip is-error">失败 ${counts.error}</span>` : '',
@@ -299,6 +309,9 @@ const HubUI = (() => {
     </div>${detailHtml}`;
 
     bar.querySelector('[data-hub-bar-stop]')?.addEventListener('click', () => stopBatchSync(batch));
+    bar.querySelector('[data-hub-needs-fix]')?.addEventListener('click', () => {
+      if (typeof setQuickView === 'function') setQuickView(State.quickView === 'hub_needs_fix' ? 'all' : 'hub_needs_fix');
+    });
     bar.querySelector('[data-hub-bar-resume]')?.addEventListener('click', () => syncBatch(batch));
     bar.querySelector('[data-hub-bar-sync]')?.addEventListener('click', () => syncBatch(batch));
     bar.querySelector('[data-hub-bar-changes]')?.addEventListener('click', () => openBatchChanges(batch));
@@ -359,7 +372,7 @@ const HubUI = (() => {
 
   function scheduleSync(delay = 2000) {
     if (syncTimer !== null || !state.connected) return;
-    const needed = manualSyncPending || Object.values(batchLinks).some((link) => link.auto_sync || link.state === 'syncing');
+    const needed = state.auto_receive_batches || manualSyncPending || Object.values(batchLinks).some((link) => link.auto_sync || link.state === 'syncing');
     if (!needed) return;
     syncTimer = setTimeout(() => { syncTimer = null; pollSync(); }, delay);
   }
@@ -375,6 +388,8 @@ const HubUI = (() => {
       const result = await Api.hubSyncTick();
       if (epoch !== sessionEpoch || !state.connected) return;
       batchLinks = result.batches || {};
+      const receiveStatus = typeof $ === 'function' ? $('#hubReceiveStatus') : null;
+      if (receiveStatus) receiveStatus.textContent = result.discovery_error || '';
       manualSyncPending = Object.values(batchLinks).some((link) => link.state === 'syncing');
       if (expandedReportBatchId) {
         const curExpanded = batchLinks[expandedReportBatchId];
@@ -393,6 +408,7 @@ const HubUI = (() => {
       paintBatchStates();
       if (Number(result.generation || 0) !== syncGeneration) {
         syncGeneration = Number(result.generation || 0);
+        if (typeof loadProfiles === 'function') await loadProfiles();
         await refreshEntries();
       }
     } catch (e) {
@@ -444,6 +460,11 @@ const HubUI = (() => {
   async function openBatchChanges(batch) {
     const shared = batchInfo(batch);
     if (!shared) return;
+    if (Number(shared.report_counts?.remote_unavailable || 0) > 0
+      && Number(shared.conflict_count || 0) === Number(shared.report_counts.remote_unavailable)) {
+      await openBatchReport(batch);
+      return;
+    }
     if (!Number(shared.conflict_count || 0) && Number(shared.other_space_count || 0) > 0) {
       await openBatchSharing(batch);
       return;
@@ -585,7 +606,7 @@ const HubUI = (() => {
       <div class="hub-detail-copy">
         <b>共享区 · ${esc(hub.space_name || '已关联')}</b>
         <span class="badge hub-${esc(hub.review_state || 'submitted')}">${esc(label)}</span>
-        ${hub.owner_name ? `<span class="hub-detail-meta">提交人 ${esc(hub.owner_name)}</span>` : ''}
+        ${hub.owner_name ? `<span class="hub-detail-meta">报账人 ${esc(hub.owner_name)}</span>` : ''}
         ${hub.review_note ? `<div class="hub-detail-note">审核意见：${esc(hub.review_note)}</div>` : ''}
       </div>
       <div class="hub-detail-actions">
@@ -702,7 +723,7 @@ const HubUI = (() => {
     const body = el('div', '', `
       <div class="form-row">
         <label for="hubEntrySearch">搜索条目</label>
-        <input id="hubEntrySearch" type="search" placeholder="发票号码、销售方、抬头或提交人" disabled>
+        <input id="hubEntrySearch" type="search" placeholder="发票号码、销售方、抬头或报账人" disabled>
       </div>
       <div class="hub-entry-meta" role="status"></div>
       <div class="hub-entry-results"></div>`);
@@ -718,7 +739,7 @@ const HubUI = (() => {
         : query ? `显示 ${rows.length} / ${entries.length} 条` : `共 ${entries.length} 条`;
       results.innerHTML = rows.length ? `
         <table class="items-table hub-entry-table" aria-label="共享条目">
-          <thead><tr><th scope="col">发票</th><th scope="col">提交人</th><th scope="col">金额</th><th scope="col">状态</th></tr></thead>
+          <thead><tr><th scope="col">发票</th><th scope="col">报账人</th><th scope="col">金额</th><th scope="col">状态</th></tr></thead>
           <tbody>${rows.map((entry) => `
             <tr>
               <td><b>${esc(entry.seller || entry.title || '未命名条目')}</b>
@@ -1126,6 +1147,65 @@ const HubUI = (() => {
     }
   }
 
+  async function exportMemberAccounts() {
+    try {
+      const result = await Api.hubExportMemberAccounts();
+      const body = el('div', '', `<p>已导出 ${Number(result.count)} 个账号。表格含个人登录码，请分别交给本人。</p>
+        ${result.missing_codes ? `<p class="hub-inline-note">有 ${Number(result.missing_codes)} 个账号的登录码未保存在本机。请从生成登录码的电脑导出，或在成员管理中重置。</p>` : ''}`);
+      let dialog;
+      dialog = modal({title: '账号表格已导出', body,
+        footer: [mkBtn('关闭', 'ghost', () => dialog.close()), mkBtn('打开表格', 'primary', () => Api.openPath(result.path))]});
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  function showMemberCode(name, code) {
+    const body = el('div', '', `<p>${esc(name)}的个人登录码</p><p class="mono hub-member-code">${esc(code)}</p>
+      <p class="hub-inline-note">换电脑和新增批次继续使用此码；已保存在本机管理员账号表中。</p>`);
+    let dialog;
+    dialog = modal({title: '个人登录码', body,
+      footer: [mkBtn('关闭', 'ghost', () => dialog.close()), mkBtn('导出账号表格', 'primary', () => exportMemberAccounts())]});
+  }
+
+  async function openMemberSetup(onDone) {
+    const progress = taskProgress('正在核对本机报账人和共享账号…');
+    try {
+      const preview = await Api.hubInitializeMembers(false);
+      progress.close();
+      const rows = preview.profiles || [];
+      if (!rows.length) { toast('请先在本机创建报账人', 'err'); return; }
+      const body = el('div', 'hub-member-setup');
+      body.innerHTML = `<p>确认后将报账人与固定账号对应，并将表中共享条目交给本人查看、补材料和接收审核意见。</p>
+        <div class="hub-member-table-wrap"><table class="hub-member-table"><thead><tr><th>本机报账人</th><th>共享账号</th><th>已有共享条目</th></tr></thead>
+        <tbody>${rows.map((row) => `<tr><td><b>${esc(row.name)}</b>${row.reviewer ? `<small>${esc(row.reviewer)}</small>` : ''}</td>
+          <td><select data-member-profile="${esc(row.id)}" aria-label="${esc(row.name)}对应的共享账号">
+            ${!row.user_id ? '<option value="">有同名账号，请选择</option>' : ''}
+            ${(row.candidates || []).map((u) => `<option value="${esc(u.id)}" ${row.user_id === u.id ? 'selected' : ''}>${esc(u.name)}${u.reviewer ? ` · ${esc(u.reviewer)}` : ''} · ${esc((u.created_at || '').replace('T', ' ').replace('Z', ''))} 创建${u.device_name ? ` · ${esc(u.device_name)}` : ''}</option>`).join('')}
+            <option value="new" ${row.user_id === 'new' ? 'selected' : ''}>新建固定账号</option><option value="skip">暂不分配</option>
+          </select></td><td>${Number(row.entry_count)} 条</td></tr>`).join('')}</tbody></table></div>
+        <p class="hub-inline-note">已有个人登录码保持不变；新账号会生成登录码，可导出表格分别交给本人。</p>`;
+      let dialog, busy = false;
+      const save = mkBtn('确认分配账号与条目', 'primary', async () => {
+        const choices = Object.fromEntries(Array.from(body.querySelectorAll('[data-member-profile]'), (n) => [n.dataset.memberProfile, n.value]));
+        if (Object.values(choices).some((value) => !value)) { toast('请先处理同名账号', 'err'); return; }
+        if (busy) return;
+        busy = true; save.disabled = true; save.textContent = '正在分配…';
+        try {
+          const result = await Api.hubInitializeMembers(true, choices);
+          dialog.close();
+          await refreshEntries();
+          onDone?.();
+          const doneBody = el('div', '', `<p>账号对应已保存，已交接 ${Number(result.assigned_count || 0)} 条共享记录。</p><p class="hub-inline-note">队员使用姓名和个人登录码登录，批次变化时继续使用原码。</p>`);
+          let done;
+          done = modal({title: '报账人账号已分配', body: doneBody,
+            footer: [mkBtn('关闭', 'ghost', () => done.close()), mkBtn('导出账号表格', 'primary', () => exportMemberAccounts())]});
+        } catch (e) { toast(e.message, 'err'); }
+        finally { busy = false; save.disabled = false; save.textContent = '确认分配账号与条目'; }
+      });
+      dialog = modal({title: '初始化报账人账号', wide: true, body, guard: () => !busy,
+        footer: [mkBtn('取消', 'ghost', () => dialog.close()), save]});
+    } catch (e) { progress.close(); toast(e.message, 'err'); }
+  }
+
   async function openSettings() {
     await refreshState();
     const defaultProfile = State.profiles.find((p) => p.is_default) || State.profiles[0] || {};
@@ -1135,14 +1215,25 @@ const HubUI = (() => {
     const renderDisconnected = () => {
       body.innerHTML = `
         <div class="bindle-segments" role="radiogroup" aria-label="连接方式">
-          <label><input type="radio" name="hubJoinMode" value="invite" checked/><span>邀请码加入</span></label>
+          <label><input type="radio" name="hubJoinMode" value="login" checked/><span>个人登录码</span></label>
+          <label><input type="radio" name="hubJoinMode" value="invite"/><span>邀请码加入</span></label>
           <label><input type="radio" name="hubJoinMode" value="token"/><span>管理员令牌</span></label>
         </div>
         <div class="form-row">
           <label for="hubServerUrl">服务器地址</label>
           <input id="hubServerUrl" value="${esc(state.server_url || state.default_url)}" placeholder="https://www.bitfsae.com/tidoc-hub"/>
         </div>
-        <div id="hubInviteFields">
+        <div id="hubLoginFields">
+          <div class="form-grid compact">
+            <div class="form-row"><label for="hubLoginName">姓名</label>
+              <input id="hubLoginName" value="${esc(defaultProfile.name || '')}" autocomplete="username"/></div>
+            <div class="form-row"><label for="hubLoginCode">个人登录码</label>
+              <input id="hubLoginCode" type="password" autocomplete="current-password" placeholder="由管理员分配，换电脑仍用同一码"/></div>
+          </div>
+          <label class="hub-inline-check"><input id="hubLoginAutoReceive" type="checkbox" checked/>自动接收并同步我的共享批次</label>
+          <p class="hub-inline-note">只在软件运行时接收；登录后可在此调整新批次接收。</p>
+        </div>
+        <div id="hubInviteFields" class="hidden">
           <div class="form-row">
             <label for="hubInviteCode">邀请码</label>
             <input id="hubInviteCode" placeholder="向管理员获取一次性/团队邀请码" autocomplete="off"/>
@@ -1174,6 +1265,7 @@ const HubUI = (() => {
         const mode = body.querySelector('[name="hubJoinMode"]:checked').value;
         body.querySelector('#hubInviteFields').classList.toggle('hidden', mode !== 'invite');
         body.querySelector('#hubTokenFields').classList.toggle('hidden', mode !== 'token');
+        body.querySelector('#hubLoginFields').classList.toggle('hidden', mode !== 'login');
       };
       modeRadios.forEach((r) => { r.onchange = syncMode; });
 
@@ -1186,7 +1278,13 @@ const HubUI = (() => {
         connectBtn.textContent = '连接中…';
         try {
           let res;
-          if (mode === 'token') {
+          if (mode === 'login') {
+            const name = body.querySelector('#hubLoginName').value.trim();
+            const code = body.querySelector('#hubLoginCode').value.trim();
+            if (!name || !code) { toast('请填写姓名和个人登录码', 'err'); return; }
+            res = await Api.hubLogin(url, name, code, body.querySelector('#hubLoginAutoReceive').checked);
+            body.querySelector('#hubLoginCode').value = '';
+          } else if (mode === 'token') {
             const tok = body.querySelector('#hubAccessToken').value.trim();
             if (!tok) { toast('请填写访问令牌', 'err'); return; }
             res = await Api.hubConnectToken(url, tok);
@@ -1201,6 +1299,7 @@ const HubUI = (() => {
           if (res.hub) state = { ...state, ...res.hub };
           applyVisibility();
           await refreshState();
+          if (mode === 'login' && typeof loadProfiles === 'function') await loadProfiles();
           await refreshEntries();
           toast(res.message || '已连接共享区', 'ok');
           renderConnected();
@@ -1228,7 +1327,20 @@ const HubUI = (() => {
             </div>
           </div>
         </div>
-        ${isAdmin() ? '<div id="hubAdminPanel" class="hub-admin-panel"><div class="hint">正在加载管理信息…</div></div>' : ''}`;
+        ${!isAdmin() ? `<label class="hub-inline-check"><input id="hubAutoReceive" type="checkbox" ${state.auto_receive_batches ? 'checked' : ''}/>自动接收我的新共享批次</label>
+          <p class="hub-inline-note">已有批次的自动同步在各批次「共享设置」中调整。</p><p class="hub-inline-note" id="hubReceiveStatus" role="status"></p>` : ''}
+        ${isAdmin() ? '<div id="hubAdminPanel" class="hub-admin-panel"><p class="hub-inline-note">正在加载管理信息…</p></div>' : ''}`;
+
+      const receiveToggle = body.querySelector('#hubAutoReceive');
+      if (receiveToggle) receiveToggle.onchange = async () => {
+        receiveToggle.disabled = true;
+        try {
+          const res = await Api.hubSetAutoReceiveBatches(receiveToggle.checked);
+          state = {...state, ...res.hub};
+          scheduleSync(0);
+        } catch (e) { receiveToggle.checked = !!state.auto_receive_batches; toast(e.message, 'err'); }
+        finally { receiveToggle.disabled = false; }
+      };
 
       body.querySelector('#hubVerifyBtn').onclick = async (ev) => {
         ev.target.disabled = true;
@@ -1270,6 +1382,14 @@ const HubUI = (() => {
         const users = usrRes.users || [];
 
         container.innerHTML = `
+          <details class="detail-section minor-section" open>
+            <summary>报账人账号</summary>
+            <div class="hub-inline-btns">
+              <button type="button" class="btn small primary" id="hubInitMembers">按本机报账人初始化</button>
+              <button type="button" class="btn small ghost" id="hubExportMembers">导出账号表格</button>
+            </div>
+            <p class="hub-inline-note">每人一个长期账号，换电脑和新增批次沿用个人登录码。</p>
+          </details>
           <details class="detail-section minor-section" open>
             <summary>共享批次（${spaces.length}）</summary>
             <div class="hub-quick-create" style="margin-bottom:8px">
@@ -1315,13 +1435,29 @@ const HubUI = (() => {
             <summary>已加入成员（${users.length}）</summary>
             <div class="hub-admin-list">
               ${users.map((u) => `<div class="hub-admin-row">
-                <div><b>${esc(u.name)}</b> <span class="hub-inline-note">${u.role === 'admin' ? '管理员' : '队员'}${u.disabled ? ' · 已停用' : ''}${u.device_name ? ` · ${esc(u.device_name)}` : ''}</span></div>
+                <div><b>${esc(u.name)}</b> <span class="hub-inline-note">${u.role === 'admin' ? '管理员' : '队员'}${u.reviewer ? ` · ${esc(u.reviewer)}` : ''}${u.disabled ? ' · 已停用' : ''}${u.device_name ? ` · ${esc(u.device_name)}` : ''} · ${esc((u.created_at || '').slice(0, 10))}</span></div>
                 <div class="hub-inline-btns">
+                  ${u.role === 'member' ? `<button type="button" class="btn small ghost" data-reset-member-code="${esc(u.id)}">${u.has_login_code ? '重置登录码' : '生成登录码'}</button>` : ''}
                   ${u.id !== state.user_id ? `<button type="button" class="btn small ghost" data-toggle-user="${esc(u.id)}" data-disabled="${u.disabled ? '0' : '1'}">${u.disabled ? '启用' : '停用'}</button>` : '<span class="hub-inline-note">当前账号</span>'}
                 </div>
               </div>`).join('')}
             </div>
           </details>`;
+
+        container.querySelector('#hubInitMembers').onclick = () => openMemberSetup(() => renderAdminPanel(container));
+        container.querySelector('#hubExportMembers').onclick = () => exportMemberAccounts();
+        container.querySelectorAll('[data-reset-member-code]').forEach((btn) => {
+          btn.onclick = async () => {
+            const user = users.find((u) => u.id === btn.dataset.resetMemberCode);
+            if (!confirm(`为「${user.name}」生成新登录码？原登录码和已登录设备的登录状态会失效，发票和历史保留。`)) return;
+            btn.disabled = true;
+            try {
+              const res = await Api.hubResetMemberCode(user.id);
+              showMemberCode(res.user.name, res.login_code);
+              await renderAdminPanel(container);
+            } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+          };
+        });
 
         container.querySelector('#hubAdmCreateSpace').onclick = async () => {
           const name = container.querySelector('#hubAdmSpaceName').value.trim();
@@ -1416,6 +1552,7 @@ const HubUI = (() => {
     detailHeaderAction,
     bindDetailBanner,
     openSettings,
+    openMemberSetup,
     openWorkspace,
     openPullPreview,
     openPushDialog,

@@ -6,8 +6,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
+from datetime import datetime
 from uuid import uuid4
 
 from .api_shared import _bridge, _guard, mask_secret
@@ -115,11 +117,150 @@ class HubApi:
             "role": str(cfg.get("role") or ""),
             "last_space_id": str(cfg.get("last_space_id") or ""),
             "token_masked": mask_secret(token) if token else "",
+            "auto_receive_batches": bool(cfg.get("auto_receive_batches")),
         }
 
     @_guard
     def hub_settings(self):
         return self._hub_public_state()
+
+    @_bridge
+    def hub_login(self, server_url: str, name: str, login_code: str, auto_receive: bool = True):
+        client = hub_sync.HubClient(hub_sync.normalize_server_url(server_url))
+        try:
+            result = client.login_member(str(name or "").strip(), str(login_code or "").strip())
+        except hub_sync.HubError as exc:
+            if exc.status == 404:
+                raise ValueError("团队服务器尚未支持个人登录码，请联系管理员升级服务端。") from exc
+            raise
+        finally:
+            client.close()
+        connected = self.hub_connect_token(server_url, result["token"])
+        if not connected["ok"]:
+            raise ValueError(connected["error"])
+        with self._api_lock:
+            cfg = self._hub_config()
+            if not self.profiles.list():
+                self.profiles.create(result["user"]["name"], result["user"].get("reviewer", ""), is_default=True)
+            cfg["auto_receive_batches"] = bool(auto_receive)
+            self._save_hub_config(cfg)
+            self._hub_sync_manager().tick(self.db.conn)
+        return {"hub": self._hub_public_state(), "message": "已登录，正在接收本人共享批次。" if auto_receive else "已登录。"}
+
+    @_guard
+    def hub_set_auto_receive_batches(self, enabled: bool):
+        cfg = self._hub_config()
+        if cfg.get("role") != "member" or not self._hub_token():
+            raise ValueError("请先登录队员账号。")
+        cfg["auto_receive_batches"] = bool(enabled)
+        self._save_hub_config(cfg)
+        self._hub_sync_manager()._discovery_due_at = 0.0
+        return {"hub": self._hub_public_state()}
+
+    def _hub_member_codes_key(self):
+        cfg = self._hub_config()
+        identity = str(cfg.get("server_url") or "") + "\0" + str(cfg.get("user_id") or "")
+        return "tidoc.hub.memberCodes." + hashlib.sha256(identity.encode()).hexdigest()
+
+    def _hub_save_member_codes(self, rows):
+        key = self._hub_member_codes_key()
+        raw = self._hub_meta_get(key)
+        codes = json.loads(raw) if raw else {}
+        for row in rows:
+            if row.get("login_code"):
+                codes[row["user_id"]] = {"login_code": row["login_code"], "version": row["login_code_version"]}
+        self._hub_meta_set(key, json.dumps(codes, ensure_ascii=False))
+
+    def _hub_local_member_profiles(self, server_url):
+        with self._api_lock:
+            profiles = [{"id": p["id"], "name": p["name"], "reviewer": p["reviewer"], "entry_ids": []}
+                        for p in self.profiles.list()]
+            by_id = {p["id"]: p for p in profiles}
+            rows = self.db.conn.execute(
+                "SELECT e.profile_id,h.remote_entry_id FROM entries e JOIN hub_entry_links h ON h.entry_id=e.id WHERE h.server_url=?",
+                (server_url,),
+            ).fetchall()
+            for row in rows:
+                if row["profile_id"] in by_id and row["remote_entry_id"]:
+                    by_id[row["profile_id"]]["entry_ids"].append(row["remote_entry_id"])
+            for profile in profiles:
+                profile["entry_ids"] = sorted(set(profile["entry_ids"]))
+            return profiles
+
+    @_bridge
+    def hub_initialize_members(self, apply: bool = False, choices: dict | None = None):
+        client = self._hub_client()
+        if self._hub_config().get("role") != "admin":
+            raise ValueError("仅管理员可以初始化报账人账号。")
+        profiles = self._hub_local_member_profiles(client.base_url)
+        if apply:
+            cached = getattr(self, "_hub_member_preview", None)
+            if not cached or cached[0] is not client or cached[1] != profiles:
+                raise ValueError("本机报账人或条目已变化，请重新预览账号分配。")
+            requested = [{**p, "user_id": str((choices or {}).get(p["id"]) or "")} for p in profiles]
+        else:
+            requested = profiles
+        try:
+            result = client.initialize_members(requested, apply=bool(apply), operation_id=cached[2] if apply else "")
+        except hub_sync.HubError as exc:
+            if exc.status == 404:
+                raise ValueError("团队服务器尚未支持报账人账号初始化，请先升级服务端。") from exc
+            raise
+        if apply:
+            with self._api_lock:
+                if self._hub_client() is not client:
+                    raise ValueError("共享区账号已切换，请使用原管理员账号重新查看结果。")
+                self._hub_save_member_codes(result["profiles"])
+                self._hub_member_preview = None
+                self._hub_pull_cache = None
+                self._hub_push_plan = None
+            # Ownership revisions must be pulled, rather than patched into local links.
+            self._hub_sync_manager().bump_generation()
+        else:
+            self._hub_member_preview = (client, profiles, uuid4().hex)
+        return result
+
+    @_bridge
+    def hub_reset_member_code(self, user_id: str):
+        client = self._hub_client()
+        result = client.reset_member_code(user_id)
+        with self._api_lock:
+            if self._hub_client() is not client:
+                raise ValueError("共享区账号已切换，请使用原管理员账号重置登录码。")
+            self._hub_save_member_codes([{"user_id": user_id, "login_code": result["login_code"],
+                                         "login_code_version": result["user"]["login_code_version"]}])
+        return result
+
+    @_bridge
+    def hub_export_member_accounts(self):
+        from .services.export_names import export_path
+        from .services.exports import write_xlsx
+
+        client = self._hub_client()
+        users = [u for u in client.list_users() if u["role"] == "member" and not u["disabled"]]
+        with self._api_lock:
+            if self._hub_client() is not client:
+                raise ValueError("共享区账号已切换，请重新导出账号表格。")
+            raw = self._hub_meta_get(self._hub_member_codes_key())
+        codes = json.loads(raw) if raw else {}
+        rows, missing = [], 0
+        for user in users:
+            saved = codes.get(user["id"], {})
+            code = saved.get("login_code", "") if saved.get("version") == user.get("login_code_version") else ""
+            missing += not bool(code)
+            rows.append({"entry": {"invoice": {}, "claimant": {}, "title": {}},
+                         "name": user["name"], "reviewer": user["reviewer"], "member_id": user["id"],
+                         "code": code, "server": client.base_url,
+                         "note": "" if code else "请从生成登录码的管理员电脑导出，或重置个人登录码"})
+        if not rows:
+            raise ValueError("尚无可导出的队员账号，请先初始化报账人账号。")
+        columns = [{"id": key, "source": "row." + key, "label": label, "width": width} for key, label, width in (
+            ("name", "姓名", 16), ("reviewer", "对应审核人", 16), ("code", "个人登录码", 30),
+            ("server", "服务器地址", 48), ("member_id", "固定账号编号", 36), ("note", "说明", 58))]
+        filename = "共享区成员账号_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        path = export_path(self.data_root.exports_dir, filename, ".xlsx")
+        write_xlsx({"rows": rows}, {"columns": columns, "xlsx": {"totals": False, "filter": True, "freeze_header": True}}, path)
+        return {"path": str(path), "count": len(rows), "missing_codes": missing}
 
     @_bridge
     def hub_join(self, server_url: str, invite_code: str, name: str = "", reviewer: str = ""):

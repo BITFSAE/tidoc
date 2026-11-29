@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import re
 import secrets
@@ -15,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .storage import validate_sha256
+from .accounts import MemberAccounts
 
 VALID_ROLES = ("admin", "member")
 VALID_SPACE_STATUS = ("active", "closed", "archived")
@@ -178,7 +178,7 @@ def _content_fingerprint(profile: dict, payload: dict, blob_shas: list[str]) -> 
     return hashlib.sha256(encoded).hexdigest()
 
 
-class HubDB:
+class HubDB(MemberAccounts):
     """Thread-safe SQLite repository for tidoc_hub."""
 
     def __init__(self, db_path: str | Path):
@@ -192,6 +192,7 @@ class HubDB:
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.execute("PRAGMA busy_timeout=5000")
             self.conn.executescript(SCHEMA)
+            self._init_accounts()
             self.conn.commit()
 
     def close(self) -> None:
@@ -233,9 +234,11 @@ class HubDB:
         digest = _token_hash(raw)
         with self._lock:
             row = self.conn.execute("SELECT * FROM users WHERE token_hash = ?", (digest,)).fetchone()
+            if row is None:
+                row = self.conn.execute(
+                    "SELECT u.* FROM member_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash = ?", (digest,)
+                ).fetchone()
             if not row:
-                return None
-            if not hmac.compare_digest(str(row["token_hash"]), digest):
                 return None
             if int(row["disabled"] or 0):
                 return None
@@ -255,6 +258,8 @@ class HubDB:
             "disabled": bool(row["disabled"]),
             "created_at": row["created_at"],
             "last_seen_at": row["last_seen_at"] or "",
+            "has_login_code": bool(row["login_code_hash"]) if "login_code_hash" in row.keys() else False,
+            "login_code_version": row["login_code_version"] if "login_code_version" in row.keys() else "",
         }
 
     def list_users(self) -> list[dict]:
@@ -569,6 +574,7 @@ class HubDB:
             "space_id": row["space_id"],
             "owner_user_id": row["owner_user_id"],
             "owner_name": row["owner_name"] or "",
+            "uploaded_by_user_id": row["uploaded_by_user_id"],
             "invoice_no": row["invoice_no"] or "",
             "invoice_sha256": row["invoice_sha256"] or "",
             "revision": int(row["revision"]),
@@ -759,6 +765,7 @@ class HubDB:
             space = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
             if not space:
                 raise HubDbError("共享空间不存在。", status=404, code="not_found")
+            assigned_user = self._assigned_profile_user(user, profile)
             if submission_id:
                 receipt = self.conn.execute(
                     """SELECT result_json, created_entry FROM push_receipts
@@ -906,6 +913,7 @@ class HubDB:
                 # Prepared upload state is only a hint. Decide no-op under the same
                 # write lock as revision checks so remote review/content changes stay visible.
                 if (submission_id and body.get("skip_unchanged") is True
+                        and (assigned_user is None or assigned_user["id"] == existing["owner_user_id"])
                         and req_review_state is None and req_review_note is None
                         and existing["review_state"] not in ("needs_fix", "withdrawn")
                         and invoice_no == existing["invoice_no"]
@@ -940,13 +948,15 @@ class HubDB:
                         next_state = "submitted"
 
                 next_rev = current_rev + 1
+                next_owner = assigned_user["id"] if assigned_user is not None else existing["owner_user_id"]
+                next_owner_name = assigned_user["name"] if assigned_user is not None else existing["owner_name"]
                 self.conn.execute(
                     """UPDATE space_entries
                           SET invoice_no = ?, invoice_sha256 = ?, revision = ?,
                               snapshot_digest = ?, ancestors_json = ?, profile_json = ?,
                               payload_json = ?, blob_shas_json = ?, blob_keys_json = ?,
                               review_state = ?, review_note = ?, updated_by_user_id = ?,
-                              updated_by_name = ?, updated_at = ?
+                              updated_by_name = ?, updated_at = ?, owner_user_id = ?, owner_name = ?
                         WHERE id = ?""",
                     (
                         invoice_no, invoice_sha256, next_rev, snapshot_digest,
@@ -955,7 +965,7 @@ class HubDB:
                         json.dumps(payload, ensure_ascii=False),
                         json.dumps(blob_shas, ensure_ascii=False),
                         json.dumps(resolved_blob_keys, ensure_ascii=False),
-                        next_state, next_note, user["id"], user["name"], now, existing["id"],
+                        next_state, next_note, user["id"], user["name"], now, next_owner, next_owner_name, existing["id"],
                     ),
                 )
                 self.conn.execute("DELETE FROM invoice_registry WHERE entry_id = ?", (existing["id"],))
@@ -963,7 +973,7 @@ class HubDB:
                     self.conn.execute(
                         """INSERT INTO invoice_registry(dedup_key, space_id, entry_id, owner_user_id, created_at)
                            VALUES(?,?,?,?,?)""",
-                        (dedup, space_id, existing["id"], existing["owner_user_id"], now),
+                        (dedup, space_id, existing["id"], next_owner, now),
                     )
                 self.conn.execute(
                     """INSERT INTO entry_revisions(entry_id, revision, snapshot_digest, actor_user_id,
@@ -981,27 +991,30 @@ class HubDB:
             init_state = req_review_state if (user["role"] == "admin" and req_review_state) else "submitted"
             init_note = str(req_review_note or "").strip()[:1000] if user["role"] == "admin" else ""
             owner_name = str(profile.get("name") or user["name"] or "").strip()
+            owner_id = assigned_user["id"] if assigned_user is not None else user["id"]
+            if assigned_user is not None:
+                owner_name = assigned_user["name"]
             self.conn.execute(
                 """INSERT INTO space_entries(
                        id, space_id, owner_user_id, owner_name, invoice_no, invoice_sha256,
                        revision, snapshot_digest, ancestors_json, profile_json, payload_json,
                        blob_shas_json, blob_keys_json, review_state, review_note, updated_by_user_id,
-                       updated_by_name, created_at, updated_at
-                   ) VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                       updated_by_name, created_at, updated_at, uploaded_by_user_id
+                   ) VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    eid, space_id, user["id"], owner_name, invoice_no, invoice_sha256,
+                    eid, space_id, owner_id, owner_name, invoice_no, invoice_sha256,
                     snapshot_digest, json.dumps(init_ancestors, ensure_ascii=False),
                     json.dumps(profile, ensure_ascii=False), json.dumps(payload, ensure_ascii=False),
                     json.dumps(blob_shas, ensure_ascii=False),
                     json.dumps(resolved_blob_keys, ensure_ascii=False),
-                    init_state, init_note, user["id"], user["name"], now, now,
+                    init_state, init_note, user["id"], user["name"], now, now, user["id"],
                 ),
             )
             if dedup:
                 self.conn.execute(
                     """INSERT INTO invoice_registry(dedup_key, space_id, entry_id, owner_user_id, created_at)
                        VALUES(?,?,?,?,?)""",
-                    (dedup, space_id, eid, user["id"], now),
+                    (dedup, space_id, eid, owner_id, now),
                 )
             self.conn.execute(
                 """INSERT INTO entry_revisions(entry_id, revision, snapshot_digest, actor_user_id,

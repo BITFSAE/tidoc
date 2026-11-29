@@ -273,6 +273,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                     "max_blob_bytes": self.server.config.max_blob_bytes,
                     "features": [
                         "batch_blob_upload",
+                        "batch_blob_download",
                         "incremental_push",
                         "space_sync_state",
                         "member_accounts",
@@ -321,6 +322,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                     "spaces": spaces,
                     "features": [
                         "batch_blob_upload",
+                        "batch_blob_download",
                         "incremental_push",
                         "space_sync_state",
                         "member_accounts",
@@ -497,6 +499,27 @@ class _HubHandler(BaseHTTPRequestHandler):
                     "size_bytes": blob["size_bytes"],
                     **presigned,
                 })
+                return
+
+            if method == "POST" and rel_path == "/api/v1/blobs/presign-download-batch":
+                user = self._require_auth()
+                items = self._read_json().get("blobs")
+                if not isinstance(items, list) or not 1 <= len(items) <= MAX_BLOB_BATCH:
+                    raise HubDbError("本次处理的附件数量超出限制。", status=400, code="invalid_blob_batch")
+                if not all(isinstance(item, dict) for item in items):
+                    raise HubDbError("附件信息格式无效。", status=400, code="invalid_blob_batch")
+                authorized = self.server.db.authorize_blob_downloads_batch(user, items)
+                blobs_out = [
+                    {
+                        "sha256": item["sha256"],
+                        "space_id": item["space_id"],
+                        "entry_id": item["entry_id"],
+                        "size_bytes": item["size_bytes"],
+                        **self.server.store.presign_get(item["storage_key"], expires=300),
+                    }
+                    for item in authorized
+                ]
+                self._send_json(200, {"ok": True, "blobs": blobs_out})
                 return
 
             # Space entries

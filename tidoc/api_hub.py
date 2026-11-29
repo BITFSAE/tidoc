@@ -1128,46 +1128,92 @@ class HubApi:
         )
         return result
 
-    @_guard
+    @_review_bridge
     def hub_preview_pull(self, space_id: str, scheme_id: str | None = None):
-        client = self._hub_client()
+        with self._api_lock:
+            client = self._hub_client()
+            cfg = self._hub_config()
+            snap_url = str(cfg.get("server_url") or "")
+            snap_uid = str(cfg.get("user_id") or "")
+            epoch = self._hub_sync_manager()._account_epoch
         norm_scheme = str(scheme_id or "").strip() or None
-        preview = hub_sync.preview_pull(
-            client,
-            self.entries,
-            space_id,
-            adapter_service=self.adapters,
-            target_scheme_id=norm_scheme,
-        )
-        cfg = self._hub_config()
-        if space_id and cfg.get("last_space_id") != space_id:
-            cfg["last_space_id"] = space_id
-            self._save_hub_config(cfg)
-        self._hub_pull_cache = {
-            "server_url": client.base_url,
-            "space_id": space_id,
-            "scheme_id": norm_scheme,
-            "preview": preview,
-        }
-        return preview
+        remote_listing = client.list_space_entries(space_id, include_withdrawn=True)
+        with self._api_lock:
+            cur_cfg = self._hub_config()
+            if (
+                getattr(self, "_hub_transport", None) is not client
+                or not self._hub_token()
+                or str(cur_cfg.get("server_url") or "") != snap_url
+                or str(cur_cfg.get("user_id") or "") != snap_uid
+                or self._hub_sync_manager()._account_epoch != epoch
+            ):
+                raise ValueError("共享区账号已切换，请重新打开拉取预览。")
+            preview = hub_sync.preview_pull(
+                client,
+                self.entries,
+                space_id,
+                adapter_service=self.adapters,
+                target_scheme_id=norm_scheme,
+                remote_listing=remote_listing,
+            )
+            if space_id and cur_cfg.get("last_space_id") != space_id:
+                cur_cfg["last_space_id"] = space_id
+                self._save_hub_config(cur_cfg)
+            self._hub_pull_cache = {
+                "client": client,
+                "server_url": client.base_url,
+                "user_id": snap_uid,
+                "epoch": epoch,
+                "space_id": space_id,
+                "scheme_id": norm_scheme,
+                "preview": preview,
+            }
+            return preview
 
-    @_guard
+    @_review_bridge
     def hub_apply_pull(self, space_id: str, profile_id: str = "", options: dict | None = None):
-        client = self._hub_client()
-        pid = str(profile_id or "").strip()
-        if not pid:
-            default_profile = self.profiles.get_default()
-            pid = default_profile["id"] if default_profile else ""
-        cached = getattr(self, "_hub_pull_cache", None)
-        norm_scheme = str((options or {}).get("scheme_id") or "").strip() or None
-        cached_preview = (
-            cached["preview"]
-            if cached
-            and cached.get("server_url") == client.base_url
-            and cached.get("space_id") == space_id
-            and (norm_scheme is None or cached.get("scheme_id") in (None, norm_scheme))
-            else None
-        )
+        with self._api_lock:
+            client = self._hub_client()
+            cfg = self._hub_config()
+            snap_url = str(cfg.get("server_url") or "")
+            snap_uid = str(cfg.get("user_id") or "")
+            mgr = self._hub_sync_manager()
+            epoch = mgr._account_epoch
+            pid = str(profile_id or "").strip()
+            if not pid:
+                default_profile = self.profiles.get_default()
+                pid = default_profile["id"] if default_profile else ""
+            cached = getattr(self, "_hub_pull_cache", None)
+            norm_scheme = str((options or {}).get("scheme_id") or "").strip() or None
+            cached_preview = (
+                cached["preview"]
+                if cached
+                and ("client" not in cached or cached.get("client") is client)
+                and cached.get("server_url") == snap_url
+                and ("user_id" not in cached or cached.get("user_id") == snap_uid)
+                and ("epoch" not in cached or cached.get("epoch") == epoch)
+                and cached.get("space_id") == space_id
+                and (norm_scheme is None or cached.get("scheme_id") in (None, norm_scheme))
+                else None
+            )
+
+        def cancel_check() -> bool:
+            if getattr(client, "_closed", None) is not None and client._closed.is_set():
+                return True
+            with mgr._lock:
+                return mgr._account_epoch != epoch
+
+        def context_guard(_conn=None) -> None:
+            cur_cfg = self._hub_config()
+            if (
+                getattr(self, "_hub_transport", None) is not client
+                or not self._hub_token()
+                or str(cur_cfg.get("server_url") or "") != snap_url
+                or str(cur_cfg.get("user_id") or "") != snap_uid
+                or mgr._account_epoch != epoch
+            ):
+                raise hub_sync.HubError("共享区账号状态已变更，已取消写入本机数据，请重新核对。", code="cancelled")
+
         result = hub_sync.apply_pull(
             client,
             self.entries,
@@ -1177,20 +1223,31 @@ class HubApi:
             options=options,
             preview=cached_preview,
             adapter_service=self.adapters,
+            cancel_check=cancel_check,
+            on_before_commit=context_guard,
+            local_lock=self._api_lock,
         )
-        self._hub_pull_cache = None
-        for entry_id in list(dict.fromkeys((result.get("entry_ids") or []) + (result.get("updated_entry_ids") or []))):
-            self._refresh_payment_ai_check(entry_id)
-        cfg = self._hub_config()
-        self._hub_sync_manager().on_manual_pull_applied(
-            self.entries,
-            self.attachments,
-            self.adapters,
-            client.base_url,
-            str(cfg.get("user_id") or ""),
-            space_id,
-            result,
-        )
+        with self._api_lock:
+            for entry_id in list(dict.fromkeys((result.get("entry_ids") or []) + (result.get("updated_entry_ids") or []))):
+                self._refresh_payment_ai_check(entry_id)
+            cur_cfg = self._hub_config()
+            if (
+                getattr(self, "_hub_transport", None) is client
+                and self._hub_token()
+                and str(cur_cfg.get("server_url") or "") == snap_url
+                and str(cur_cfg.get("user_id") or "") == snap_uid
+                and mgr._account_epoch == epoch
+            ):
+                self._hub_pull_cache = None
+                mgr.on_manual_pull_applied(
+                    self.entries,
+                    self.attachments,
+                    self.adapters,
+                    client.base_url,
+                    str(cur_cfg.get("user_id") or ""),
+                    space_id,
+                    result,
+                )
         return result
 
     @_review_bridge

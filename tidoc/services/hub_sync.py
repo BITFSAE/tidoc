@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -18,8 +19,9 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from pathlib import Path
@@ -49,6 +51,7 @@ DEFAULT_TIMEOUT = 25
 BLOB_TIMEOUT = 120
 HUB_BLOB_BATCH_SIZE = 8
 HUB_UPLOAD_WORKERS = 3
+HUB_DOWNLOAD_WORKERS = 3
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -117,6 +120,7 @@ class HubClient:
         self.token = str(token or "").strip()
         self._opener = _http_only_opener()
         self._supports_blob_batch = True
+        self._supports_download_batch: bool | None = None
         self._supports_member_delete: bool | None = None
         self._endpoint = urlsplit(self.base_url)
         self._ssl_ctx = ssl_context() if self._endpoint.scheme == "https" else None
@@ -370,14 +374,21 @@ class HubClient:
         *,
         expected_sha256: str = "",
         timeout: int = BLOB_TIMEOUT,
+        cancel_check=None,
     ) -> str:
         safe_url = _validate_http_url(download_url, "下载")
         req = Request(safe_url, headers={"User-Agent": "Tidoc-HubClient/1"}, method="GET")
         digest = hashlib.sha256()
         total = 0
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        part_path = dest_path.parent / f".{dest_path.name}.{uuid.uuid4().hex[:8]}.part"
         try:
-            with self._opener.open(req, timeout=timeout) as resp, dest_path.open("wb") as out:
+            if self._closed.is_set() or (cancel_check is not None and cancel_check()):
+                raise HubError("同步已取消。", code="cancelled")
+            with self._opener.open(req, timeout=timeout) as resp, part_path.open("wb") as out:
                 while True:
+                    if self._closed.is_set() or (cancel_check is not None and cancel_check()):
+                        raise HubError("同步已取消。", code="cancelled")
                     chunk = resp.read(256 * 1024)
                     if not chunk:
                         break
@@ -386,26 +397,26 @@ class HubClient:
                         raise HubError("下载的附件超过大小上限。")
                     digest.update(chunk)
                     out.write(chunk)
+            actual = digest.hexdigest()
+            if expected_sha256 and actual != expected_sha256.lower():
+                raise HubError("下载的附件完整性校验失败，已中止同步。")
+            part_path.replace(dest_path)
+            return actual
         except HubError:
-            dest_path.unlink(missing_ok=True)
             raise
         except HTTPError as exc:
-            dest_path.unlink(missing_ok=True)
             raise HubError(f"下载附件失败（HTTP {exc.code}）。", status=exc.code) from exc
         except (URLError, TimeoutError, OSError) as exc:
-            dest_path.unlink(missing_ok=True)
             raise HubError(f"下载附件失败：{exc}") from exc
-
-        actual = digest.hexdigest()
-        if expected_sha256 and actual != expected_sha256.lower():
-            dest_path.unlink(missing_ok=True)
-            raise HubError("下载的附件完整性校验失败，已中止同步。")
-        return actual
+        finally:
+            part_path.unlink(missing_ok=True)
 
     # --- API endpoints ---
     def info(self) -> dict:
         res = self._request_json("GET", "/api/v1/info", auth=False)
-        self._supports_member_delete = "member_delete" in (res.get("features") or [])
+        features = res.get("features") or []
+        self._supports_member_delete = "member_delete" in features
+        self._supports_download_batch = "batch_blob_download" in features
         return res
 
     def supports_member_delete(self, *, refresh: bool = False) -> bool:
@@ -447,6 +458,7 @@ class HubClient:
         self._supports_blob_batch = "batch_blob_upload" in features
         if features:
             self._supports_member_delete = "member_delete" in features
+            self._supports_download_batch = "batch_blob_download" in features
         return list(res.get("spaces") or [])
 
     def create_space(
@@ -633,6 +645,43 @@ class HubClient:
             "/api/v1/blobs/presign-download",
             {"sha256": sha256.lower(), "space_id": space_id, "entry_id": entry_id},
         )
+
+    def presign_download_batch(self, blobs: list[dict]) -> dict[str, dict] | None:
+        if self._supports_download_batch is False:
+            return None
+        payload_items = [
+            {
+                "sha256": _validate_sha256(item["sha256"]),
+                "space_id": str(item["space_id"]),
+                "entry_id": str(item["entry_id"]),
+            }
+            for item in blobs
+        ]
+        try:
+            res = self._request_json(
+                "POST",
+                "/api/v1/blobs/presign-download-batch",
+                {"blobs": payload_items},
+                timeout=BLOB_TIMEOUT,
+            )
+        except HubError as exc:
+            if exc.status not in (404, 405) or exc.code not in ("", "not_found", "method_not_allowed"):
+                raise
+            if exc.status == 404 and self._supports_download_batch is True:
+                raise
+            self._supports_download_batch = False
+            return None
+        signed: dict[str, dict] = {}
+        for item in (res.get("blobs") or []):
+            if not isinstance(item, dict):
+                continue
+            sha = str(item.get("sha256") or "").strip().lower()
+            if sha and item.get("download_url"):
+                signed[sha] = item
+        if signed.keys() != {item["sha256"] for item in payload_items}:
+            raise HubError("共享区未返回完整的附件下载信息，请重试。")
+        self._supports_download_batch = True
+        return signed
 
     def list_space_entries(self, space_id: str, *, include_withdrawn: bool = True, summary: bool = False) -> dict:
         return self._request_json(
@@ -1275,8 +1324,10 @@ def preview_pull(
     adapter_service=None,
     target_scheme_id: str | None = None,
     listing: dict | None = None,
+    remote_listing: dict | None = None,
 ) -> dict:
-    listing = listing if listing is not None else client.list_space_entries(space_id, include_withdrawn=True)
+    prefetched = remote_listing if remote_listing is not None else listing
+    listing = prefetched if prefetched is not None else client.list_space_entries(space_id, include_withdrawn=True)
     space = listing.get("space") or {"id": space_id, "name": ""}
     space_name = str(space.get("name") or "")
     remote_entries = list(listing.get("entries") or [])
@@ -1532,6 +1583,74 @@ def _parse_entry_batch_overrides(opts: dict) -> dict[int, dict]:
     return overrides
 
 
+def _download_needed_blobs(
+    client: HubClient,
+    space_id: str,
+    needed_downloads: dict[str, tuple[str, str]],
+    tmp_root: Path,
+    *,
+    cancel_check=None,
+) -> dict[str, Path]:
+    """Download deduplicated blobs via batch presigning and bounded worker threads."""
+    items = [(_validate_sha256(sha), remote_id) for sha, (remote_id, _orig_name) in needed_downloads.items()]
+    downloaded_paths: dict[str, Path] = {}
+    abort_event = threading.Event()
+    pass_cancel = getattr(client.download_blob, "__func__", None) is HubClient.download_blob
+
+    def is_aborted() -> bool:
+        return abort_event.is_set() or client._closed.is_set() or (cancel_check is not None and cancel_check())
+
+    def download_one(sha: str, download_url: str) -> tuple[str, Path]:
+        if is_aborted():
+            raise HubError("同步已取消。", code="cancelled")
+        dest = tmp_root / sha
+        kwargs: dict[str, Any] = {"expected_sha256": sha}
+        if pass_cancel:
+            kwargs["cancel_check"] = is_aborted
+        client.download_blob(download_url, dest, **kwargs)
+        return sha, dest
+
+    for start in range(0, len(items), HUB_BLOB_BATCH_SIZE):
+        if is_aborted():
+            raise HubError("同步已取消。", code="cancelled")
+        group = items[start:start + HUB_BLOB_BATCH_SIZE]
+        signed_batch: dict[str, dict] | None = None
+        if len(group) > 1:
+            signed_batch = client.presign_download_batch([
+                {"sha256": sha, "space_id": space_id, "entry_id": remote_id}
+                for sha, remote_id in group
+            ])
+        if signed_batch is None:
+            signed_batch = {}
+            for sha, remote_id in group:
+                if is_aborted():
+                    raise HubError("同步已取消。", code="cancelled")
+                signed_batch[sha] = client.presign_download(sha, space_id, remote_id)
+
+        first_error: BaseException | None = None
+        workers = min(HUB_DOWNLOAD_WORKERS, len(group))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [
+                executor.submit(download_one, sha, signed_batch[sha]["download_url"])
+                for sha, _remote_id in group
+            ]
+            for future in as_completed(futures):
+                try:
+                    sha, dest = future.result()
+                    downloaded_paths[sha] = dest
+                except BaseException as exc:
+                    if first_error is None:
+                        first_error = exc
+                    abort_event.set()
+                    for pending in futures:
+                        pending.cancel()
+        if first_error is not None:
+            for path in downloaded_paths.values():
+                path.unlink(missing_ok=True)
+            raise first_error
+    return downloaded_paths
+
+
 def apply_pull(
     client: HubClient,
     entries_repo: EntryRepo,
@@ -1541,9 +1660,12 @@ def apply_pull(
     options: dict | None = None,
     *,
     preview: dict | None = None,
+    listing: dict | None = None,
+    remote_listing: dict | None = None,
     adapter_service=None,
     cancel_check=None,
     on_before_commit=None,
+    local_lock=None,
 ) -> dict:
     opts = options if isinstance(options, dict) else {}
     service = storage._adapter_service(entries_repo, adapter_service)
@@ -1553,138 +1675,158 @@ def apply_pull(
     )
     if preview is None and has_positional_opts:
         raise HubError("同步预览已过期，请重新点击「拉取合并」后再确认。")
-    inspected = copy.deepcopy(preview) if preview is not None else preview_pull(
-        client, entries_repo, space_id, adapter_service=service, target_scheme_id=requested_scheme_id
-    )
-    space = inspected.get("space") or {"id": space_id, "name": ""}
-    space_name = str(space.get("name") or "")
-    entries = inspected.get("entries") or []
+
+    prefetched = remote_listing if remote_listing is not None else listing
+    if preview is None and prefetched is None:
+        if cancel_check is not None and cancel_check():
+            raise HubError("同步已取消。", code="cancelled")
+        prefetched = client.list_space_entries(space_id, include_withdrawn=True)
 
     conn = entries_repo.db.conn
-    if preview is not None and inspected.get("preview_version"):
-        preview_matched = {str(e.get("existing_entry_id") or "") for e in entries if e.get("existing_entry_id")}
-        current_version = storage._local_preview_version(entries_repo, preview_matched)
-        if current_version != inspected["preview_version"]:
-            raise HubError("预览后本机条目已发生变化，请重新打开「拉取合并」核对。")
-    selected_entry_indexes = _selected_entry_indexes(opts, len(entries))
-    selected_profile_ids = _selected_profile_ids(opts)
-    profile_overrides = opts.get("profile_overrides") or {}
-    profile_mappings = opts.get("profile_mappings") or {}
-    role_mappings_by_entry = opts.get("role_mappings") or {}
-    raw_merge_decisions = opts.get("entry_merge_decisions") or {}
-    import_tags = [str(tag).strip() for tag in (opts.get("tags") or []) if str(tag).strip()]
-    target_batch_id = str(opts.get("batch_id") or "").strip()
-    new_batch_name = str(opts.get("batch_name") or "").strip()
-    move_existing_entries = bool(opts.get("move_existing_entries"))
-    entry_batch_overrides = _parse_entry_batch_overrides(opts)
+    lock_ctx = local_lock if local_lock is not None else contextlib.nullcontext()
 
-    if target_batch_id and new_batch_name:
-        raise HubError("已有批次和新建批次不能同时指定。")
-    if target_batch_id:
-        row = conn.execute("SELECT id FROM batches WHERE id = ?", (target_batch_id,)).fetchone()
-        if not row:
-            raise HubError("所选报账批次不存在。")
+    # Phase 1: Read local state and plan downloads under local_lock (no network I/O).
+    with lock_ctx:
+        if cancel_check is not None and cancel_check():
+            raise HubError("同步已取消。", code="cancelled")
+        if on_before_commit is not None:
+            on_before_commit(conn)
+        inspected = copy.deepcopy(preview) if preview is not None else preview_pull(
+            client,
+            entries_repo,
+            space_id,
+            adapter_service=service,
+            target_scheme_id=requested_scheme_id,
+            remote_listing=prefetched,
+        )
+        space = inspected.get("space") or {"id": space_id, "name": ""}
+        space_name = str(space.get("name") or "")
+        entries = inspected.get("entries") or []
 
-    # Re-plan merge against current local DB right before downloading blobs / writing.
-    by_number, by_hash = storage._entry_identity_maps(conn)
-    links_by_remote = _hub_link_by_remote(conn, client.base_url, space_id)
+        if preview is not None and inspected.get("preview_version"):
+            preview_matched = {str(e.get("existing_entry_id") or "") for e in entries if e.get("existing_entry_id")}
+            current_version = storage._local_preview_version(entries_repo, preview_matched)
+            if current_version != inspected["preview_version"]:
+                raise HubError("预览后本机条目已发生变化，请重新打开「拉取合并」核对。")
+        selected_entry_indexes = _selected_entry_indexes(opts, len(entries))
+        selected_profile_ids = _selected_profile_ids(opts)
+        profile_overrides = opts.get("profile_overrides") or {}
+        profile_mappings = opts.get("profile_mappings") or {}
+        role_mappings_by_entry = opts.get("role_mappings") or {}
+        raw_merge_decisions = opts.get("entry_merge_decisions") or {}
+        import_tags = [str(tag).strip() for tag in (opts.get("tags") or []) if str(tag).strip()]
+        target_batch_id = str(opts.get("batch_id") or "").strip()
+        new_batch_name = str(opts.get("batch_name") or "").strip()
+        move_existing_entries = bool(opts.get("move_existing_entries"))
+        entry_batch_overrides = _parse_entry_batch_overrides(opts)
 
-    # Determine which blobs need downloading from COS/hub.
-    selected_rows: list[tuple[int, dict, str]] = []
-    existing_ids_needed: set[str] = set()
-    for idx, entry in enumerate(entries):
-        if selected_entry_indexes is not None and idx not in selected_entry_indexes:
-            continue
-        source_pid = str(entry.get("profile_id") or "__fallback__")
-        if selected_profile_ids is not None and source_pid not in selected_profile_ids:
-            continue
-        remote_id = str((entry.get("hub_meta") or {}).get("remote_entry_id") or "")
-        link = links_by_remote.get(remote_id)
-        matched_id = link["entry_id"] if link else storage._matching_entry_id(entry, by_number, by_hash)
-        selected_rows.append((idx, entry, matched_id))
-        if matched_id:
-            existing_ids_needed.add(matched_id)
+        if target_batch_id and new_batch_name:
+            raise HubError("已有批次和新建批次不能同时指定。")
+        if target_batch_id:
+            row = conn.execute("SELECT id FROM batches WHERE id = ?", (target_batch_id,)).fetchone()
+            if not row:
+                raise HubError("所选报账批次不存在。")
 
-    local_snapshots = storage._import_preview_snapshots(entries_repo, existing_ids_needed)
-    local_bases_map = load_exchange_bases(conn, existing_ids_needed)
-    pre_download_matched = set(existing_ids_needed)
-    pre_download_version = (
-        storage._local_preview_version(entries_repo, pre_download_matched, snapshots=local_snapshots)
-        if pre_download_matched
-        else ""
-    )
+        # Re-plan merge against current local DB right before downloading blobs / writing.
+        by_number, by_hash = storage._entry_identity_maps(conn)
+        links_by_remote = _hub_link_by_remote(conn, client.base_url, space_id)
 
-    # Collect (sha256, remote_entry_id, arcname) for only the missing files actually needed.
-    needed_downloads: dict[str, tuple[str, str]] = {}  # sha -> (remote_entry_id, original_name)
-    member_by_sha: dict[str, list[str]] = defaultdict(list)
+        # Determine which blobs need downloading from COS/hub.
+        selected_rows: list[tuple[int, dict, str]] = []
+        existing_ids_needed: set[str] = set()
+        for idx, entry in enumerate(entries):
+            if selected_entry_indexes is not None and idx not in selected_entry_indexes:
+                continue
+            source_pid = str(entry.get("profile_id") or "__fallback__")
+            if selected_profile_ids is not None and source_pid not in selected_profile_ids:
+                continue
+            remote_id = str((entry.get("hub_meta") or {}).get("remote_entry_id") or "")
+            link = links_by_remote.get(remote_id)
+            matched_id = link["entry_id"] if link else storage._matching_entry_id(entry, by_number, by_hash)
+            if preview is not None and matched_id != str(entry.get("existing_entry_id") or ""):
+                raise HubError("预览后本机条目已发生变化，请重新打开「拉取合并」核对。", code="local_changed")
+            selected_rows.append((idx, entry, matched_id))
+            if matched_id:
+                existing_ids_needed.add(matched_id)
 
-    for idx, entry, matched_id in selected_rows:
-        remote_id = str((entry.get("hub_meta") or {}).get("remote_entry_id") or "")
-        if not matched_id:
-            for att in entry.get("attachments") or []:
-                sha = str(att.get("sha256") or "").strip().lower()
-                stored_path = str(att.get("stored_path") or "")
-                if sha and stored_path:
+        local_snapshots = storage._import_preview_snapshots(entries_repo, existing_ids_needed)
+        local_bases_map = load_exchange_bases(conn, existing_ids_needed)
+        pre_download_matched = set(existing_ids_needed)
+        pre_download_version = (
+            storage._local_preview_version(entries_repo, pre_download_matched, snapshots=local_snapshots)
+            if pre_download_matched
+            else ""
+        )
+
+        # Collect (sha256, remote_entry_id, arcname) for only the missing files actually needed.
+        needed_downloads: dict[str, tuple[str, str]] = {}  # sha -> (remote_entry_id, original_name)
+        member_by_sha: dict[str, list[str]] = defaultdict(list)
+
+        for idx, entry, matched_id in selected_rows:
+            remote_id = str((entry.get("hub_meta") or {}).get("remote_entry_id") or "")
+            if not matched_id:
+                for att in entry.get("attachments") or []:
+                    sha = str(att.get("sha256") or "").strip().lower()
+                    stored_path = str(att.get("stored_path") or "")
+                    if sha and stored_path:
+                        member_by_sha[sha].append(f"attachments/{stored_path}")
+                        needed_downloads.setdefault(sha, (remote_id, str(att.get("original_name") or "")))
+                continue
+
+            existing = local_snapshots.get(matched_id) or {}
+            local_shas = {str(a.get("sha256") or "").lower() for a in (existing.get("attachments") or []) if a.get("sha256")}
+            src_adapter = entry.get("adapter") or {}
+            pub_pkg = src_adapter.get("definition", {}).get("manifest", {}).get("package_id", "") if src_adapter else ""
+            ext_preview = storage._extension_merge_preview(entries_repo, matched_id, src_adapter, pub_pkg) if src_adapter else None
+            plan = plan_entry_merge(
+                existing,
+                entry,
+                local_bases=local_bases_map.get(matched_id, {}),
+                local_batch_note=str(existing.get("_batch_note") or ""),
+                local_extension_values=existing.get("_extension_values"),
+                extension_preview=ext_preview,
+                include_notes=True,
+                include_tags=True,
+            )
+            entry_decisions = storage.validate_entry_decisions(
+                plan,
+                raw_merge_decisions.get(str(idx)) if isinstance(raw_merge_decisions, dict) else None,
+            )
+            for item in plan.get("items") or []:
+                if item.get("kind") != "attachment_group":
+                    continue
+                choice = entry_decisions.get(item["key"], "keep_local")
+                if choice == "keep_local":
+                    continue
+                group_key = item["group_key"]
+                target_shas = (
+                    set(item.get("three_way_shas") or [])
+                    if choice == "three_way"
+                    else None
+                )
+                for att in entry.get("attachments") or []:
+                    if storage.attachment_group_key(att) != group_key:
+                        continue
+                    sha = str(att.get("sha256") or "").strip().lower()
+                    stored_path = str(att.get("stored_path") or "")
+                    if not sha or not stored_path or sha in local_shas:
+                        continue
+                    if target_shas is not None and sha not in target_shas:
+                        continue
                     member_by_sha[sha].append(f"attachments/{stored_path}")
                     needed_downloads.setdefault(sha, (remote_id, str(att.get("original_name") or "")))
-            continue
 
-        existing = local_snapshots.get(matched_id) or {}
-        local_shas = {str(a.get("sha256") or "").lower() for a in (existing.get("attachments") or []) if a.get("sha256")}
-        src_adapter = entry.get("adapter") or {}
-        pub_pkg = src_adapter.get("definition", {}).get("manifest", {}).get("package_id", "") if src_adapter else ""
-        ext_preview = storage._extension_merge_preview(entries_repo, matched_id, src_adapter, pub_pkg) if src_adapter else None
-        plan = plan_entry_merge(
-            existing,
-            entry,
-            local_bases=local_bases_map.get(matched_id, {}),
-            local_batch_note=str(existing.get("_batch_note") or ""),
-            local_extension_values=existing.get("_extension_values"),
-            extension_preview=ext_preview,
-            include_notes=True,
-            include_tags=True,
-        )
-        entry_decisions = storage.validate_entry_decisions(
-            plan,
-            raw_merge_decisions.get(str(idx)) if isinstance(raw_merge_decisions, dict) else None,
-        )
-        for item in plan.get("items") or []:
-            if item.get("kind") != "attachment_group":
-                continue
-            choice = entry_decisions.get(item["key"], "keep_local")
-            if choice == "keep_local":
-                continue
-            group_key = item["group_key"]
-            target_shas = (
-                set(item.get("three_way_shas") or [])
-                if choice == "three_way"
-                else None
-            )
-            for att in entry.get("attachments") or []:
-                if storage.attachment_group_key(att) != group_key:
-                    continue
-                sha = str(att.get("sha256") or "").strip().lower()
-                stored_path = str(att.get("stored_path") or "")
-                if not sha or not stored_path or sha in local_shas:
-                    continue
-                if target_shas is not None and sha not in target_shas:
-                    continue
-                member_by_sha[sha].append(f"attachments/{stored_path}")
-                needed_downloads.setdefault(sha, (remote_id, str(att.get("original_name") or "")))
-
-    # Download missing blobs to a temporary directory before opening the DB write transaction.
+    # Phase 2: Download missing blobs outside local_lock and outside any DB transaction.
     with tempfile.TemporaryDirectory(prefix="tidoc-hub-pull-") as tmp_dir:
         tmp_root = Path(tmp_dir)
         member_paths: dict[str, Path] = {}
-        for sha, (remote_id, _orig_name) in needed_downloads.items():
-            if cancel_check is not None and cancel_check():
-                raise HubError("同步已取消。", code="cancelled")
-            safe_sha = _validate_sha256(sha)
-            presigned = client.presign_download(safe_sha, space_id, remote_id)
-            dest = tmp_root / safe_sha
-            client.download_blob(presigned["download_url"], dest, expected_sha256=safe_sha)
-            for arcname in member_by_sha.get(sha, []):
-                member_paths[arcname] = dest
+        if needed_downloads:
+            downloaded_paths = _download_needed_blobs(
+                client, space_id, needed_downloads, tmp_root, cancel_check=cancel_check
+            )
+            for sha, path in downloaded_paths.items():
+                for arcname in member_by_sha.get(sha, []):
+                    member_paths[arcname] = path
 
         archive = _DownloadedBlobArchive(member_paths)
         now = datetime.now().isoformat(timespec="seconds")
@@ -1703,336 +1845,340 @@ def apply_pull(
         pending_batch_notes: list[tuple[str, str, bool]] = []
         imported_exchange_records: list[tuple[str, dict]] = []
 
-        try:
-            if not conn.in_transaction:
-                conn.execute("BEGIN IMMEDIATE")
+        # Phase 3: Re-validate local state & context guard, then write atomically under local_lock.
+        with lock_ctx:
+            if cancel_check is not None and cancel_check():
+                raise HubError("同步已取消。", code="cancelled")
+            try:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN IMMEDIATE")
 
-            if pre_download_matched:
-                live_version = storage._local_preview_version(entries_repo, pre_download_matched)
-                if live_version != pre_download_version:
-                    raise HubError("同步下载期间本机条目已发生变化，请重试。", code="local_changed")
-            live_by_number, live_by_hash = storage._entry_identity_maps(conn)
-            live_links_by_remote = _hub_link_by_remote(conn, client.base_url, space_id)
-            for _idx, entry, expected_matched in selected_rows:
-                rid = str((entry.get("hub_meta") or {}).get("remote_entry_id") or "")
-                live_link = live_links_by_remote.get(rid)
-                live_matched = live_link["entry_id"] if live_link else storage._matching_entry_id(entry, live_by_number, live_by_hash)
-                if live_matched != expected_matched:
-                    raise HubError("同步下载期间本机条目已发生变化，请重试。", code="local_changed")
-            if target_batch_id and not conn.execute("SELECT 1 FROM batches WHERE id = ?", (target_batch_id,)).fetchone():
-                raise HubError("所选报账批次不存在。", code="local_changed")
-            if on_before_commit is not None:
-                on_before_commit(conn)
+                if on_before_commit is not None:
+                    on_before_commit(conn)
+                if pre_download_matched:
+                    live_version = storage._local_preview_version(entries_repo, pre_download_matched)
+                    if live_version != pre_download_version:
+                        raise HubError("同步下载期间本机条目已发生变化，请重试。", code="local_changed")
+                live_by_number, live_by_hash = storage._entry_identity_maps(conn)
+                live_links_by_remote = _hub_link_by_remote(conn, client.base_url, space_id)
+                for _idx, entry, expected_matched in selected_rows:
+                    rid = str((entry.get("hub_meta") or {}).get("remote_entry_id") or "")
+                    live_link = live_links_by_remote.get(rid)
+                    live_matched = live_link["entry_id"] if live_link else storage._matching_entry_id(entry, live_by_number, live_by_hash)
+                    if live_matched != expected_matched:
+                        raise HubError("同步下载期间本机条目已发生变化，请重试。", code="local_changed")
+                if target_batch_id and not conn.execute("SELECT 1 FROM batches WHERE id = ?", (target_batch_id,)).fetchone():
+                    raise HubError("所选报账批次不存在。", code="local_changed")
 
-            existing_profiles = [dict(r) for r in conn.execute("SELECT id, name, reviewer FROM profiles").fetchall()]
-            profile_count_before = len(existing_profiles)
-            created_profile_ids: list[str] = []
-            source_profile_map: dict[str, str] = {}
-            for src_id, dst_id in (profile_mappings.items() if isinstance(profile_mappings, dict) else []):
-                if str(dst_id or "").strip():
-                    source_profile_map[str(src_id)] = str(dst_id).strip()
-            explicit_profile_map = dict(source_profile_map)
-            resolved_profiles: dict[tuple[str, str], str] = {}
-            member_links = list_member_links(conn, client.base_url)
+                existing_profiles = [dict(r) for r in conn.execute("SELECT id, name, reviewer FROM profiles").fetchall()]
+                profile_count_before = len(existing_profiles)
+                created_profile_ids: list[str] = []
+                source_profile_map: dict[str, str] = {}
+                for src_id, dst_id in (profile_mappings.items() if isinstance(profile_mappings, dict) else []):
+                    if str(dst_id or "").strip():
+                        source_profile_map[str(src_id)] = str(dst_id).strip()
+                explicit_profile_map = dict(source_profile_map)
+                resolved_profiles: dict[tuple[str, str], str] = {}
+                member_links = list_member_links(conn, client.base_url)
 
-            def resolve_profile(source_profile: dict | None, source_id: str, owner_user_id: str = "") -> str:
-                name = str((source_profile or {}).get("name") or "").strip()
-                reviewer = str((source_profile or {}).get("reviewer") or "").strip()
+                def resolve_profile(source_profile: dict | None, source_id: str, owner_user_id: str = "") -> str:
+                    name = str((source_profile or {}).get("name") or "").strip()
+                    reviewer = str((source_profile or {}).get("reviewer") or "").strip()
 
-                def available(p):
-                    link = member_links.get(p["id"])
-                    return not owner_user_id or not link or link["user_id"] == owner_user_id
+                    def available(p):
+                        link = member_links.get(p["id"])
+                        return not owner_user_id or not link or link["user_id"] == owner_user_id
 
-                def remember(pid):
-                    if not any(p["id"] == pid and available(p) for p in existing_profiles):
-                        raise HubError("所选报账人不存在或已关联另一位团队成员，请先核对人员关联。", code="profile_binding_conflict")
+                    def remember(pid):
+                        if not any(p["id"] == pid and available(p) for p in existing_profiles):
+                            raise HubError("所选报账人不存在或已关联另一位团队成员，请先核对人员关联。", code="profile_binding_conflict")
+                        if owner_user_id and client.base_url:
+                            bound = get_member_link_by_user(conn, client.base_url, owner_user_id)
+                            if bound and bound["profile_id"] != pid:
+                                raise HubError("该成员已关联其他本机报账人，请先在团队名册中调整关联。", code="profile_binding_conflict")
+                            if not member_links.get(pid):
+                                member_links[pid] = upsert_member_link(
+                                    conn, profile_id=pid, server_url=client.base_url,
+                                    user_id=owner_user_id, user_name=name, reviewer=reviewer, now=now,
+                                )
+                        if source_id:
+                            source_profile_map[source_id] = pid
+                        resolved_profiles[(source_id, owner_user_id)] = pid
+                        return pid
+
+                    if source_id and source_id in explicit_profile_map:
+                        return remember(explicit_profile_map[source_id])
+                    if (source_id, owner_user_id) in resolved_profiles:
+                        return resolved_profiles[(source_id, owner_user_id)]
                     if owner_user_id and client.base_url:
                         bound = get_member_link_by_user(conn, client.base_url, owner_user_id)
-                        if bound and bound["profile_id"] != pid:
-                            raise HubError("该成员已关联其他本机报账人，请先在团队名册中调整关联。", code="profile_binding_conflict")
-                        if not member_links.get(pid):
-                            member_links[pid] = upsert_member_link(
-                                conn, profile_id=pid, server_url=client.base_url,
-                                user_id=owner_user_id, user_name=name, reviewer=reviewer, now=now,
-                            )
-                    if source_id:
-                        source_profile_map[source_id] = pid
-                    resolved_profiles[(source_id, owner_user_id)] = pid
-                    return pid
+                        if bound and any(p["id"] == bound["profile_id"] for p in existing_profiles):
+                            return remember(bound["profile_id"])
+                    if not name:
+                        return remember(profile_id)
+                    candidates = [p for p in existing_profiles if available(p) and p["name"] == name
+                                  and (not reviewer or str(p.get("reviewer") or "").strip() == reviewer)]
+                    if len(candidates) == 1:
+                        return remember(candidates[0]["id"])
+                    if len(candidates) > 1:
+                        raise HubError(f"本机存在多位名为「{name}」的报账人，请先在预览中指定对应身份。")
+                    import uuid
+                    new_pid = uuid.uuid4().hex
+                    conn.execute(
+                        """INSERT INTO profiles(id, name, reviewer, is_default, created_at)
+                           VALUES(?,?,?,0,?)""",
+                        (new_pid, name, reviewer, now),
+                    )
+                    created_profile_ids.append(new_pid)
+                    existing_profiles.append({"id": new_pid, "name": name, "reviewer": reviewer})
+                    return remember(new_pid)
 
-                if source_id and source_id in explicit_profile_map:
-                    return remember(explicit_profile_map[source_id])
-                if (source_id, owner_user_id) in resolved_profiles:
-                    return resolved_profiles[(source_id, owner_user_id)]
-                if owner_user_id and client.base_url:
-                    bound = get_member_link_by_user(conn, client.base_url, owner_user_id)
-                    if bound and any(p["id"] == bound["profile_id"] for p in existing_profiles):
-                        return remember(bound["profile_id"])
-                if not name:
-                    return remember(profile_id)
-                candidates = [p for p in existing_profiles if available(p) and p["name"] == name
-                              and (not reviewer or str(p.get("reviewer") or "").strip() == reviewer)]
-                if len(candidates) == 1:
-                    return remember(candidates[0]["id"])
-                if len(candidates) > 1:
-                    raise HubError(f"本机存在多位名为「{name}」的报账人，请先在预览中指定对应身份。")
-                import uuid
-                new_pid = uuid.uuid4().hex
-                conn.execute(
-                    """INSERT INTO profiles(id, name, reviewer, is_default, created_at)
-                       VALUES(?,?,?,0,?)""",
-                    (new_pid, name, reviewer, now),
+                restorer = bindle_import._EntryRestorer(
+                    entries_repo=entries_repo,
+                    attachments_repo=attachments_repo,
+                    requested_scheme_id=requested_scheme_id,
+                    adapter_service=service,
+                    inspected=inspected,
+                    import_tags=import_tags,
+                    package_profiles=package_profiles,
+                    resolve_profile=resolve_profile,
+                    source_profile_map=source_profile_map,
+                    created_files=created_files,
+                    created_dirs=created_dirs,
+                    role_mappings_by_entry=role_mappings_by_entry if isinstance(role_mappings_by_entry, dict) else {},
+                    now=now,
                 )
-                created_profile_ids.append(new_pid)
-                existing_profiles.append({"id": new_pid, "name": name, "reviewer": reviewer})
-                return remember(new_pid)
+                for idx, entry, matched_id in selected_rows:
+                    hub_meta = entry.get("hub_meta") or {}
+                    remote_link_payload = {
+                        "id": hub_meta.get("remote_entry_id") or "",
+                        "revision": hub_meta.get("revision") or 0,
+                        "owner_user_id": hub_meta.get("owner_user_id") or "",
+                        "owner_name": hub_meta.get("owner_name") or "",
+                        "review_state": hub_meta.get("review_state") or "",
+                        "review_note": hub_meta.get("review_note") or "",
+                    }
+                    invoice_no = str(entry.get("invoice_no") or "").strip()
+                    source_pid = str(entry.get("profile_id") or "__fallback__")
+                    if matched_id:
+                        destination_by_entry_index[idx] = matched_id
+                        if move_existing_entries:
+                            default_batch_entry_indexes.add(idx)
+                        role_map = role_mappings_by_entry.get(str(idx), {}) if isinstance(role_mappings_by_entry, dict) else {}
+                        entry_decisions = (
+                            raw_merge_decisions.get(str(idx))
+                            if isinstance(raw_merge_decisions, dict)
+                            else None
+                        )
+                        changes, _applied = storage._merge_existing_entry(
+                            conn,
+                            entries_repo,
+                            attachments_repo,
+                            archive,
+                            matched_id,
+                            entry,
+                            import_tags,
+                            now,
+                            created_files,
+                            False,
+                            role_mappings=role_map if isinstance(role_map, dict) else {},
+                            merge_decisions=entry_decisions,
+                            removed_files=removed_files,
+                            package_options={"include_notes": True, "include_tags": True},
+                        )
+                        incoming_batch_note = str(entry.get("batch_note") or "").strip()
+                        if incoming_batch_note and _applied.get("batch_note") != "keep_local":
+                            pending_batch_notes.append((matched_id, incoming_batch_note, False))
+                        imported_exchange_records.append((matched_id, entry))
+                        upsert_hub_link(
+                            conn,
+                            matched_id,
+                            server_url=client.base_url,
+                            space_id=space_id,
+                            space_name=space_name,
+                            remote_entry=remote_link_payload,
+                            synced_at=now,
+                        )
+                        if changes:
+                            updated_ids.append(matched_id)
+                            merged_details.append({
+                                "entry_id": matched_id,
+                                "invoice_no": invoice_no,
+                                "seller": entry.get("seller", ""),
+                                "changes": changes,
+                            })
+                        elif entry.get("hub_review_changed"):
+                            status_updated_ids.append(matched_id)
+                        else:
+                            skipped.append({
+                                "_entry_id": matched_id,
+                                "invoice_no": invoice_no,
+                                "seller": entry.get("seller", ""),
+                            })
+                        continue
 
-            restorer = bindle_import._EntryRestorer(
-                entries_repo=entries_repo,
-                attachments_repo=attachments_repo,
-                requested_scheme_id=requested_scheme_id,
-                adapter_service=service,
-                inspected=inspected,
-                import_tags=import_tags,
-                package_profiles=package_profiles,
-                resolve_profile=resolve_profile,
-                source_profile_map=source_profile_map,
-                created_files=created_files,
-                created_dirs=created_dirs,
-                role_mappings_by_entry=role_mappings_by_entry if isinstance(role_mappings_by_entry, dict) else {},
-                now=now,
-            )
-            for idx, entry, matched_id in selected_rows:
-                hub_meta = entry.get("hub_meta") or {}
-                remote_link_payload = {
-                    "id": hub_meta.get("remote_entry_id") or "",
-                    "revision": hub_meta.get("revision") or 0,
-                    "owner_user_id": hub_meta.get("owner_user_id") or "",
-                    "owner_name": hub_meta.get("owner_name") or "",
-                    "review_state": hub_meta.get("review_state") or "",
-                    "review_note": hub_meta.get("review_note") or "",
-                }
-                invoice_no = str(entry.get("invoice_no") or "").strip()
-                source_pid = str(entry.get("profile_id") or "__fallback__")
-                if matched_id:
-                    destination_by_entry_index[idx] = matched_id
-                    if move_existing_entries:
-                        default_batch_entry_indexes.add(idx)
-                    role_map = role_mappings_by_entry.get(str(idx), {}) if isinstance(role_mappings_by_entry, dict) else {}
-                    entry_decisions = (
-                        raw_merge_decisions.get(str(idx))
-                        if isinstance(raw_merge_decisions, dict)
-                        else None
-                    )
-                    changes, _applied = storage._merge_existing_entry(
-                        conn,
-                        entries_repo,
-                        attachments_repo,
-                        archive,
-                        matched_id,
-                        entry,
-                        import_tags,
-                        now,
-                        created_files,
-                        False,
-                        role_mappings=role_map if isinstance(role_map, dict) else {},
-                        merge_decisions=entry_decisions,
-                        removed_files=removed_files,
-                        package_options={"include_notes": True, "include_tags": True},
-                    )
+                    lookup_pid = "" if source_pid == "__fallback__" else source_pid
+                    source_profile = package_profiles.get(lookup_pid) or {
+                        "name": entry.get("profile_name") or hub_meta.get("owner_name") or "",
+                        "reviewer": entry.get("reviewer") or "",
+                    }
+                    override = profile_overrides.get(source_pid) or profile_overrides.get("__fallback__")
+                    if override:
+                        source_profile = dict(source_profile)
+                        for k in ("name", "reviewer"):
+                            if k in override:
+                                source_profile[k] = str(override.get(k) or "").strip()
+                    dest_pid = resolve_profile(source_profile, lookup_pid, owner_user_id=str(hub_meta.get("owner_user_id") or ""))
+                    new_id = restorer.restore(entry, idx, dest_pid, invoice_no, archive)
+                    imported_ids.append(new_id)
+                    destination_by_entry_index[idx] = new_id
+                    default_batch_entry_indexes.add(idx)
                     incoming_batch_note = str(entry.get("batch_note") or "").strip()
-                    if incoming_batch_note and _applied.get("batch_note") != "keep_local":
-                        pending_batch_notes.append((matched_id, incoming_batch_note, False))
-                    imported_exchange_records.append((matched_id, entry))
+                    if incoming_batch_note:
+                        pending_batch_notes.append((new_id, incoming_batch_note, True))
+                    imported_exchange_records.append((new_id, entry))
                     upsert_hub_link(
                         conn,
-                        matched_id,
+                        new_id,
                         server_url=client.base_url,
                         space_id=space_id,
                         space_name=space_name,
                         remote_entry=remote_link_payload,
                         synced_at=now,
                     )
-                    if changes:
-                        updated_ids.append(matched_id)
-                        merged_details.append({
-                            "entry_id": matched_id,
-                            "invoice_no": invoice_no,
-                            "seller": entry.get("seller", ""),
-                            "changes": changes,
-                        })
-                    elif entry.get("hub_review_changed"):
-                        status_updated_ids.append(matched_id)
-                    else:
-                        skipped.append({
-                            "_entry_id": matched_id,
-                            "invoice_no": invoice_no,
-                            "seller": entry.get("seller", ""),
-                        })
-                    continue
 
-                lookup_pid = "" if source_pid == "__fallback__" else source_pid
-                source_profile = package_profiles.get(lookup_pid) or {
-                    "name": entry.get("profile_name") or hub_meta.get("owner_name") or "",
-                    "reviewer": entry.get("reviewer") or "",
-                }
-                override = profile_overrides.get(source_pid) or profile_overrides.get("__fallback__")
-                if override:
-                    source_profile = dict(source_profile)
-                    for k in ("name", "reviewer"):
-                        if k in override:
-                            source_profile[k] = str(override.get(k) or "").strip()
-                dest_pid = resolve_profile(source_profile, lookup_pid, owner_user_id=str(hub_meta.get("owner_user_id") or ""))
-                new_id = restorer.restore(entry, idx, dest_pid, invoice_no, archive)
-                imported_ids.append(new_id)
-                destination_by_entry_index[idx] = new_id
-                default_batch_entry_indexes.add(idx)
-                incoming_batch_note = str(entry.get("batch_note") or "").strip()
-                if incoming_batch_note:
-                    pending_batch_notes.append((new_id, incoming_batch_note, True))
-                imported_exchange_records.append((new_id, entry))
-                upsert_hub_link(
-                    conn,
-                    new_id,
-                    server_url=client.base_url,
-                    space_id=space_id,
-                    space_name=space_name,
-                    remote_entry=remote_link_payload,
-                    synced_at=now,
+                # Also update local hub_entry_links for withdrawn remote entries if matched locally
+                for w in inspected.get("withdrawn_local") or []:
+                    local_id = w.get("local_entry_id")
+                    if local_id:
+                        cur = conn.execute(
+                            """UPDATE hub_entry_links
+                                  SET review_state = 'withdrawn', remote_revision = ?, last_synced_at = ?
+                                WHERE entry_id = ? AND server_url = ? AND space_id = ?""",
+                            (int(w.get("revision") or 0), now, local_id, client.base_url, space_id),
+                        )
+                        withdrawn_updated += int(cur.rowcount or 0)
+
+                (target_batch_id, batch_created, global_batch_created,
+                 individually_assigned, globally_assigned) = bindle_import._assign_batches(
+                    conn, now, default_batch_entry_indexes, entry_batch_overrides,
+                    destination_by_entry_index, target_batch_id, new_batch_name,
                 )
 
-            # Also update local hub_entry_links for withdrawn remote entries if matched locally
-            for w in inspected.get("withdrawn_local") or []:
-                local_id = w.get("local_entry_id")
-                if local_id:
-                    cur = conn.execute(
-                        """UPDATE hub_entry_links
-                              SET review_state = 'withdrawn', remote_revision = ?, last_synced_at = ?
-                            WHERE entry_id = ? AND server_url = ? AND space_id = ?""",
-                        (int(w.get("revision") or 0), now, local_id, client.base_url, space_id),
-                    )
-                    withdrawn_updated += int(cur.rowcount or 0)
-
-            (target_batch_id, batch_created, global_batch_created,
-             individually_assigned, globally_assigned) = bindle_import._assign_batches(
-                conn, now, default_batch_entry_indexes, entry_batch_overrides,
-                destination_by_entry_index, target_batch_id, new_batch_name,
-            )
-
-            for note_entry_id, incoming_note, is_new in pending_batch_notes:
-                batch_row = conn.execute(
-                    "SELECT batch_id, note FROM batch_entries WHERE entry_id = ? LIMIT 1",
-                    (note_entry_id,),
-                ).fetchone()
-                note_applied = False
-                if batch_row:
-                    merged_bnote = merge_text(str(batch_row["note"] or ""), incoming_note)
-                    if merged_bnote != str(batch_row["note"] or ""):
-                        conn.execute(
-                            "UPDATE batch_entries SET note = ? WHERE batch_id = ? AND entry_id = ?",
-                            (merged_bnote, batch_row["batch_id"], note_entry_id),
-                        )
-                        note_applied = True
-                else:
-                    field_row = conn.execute(
-                        "SELECT current FROM entry_fields WHERE entry_id = ? AND field = 'notes'",
+                for note_entry_id, incoming_note, is_new in pending_batch_notes:
+                    batch_row = conn.execute(
+                        "SELECT batch_id, note FROM batch_entries WHERE entry_id = ? LIMIT 1",
                         (note_entry_id,),
                     ).fetchone()
-                    current_notes = str(field_row["current"] or "") if field_row else ""
-                    if incoming_note not in current_notes:
-                        tagged = incoming_note if incoming_note.startswith(BATCH_NOTE_PREFIX.strip()) else f"{BATCH_NOTE_PREFIX}{incoming_note}"
-                        next_notes = merge_text(current_notes, tagged)
-                        if field_row is None:
+                    note_applied = False
+                    if batch_row:
+                        merged_bnote = merge_text(str(batch_row["note"] or ""), incoming_note)
+                        if merged_bnote != str(batch_row["note"] or ""):
                             conn.execute(
-                                """INSERT INTO entry_fields(entry_id, field, origin, current, modified, value_source)
-                                   VALUES(?, 'notes', '', ?, 0, '')""",
-                                (note_entry_id, next_notes),
+                                "UPDATE batch_entries SET note = ? WHERE batch_id = ? AND entry_id = ?",
+                                (merged_bnote, batch_row["batch_id"], note_entry_id),
                             )
-                        else:
-                            conn.execute(
-                                "UPDATE entry_fields SET current = ? WHERE entry_id = ? AND field = 'notes'",
-                                (next_notes, note_entry_id),
-                            )
-                        if not is_new:
-                            conn.execute(
-                                """INSERT INTO field_history(entry_id, field, old_value, new_value, profile_id, changed_at)
-                                   VALUES(?, 'notes', ?, ?, '', ?)""",
-                                (note_entry_id, current_notes, next_notes, now),
-                            )
-                        note_applied = True
-                if note_applied and not is_new:
-                    conn.execute("UPDATE entries SET updated_at = ? WHERE id = ?", (now, note_entry_id))
-                    if note_entry_id not in updated_ids:
-                        updated_ids.append(note_entry_id)
-                    skipped = [item for item in skipped if item.get("_entry_id") != note_entry_id]
+                            note_applied = True
+                    else:
+                        field_row = conn.execute(
+                            "SELECT current FROM entry_fields WHERE entry_id = ? AND field = 'notes'",
+                            (note_entry_id,),
+                        ).fetchone()
+                        current_notes = str(field_row["current"] or "") if field_row else ""
+                        if incoming_note not in current_notes:
+                            tagged = incoming_note if incoming_note.startswith(BATCH_NOTE_PREFIX.strip()) else f"{BATCH_NOTE_PREFIX}{incoming_note}"
+                            next_notes = merge_text(current_notes, tagged)
+                            if field_row is None:
+                                conn.execute(
+                                    """INSERT INTO entry_fields(entry_id, field, origin, current, modified, value_source)
+                                       VALUES(?, 'notes', '', ?, 0, '')""",
+                                    (note_entry_id, next_notes),
+                                )
+                            else:
+                                conn.execute(
+                                    "UPDATE entry_fields SET current = ? WHERE entry_id = ? AND field = 'notes'",
+                                    (next_notes, note_entry_id),
+                                )
+                            if not is_new:
+                                conn.execute(
+                                    """INSERT INTO field_history(entry_id, field, old_value, new_value, profile_id, changed_at)
+                                       VALUES(?, 'notes', ?, ?, '', ?)""",
+                                    (note_entry_id, current_notes, next_notes, now),
+                                )
+                            note_applied = True
+                    if note_applied and not is_new:
+                        conn.execute("UPDATE entries SET updated_at = ? WHERE id = ?", (now, note_entry_id))
+                        if note_entry_id not in updated_ids:
+                            updated_ids.append(note_entry_id)
+                        skipped = [item for item in skipped if item.get("_entry_id") != note_entry_id]
 
-            for item in skipped:
-                item.pop("_entry_id", None)
+                for item in skipped:
+                    item.pop("_entry_id", None)
 
-            affected_ids = list(dict.fromkeys(imported_ids + updated_ids))
-            if affected_ids and created_profile_ids:
-                has_default = conn.execute("SELECT 1 FROM profiles WHERE is_default = 1 LIMIT 1").fetchone()
-                if not has_default:
-                    conn.execute("UPDATE profiles SET is_default = 1 WHERE id = ?", (created_profile_ids[0],))
-                profile_count_after = conn.execute("SELECT COUNT(*) c FROM profiles").fetchone()["c"]
-                if profile_count_before < 2 <= profile_count_after:
-                    conn.execute(
-                        """INSERT INTO meta(key, value) VALUES('tidoc.multiClaimantMode', '1')
-                           ON CONFLICT(key) DO UPDATE SET value = excluded.value"""
-                    )
-
-            for affected_id in affected_ids:
-                entries_repo.recompute_status(affected_id, commit=False)
-                if entries_repo.has_imported_payment_recognition(affected_id):
-                    entries_repo.refresh_payment_check(
-                        affected_id, commit=False, remind_pending=False, imported_only=True
-                    )
-                else:
-                    has_local_pay_rec = conn.execute(
-                        """SELECT 1 FROM attachments
-                            WHERE entry_id = ? AND type = 'payment_screenshot'
-                              AND COALESCE(recognition_status, '') <> ''
-                              AND recognition_version NOT LIKE '%:imported'
-                            LIMIT 1""",
-                        (affected_id,),
-                    ).fetchone() is not None
-                    if not has_local_pay_rec:
-                        entries_repo.clear_payment_check(affected_id, commit=False)
-
-            remote_snapshot_digests: dict[str, str] = {}
-            if imported_exchange_records:
-                post_snapshots = storage._import_preview_snapshots(
-                    entries_repo, {entry_id for entry_id, _ in imported_exchange_records}
-                )
-                for rec_entry_id, incoming_entry in imported_exchange_records:
-                    inc_snap = build_entry_snapshot(incoming_entry)
-                    remote_snapshot_digests[rec_entry_id] = record_exchange_base(
-                        conn, rec_entry_id, inc_snap, "import", now
-                    )
-                    post_local = post_snapshots.get(rec_entry_id)
-                    if post_local is not None:
-                        local_snap = build_entry_snapshot(
-                            post_local,
-                            batch_note=str(post_local.get("_batch_note") or ""),
-                            extension_values=post_local.get("_extension_values"),
+                affected_ids = list(dict.fromkeys(imported_ids + updated_ids))
+                if affected_ids and created_profile_ids:
+                    has_default = conn.execute("SELECT 1 FROM profiles WHERE is_default = 1 LIMIT 1").fetchone()
+                    if not has_default:
+                        conn.execute("UPDATE profiles SET is_default = 1 WHERE id = ?", (created_profile_ids[0],))
+                    profile_count_after = conn.execute("SELECT COUNT(*) c FROM profiles").fetchone()["c"]
+                    if profile_count_before < 2 <= profile_count_after:
+                        conn.execute(
+                            """INSERT INTO meta(key, value) VALUES('tidoc.multiClaimantMode', '1')
+                               ON CONFLICT(key) DO UPDATE SET value = excluded.value"""
                         )
-                        record_exchange_base(conn, rec_entry_id, local_snap, "import", now)
 
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            for file_path in reversed(created_files):
-                try:
-                    file_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            for folder in created_dirs:
-                if folder.is_dir():
+                for affected_id in affected_ids:
+                    entries_repo.recompute_status(affected_id, commit=False)
+                    if entries_repo.has_imported_payment_recognition(affected_id):
+                        entries_repo.refresh_payment_check(
+                            affected_id, commit=False, remind_pending=False, imported_only=True
+                        )
+                    else:
+                        has_local_pay_rec = conn.execute(
+                            """SELECT 1 FROM attachments
+                                WHERE entry_id = ? AND type = 'payment_screenshot'
+                                  AND COALESCE(recognition_status, '') <> ''
+                                  AND recognition_version NOT LIKE '%:imported'
+                                LIMIT 1""",
+                            (affected_id,),
+                        ).fetchone() is not None
+                        if not has_local_pay_rec:
+                            entries_repo.clear_payment_check(affected_id, commit=False)
+
+                remote_snapshot_digests: dict[str, str] = {}
+                if imported_exchange_records:
+                    post_snapshots = storage._import_preview_snapshots(
+                        entries_repo, {entry_id for entry_id, _ in imported_exchange_records}
+                    )
+                    for rec_entry_id, incoming_entry in imported_exchange_records:
+                        inc_snap = build_entry_snapshot(incoming_entry)
+                        remote_snapshot_digests[rec_entry_id] = record_exchange_base(
+                            conn, rec_entry_id, inc_snap, "import", now
+                        )
+                        post_local = post_snapshots.get(rec_entry_id)
+                        if post_local is not None:
+                            local_snap = build_entry_snapshot(
+                                post_local,
+                                batch_note=str(post_local.get("_batch_note") or ""),
+                                extension_values=post_local.get("_extension_values"),
+                            )
+                            record_exchange_base(conn, rec_entry_id, local_snap, "import", now)
+
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                for file_path in reversed(created_files):
                     try:
-                        shutil.rmtree(folder)
+                        file_path.unlink(missing_ok=True)
                     except OSError:
                         pass
-            raise
+                for folder in created_dirs:
+                    if folder.is_dir():
+                        try:
+                            shutil.rmtree(folder)
+                        except OSError:
+                            pass
+                raise
 
     for old_path in removed_files:
         try:

@@ -8,6 +8,7 @@ import re
 import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,6 +23,8 @@ VALID_REVIEW_STATES = ("submitted", "needs_fix", "updated", "locked", "withdrawn
 VALID_REIMBURSEMENT_STAGES = ("organizing", "submitted_finance", "reimbursed")
 MAX_ANCESTORS = 100
 MAX_ENTRY_BLOBS = 200
+LAST_SEEN_THROTTLE_SECONDS = 60.0
+LAST_SEEN_CACHE_MAX = 4096
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -235,6 +238,9 @@ class HubDB(MemberAccounts):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._last_seen_persisted: dict[str, float] = {}
+        self._last_seen_throttle_seconds = LAST_SEEN_THROTTLE_SECONDS
+        self._last_seen_max_entries = LAST_SEEN_CACHE_MAX
         self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         with self._lock:
@@ -292,6 +298,21 @@ class HubDB(MemberAccounts):
             user = self._public_user(self.conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone())
         return user, token
 
+    def _record_last_seen_locked(self, uid: str, mono_now: float, interval: float) -> None:
+        cache = self._last_seen_persisted
+        cache.pop(uid, None)
+        if len(cache) >= self._last_seen_max_entries:
+            stale = [
+                k for k, ts in cache.items()
+                if mono_now < ts or (mono_now - ts) >= interval
+            ]
+            for k in stale:
+                cache.pop(k, None)
+            while len(cache) >= self._last_seen_max_entries:
+                oldest = next(iter(cache))
+                cache.pop(oldest, None)
+        cache[uid] = mono_now
+
     def authenticate(self, token: str) -> dict | None:
         raw = str(token or "").strip()
         if not raw:
@@ -307,10 +328,23 @@ class HubDB(MemberAccounts):
                 return None
             if int(row["disabled"] or 0):
                 return None
-            now = _now_iso()
-            self.conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (now, row["id"]))
-            self.conn.commit()
-            return self._public_user(row)
+            uid = str(row["id"])
+            mono_now = time.monotonic()
+            last_mono = self._last_seen_persisted.get(uid)
+            interval = float(self._last_seen_throttle_seconds)
+            should_write = (
+                last_mono is None
+                or mono_now < last_mono
+                or (mono_now - last_mono) >= interval
+            )
+            user_out = self._public_user(row)
+            if should_write:
+                now = _now_iso()
+                self.conn.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (now, uid))
+                self.conn.commit()
+                user_out["last_seen_at"] = now
+                self._record_last_seen_locked(uid, mono_now, interval)
+            return user_out
 
     @staticmethod
     def _public_user(row) -> dict:
@@ -811,6 +845,60 @@ class HubDB(MemberAccounts):
             if not blob:
                 raise HubDbError("附件尚未就绪或不存在。", status=404, code="blob_not_ready")
             return dict(blob)
+
+    def authorize_blob_downloads_batch(self, user: dict, items: list[dict]) -> list[dict]:
+        """Verify RBAC and entry/SHA ownership for every item in a batch before returning any blob."""
+        normalized: list[tuple[str, str, str]] = []
+        for item in items:
+            digest = validate_sha256(item.get("sha256", ""))
+            space_id = str(item.get("space_id") or "").strip()
+            entry_id = str(item.get("entry_id") or "").strip()
+            normalized.append((space_id, entry_id, digest))
+        results: list[dict] = []
+        with self._lock:
+            entry_cache: dict[tuple[str, str], tuple[set[str], dict[str, str]]] = {}
+            blob_cache: dict[tuple[str, str], dict] = {}
+            for space_id, entry_id, digest in normalized:
+                cache_key = (space_id, entry_id)
+                cached_entry = entry_cache.get(cache_key)
+                if cached_entry is None:
+                    entry = self.conn.execute(
+                        "SELECT owner_user_id, blob_shas_json, blob_keys_json FROM space_entries WHERE id = ? AND space_id = ?",
+                        (entry_id, space_id),
+                    ).fetchone()
+                    if not entry:
+                        raise HubDbError("条目不存在或无权访问。", status=404, code="not_found")
+                    if user["role"] != "admin" and entry["owner_user_id"] != user["id"]:
+                        raise HubDbError("无权下载其他成员的报账材料。", status=403, code="forbidden")
+                    blob_shas = set(json.loads(entry["blob_shas_json"] or "[]"))
+                    blob_keys = json.loads(entry["blob_keys_json"] or "{}")
+                    cached_entry = (blob_shas, blob_keys)
+                    entry_cache[cache_key] = cached_entry
+                blob_shas, blob_keys = cached_entry
+                if digest not in blob_shas:
+                    raise HubDbError("该文件不属于指定条目。", status=403, code="blob_not_in_entry")
+                storage_key = str(blob_keys.get(digest) or "")
+                if not storage_key:
+                    raise HubDbError("附件索引缺失或尚未就绪。", status=404, code="blob_not_ready")
+                b_key = (storage_key, digest)
+                blob_dict = blob_cache.get(b_key)
+                if blob_dict is None:
+                    blob = self.conn.execute(
+                        "SELECT * FROM blobs WHERE storage_key = ? AND sha256 = ? AND status = 'ready'",
+                        (storage_key, digest),
+                    ).fetchone()
+                    if not blob:
+                        raise HubDbError("附件尚未就绪或不存在。", status=404, code="blob_not_ready")
+                    blob_dict = dict(blob)
+                    blob_cache[b_key] = blob_dict
+                results.append({
+                    "sha256": digest,
+                    "space_id": space_id,
+                    "entry_id": entry_id,
+                    "size_bytes": blob_dict["size_bytes"],
+                    "storage_key": blob_dict["storage_key"],
+                })
+        return results
 
     # ------------------------------------------------------------------ Entries
     @staticmethod

@@ -21,7 +21,11 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     env:
       VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
     steps:
@@ -32,6 +36,7 @@ jobs:
           cache: pip
       # Fail before any build starts if the tag is not 1.2.3 or 1.2.3-beta.1 shaped.
       - name: Validate release version
+        shell: bash
         run: python scripts/release_version.py "${VERSION#v}"
       - name: Install test dependencies
         run: |

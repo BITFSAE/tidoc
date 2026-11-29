@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -95,6 +96,33 @@ def _wait_sync_state(api: Api, batch_id: str, expected_states: set[str], *, time
             return info, data
         time.sleep(0.03)
     raise AssertionError(f"Batch {batch_id} did not reach {expected_states} within {timeout}s")
+
+
+@contextmanager
+def _override_sync_interval(api: Api, batch_id: str, interval: float, *, max_backoff: float | None = None):
+    mgr = api._hub_sync_manager()
+    prev_interval = mgr._interval_seconds
+    prev_max_backoff = mgr._max_backoff_seconds
+    mgr._interval_seconds = interval
+    if max_backoff is not None:
+        mgr._max_backoff_seconds = max_backoff
+    try:
+        yield mgr
+    finally:
+        mgr._interval_seconds = prev_interval
+        if max_backoff is not None:
+            mgr._max_backoff_seconds = prev_max_backoff
+        with mgr._lock:
+            rt = mgr._runtime.get(batch_id)
+            if rt is not None:
+                rt["next_due_at"] = time.monotonic() + prev_interval
+
+
+def _reset_due_at(mgr, batch_id: str) -> None:
+    with mgr._lock:
+        rt = mgr._runtime.get(batch_id)
+        if rt is not None:
+            rt["next_due_at"] = 0.0
 
 
 @pytest.fixture
@@ -275,17 +303,12 @@ def test_auto_sync_upload_pull_no_repush_and_other_batch_preservation(env):
     assert hub.snapshot_requests() == []
     # Use a wider interval during this single-tick probe so slow CI runners do not re-enqueue
     # a second periodic /sync-state before _wait_batch_settled observes the settled state.
-    member_mgr = member_api._hub_sync_manager()
-    prev_interval = member_mgr._interval_seconds
-    member_mgr._interval_seconds = 5.0
-    try:
+    with _override_sync_interval(member_api, member_batch, 5.0):
         assert member_api.hub_set_batch_auto_sync(member_batch, True)["ok"]
         _wait_batch_settled(member_api, member_batch)
         reqs = hub.snapshot_requests()
         assert reqs == [("GET", f"/tidoc-hub/api/v1/spaces/{space_id}/sync-state")]
         assert member_api.hub_set_batch_auto_sync(member_batch, False)["ok"]
-    finally:
-        member_mgr._interval_seconds = prev_interval
 
     # Admin auto-sync pulls new entry into admin_batch and bumps generation
     gen_before = admin_api.hub_sync_tick()["data"]["generation"]
@@ -302,26 +325,14 @@ def test_auto_sync_upload_pull_no_repush_and_other_batch_preservation(env):
     # Unchanged ticks on admin must NOT increment generation or re-apply unchanged entry
     gen_stable = a_tick["generation"]
     updated_at_before = a_entry["updated_at"]
-    admin_mgr = admin_api._hub_sync_manager()
-    admin_prev_interval = admin_mgr._interval_seconds
-    admin_mgr._interval_seconds = 5.0
-    try:
+    with _override_sync_interval(admin_api, admin_batch, 5.0) as admin_mgr:
         _wait_batch_settled(admin_api, admin_batch)
         hub.clear_requests()
-        with admin_mgr._lock:
-            rt = admin_mgr._runtime.get(admin_batch)
-            if rt is not None:
-                rt["next_due_at"] = 0.0
+        _reset_due_at(admin_mgr, admin_batch)
         a_info2, a_tick2 = _wait_batch_settled(admin_api, admin_batch)
         assert a_tick2["generation"] == gen_stable
         assert admin_api.entries.get(a_eid)["updated_at"] == updated_at_before
         assert hub.snapshot_requests() == [("GET", f"/tidoc-hub/api/v1/spaces/{space_id}/sync-state")]
-    finally:
-        admin_mgr._interval_seconds = admin_prev_interval
-        with admin_mgr._lock:
-            rt = admin_mgr._runtime.get(admin_batch)
-            if rt is not None:
-                rt["next_due_at"] = time.monotonic() + admin_prev_interval
 
     # Member modifies field + adds new attachment -> manual sync uploads ONLY changed entry (new blob only)
     phys_png = _write_file(tmp, "m_phys.png", b"\x89PNG\r\n\x1a\nphysical-item")
@@ -537,12 +548,6 @@ def test_archive_unlink_backoff_and_old_server_upgrade_status(env, monkeypatch):
     assert admin_api.archive_batch(b_id, False)["ok"]
 
     # 2. Error backoff: force sync_state error and verify backoff skips immediate ticks
-    mgr = admin_api._hub_sync_manager()
-    prev_interval = mgr._interval_seconds
-    prev_max_backoff = mgr._max_backoff_seconds
-    mgr._interval_seconds = 0.5
-    mgr._max_backoff_seconds = 2.0
-    client = mgr._get_worker_client(base, env["admin_token"])
     calls = 0
 
     def fail_once(sid):
@@ -550,14 +555,12 @@ def test_archive_unlink_backoff_and_old_server_upgrade_status(env, monkeypatch):
         calls += 1
         raise HubError("模拟网络超时", status=503)
 
-    try:
+    with _override_sync_interval(admin_api, b_id, 0.5, max_backoff=2.0) as mgr:
+        client = mgr._get_worker_client(base, env["admin_token"])
         _wait_batch_settled(admin_api, b_id)
         with monkeypatch.context() as patch:
             patch.setattr(client, "sync_state", fail_once)
-            with mgr._lock:
-                rt = mgr._runtime.get(b_id)
-                if rt is not None:
-                    rt["next_due_at"] = 0.0
+            _reset_due_at(mgr, b_id)
             err_info, _ = _wait_sync_state(admin_api, b_id, {"error"})
             assert err_info["state"] == "error"
             calls_at_error = calls
@@ -565,9 +568,6 @@ def test_archive_unlink_backoff_and_old_server_upgrade_status(env, monkeypatch):
             admin_api.hub_sync_tick()
             time.sleep(0.03)
             assert calls == calls_at_error
-    finally:
-        mgr._interval_seconds = prev_interval
-        mgr._max_backoff_seconds = prev_max_backoff
 
     # 3. Old server without /sync-state gives clear upgrade-needed state
     old_client = mgr._get_worker_client(base, env["admin_token"])

@@ -25,6 +25,8 @@ JOIN_RATE_LIMIT = 20
 
 RE_SPACE = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)$")
 RE_SPACE_SYNC_STATE = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)/sync-state$")
+RE_SPACE_REIMBURSEMENT = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)/reimbursement$")
+RE_SPACE_REIMBURSEMENT_HISTORY = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)/reimbursement-history$")
 RE_SPACE_ENTRIES = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)/entries$")
 RE_SPACE_ENTRY = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)/entries/([a-zA-Z0-9_-]+)$")
 RE_SPACE_PUSH = re.compile(r"^/api/v1/spaces/([a-zA-Z0-9_-]+)/entries/push$")
@@ -269,7 +271,15 @@ class _HubHandler(BaseHTTPRequestHandler):
                     "api_version": 1,
                     "storage": self.server.store.mode,
                     "max_blob_bytes": self.server.config.max_blob_bytes,
-                    "features": ["batch_blob_upload", "incremental_push", "space_sync_state", "member_accounts"],
+                    "features": [
+                        "batch_blob_upload",
+                        "incremental_push",
+                        "space_sync_state",
+                        "member_accounts",
+                        "roster_sync",
+                        "batch_reimbursement",
+                        "member_delete",
+                    ],
                 })
                 return
 
@@ -306,7 +316,19 @@ class _HubHandler(BaseHTTPRequestHandler):
                 user = self._require_auth()
                 include_archived = (qs.get("include_archived", ["0"])[0] == "1")
                 spaces = self.server.db.list_spaces(user, include_archived=include_archived)
-                self._send_json(200, {"ok": True, "spaces": spaces, "features": ["batch_blob_upload", "incremental_push", "space_sync_state", "member_accounts"]})
+                self._send_json(200, {
+                    "ok": True,
+                    "spaces": spaces,
+                    "features": [
+                        "batch_blob_upload",
+                        "incremental_push",
+                        "space_sync_state",
+                        "member_accounts",
+                        "roster_sync",
+                        "batch_reimbursement",
+                        "member_delete",
+                    ],
+                })
                 return
 
             if method == "POST" and rel_path == "/api/v1/spaces":
@@ -316,6 +338,9 @@ class _HubHandler(BaseHTTPRequestHandler):
                     body.get("name", ""),
                     body.get("description", ""),
                     created_by=admin["id"],
+                    reimbursement_stage=body.get("reimbursement_stage", "organizing"),
+                    reimbursement_date=body.get("reimbursement_date", ""),
+                    reimbursement_note=body.get("reimbursement_note", ""),
                 )
                 self._send_json(200, {"ok": True, "space": space})
                 return
@@ -331,6 +356,28 @@ class _HubHandler(BaseHTTPRequestHandler):
                     status=body.get("status"),
                 )
                 self._send_json(200, {"ok": True, "space": space})
+                return
+
+            m = RE_SPACE_REIMBURSEMENT.match(rel_path)
+            if m and method in ("POST", "PATCH"):
+                admin = self._require_auth(admin=True)
+                body = self._read_json()
+                space = self.server.db.update_space_reimbursement(
+                    admin,
+                    m.group(1),
+                    stage=body.get("stage", ""),
+                    stage_date=body.get("stage_date", ""),
+                    note=body.get("note", ""),
+                    expected_revision=body.get("expected_revision"),
+                )
+                self._send_json(200, {"ok": True, "space": space})
+                return
+
+            m = RE_SPACE_REIMBURSEMENT_HISTORY.match(rel_path)
+            if m and method == "GET":
+                user = self._require_auth()
+                space, history = self.server.db.list_space_reimbursement_history(user, m.group(1))
+                self._send_json(200, {"ok": True, "space": space, "history": history})
                 return
 
             # Admin invites & users
@@ -375,6 +422,20 @@ class _HubHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True})
                 return
 
+            if method == "GET" and rel_path == "/api/v1/admin/member-bindings":
+                admin = self._require_auth(admin=True)
+                self._send_json(200, {"ok": True, **self.server.db.list_member_bindings(admin)})
+                return
+
+            if method == "POST" and rel_path == "/api/v1/admin/member-bindings":
+                admin = self._require_auth(admin=True)
+                body = self._read_json()
+                res = self.server.db.save_member_bindings(
+                    admin, body.get("bindings"), force=body.get("force") is True,
+                )
+                self._send_json(200, {"ok": True, **res})
+                return
+
             if method == "GET" and rel_path == "/api/v1/admin/users":
                 self._require_auth(admin=True)
                 self._send_json(200, {"ok": True, "users": self.server.db.list_users()})
@@ -384,13 +445,23 @@ class _HubHandler(BaseHTTPRequestHandler):
             if m and method == "PATCH":
                 admin = self._require_auth(admin=True)
                 body = self._read_json()
+                before = next((u for u in self.server.db.list_users() if u["id"] == m.group(1)), None)
                 updated = self.server.db.update_user(
                     admin,
                     m.group(1),
+                    name=body.get("name"),
+                    reviewer=body.get("reviewer"),
                     disabled=body.get("disabled"),
                     role=body.get("role"),
                 )
-                self._send_json(200, {"ok": True, "user": updated})
+                credentials_revoked = bool(before and before["role"] != updated["role"])
+                self._send_json(200, {"ok": True, "user": updated, "credentials_revoked": credentials_revoked})
+                return
+
+            if m and method == "DELETE":
+                admin = self._require_auth(admin=True)
+                deleted = self.server.db.delete_user(admin, m.group(1))
+                self._send_json(200, {"ok": True, **deleted})
                 return
 
             # Blobs (scoped per-user under blobs/<user_id>/<sha256>)
@@ -477,6 +548,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                     review_state=str(body.get("review_state") or ""),
                     review_note=str(body.get("review_note") or ""),
                     base_revision=int(body.get("base_revision") or 0),
+                    submission_id=str(body.get("submission_id") or ""),
                 )
                 self._send_json(200, {"ok": True, "entry": entry})
                 return
@@ -582,6 +654,9 @@ class _HubHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self) -> None:
         self._dispatch("PUT")
+
+    def do_DELETE(self) -> None:
+        self._dispatch("DELETE")
 
 
 def create_server(config: HubConfig) -> HubServer:

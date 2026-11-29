@@ -12,11 +12,41 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 import json
 from datetime import datetime
 
 from .database import Database
+
+VALID_REIMBURSEMENT_STAGES = ("organizing", "submitted_finance", "reimbursed")
+
+
+def _validate_stage_date(raw: str | None) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise ValueError("日期格式无效，请使用 YYYY-MM-DD。")
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError("日期无效，请检查年月日。") from exc
+    return text
+
+
+def _normalize_batch_reimbursement(batch: dict) -> dict:
+    if not batch:
+        return batch
+    stage = str(batch.get("reimbursement_stage") or "organizing").strip()
+    if stage not in VALID_REIMBURSEMENT_STAGES:
+        stage = "organizing"
+    batch["reimbursement_stage"] = stage
+    batch["reimbursement_date"] = str(batch.get("reimbursement_date") or "")
+    batch["reimbursement_note"] = str(batch.get("reimbursement_note") or "")
+    batch["reimbursement_updated_at"] = str(batch.get("reimbursement_updated_at") or "")
+    batch["reimbursement_updated_by"] = str(batch.get("reimbursement_updated_by") or "")
+    return batch
 
 
 def _now() -> str:
@@ -98,6 +128,125 @@ class BatchRepo:
 
     def set_archived(self, batch_id: str, archived: bool = True) -> dict:
         return self.update(batch_id, archived=archived)
+
+    def update_reimbursement(
+        self,
+        batch_id: str,
+        stage: str,
+        stage_date: str = "",
+        note: str = "",
+        *,
+        actor_name: str = "",
+        actor_id: str = "",
+        source: str = "local",
+        allow_archived: bool = False,
+    ) -> dict:
+        next_stage = str(stage or "").strip()
+        if next_stage not in VALID_REIMBURSEMENT_STAGES:
+            raise ValueError("无效的报销阶段。")
+        next_date = _validate_stage_date(stage_date)
+        next_note = str(note or "").strip()[:500]
+        now = _now()
+        with self.db.transaction():
+            row = self.db.conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+            if not row:
+                raise ValueError("批次不存在。")
+            if row["archived"] and not allow_archived:
+                raise ValueError("已归档批次默认只读，请恢复到在办后再更正报销进度。")
+            from_stage = str(row["reimbursement_stage"] or "organizing")
+            cur_date = str(row["reimbursement_date"] or "")
+            cur_note = str(row["reimbursement_note"] or "")
+            if next_stage == from_stage and next_date == cur_date and next_note == cur_note:
+                return self.get(batch_id)
+            actor_label = str(actor_name or "").strip() or "本机"
+            self.db.conn.execute(
+                """UPDATE batches
+                      SET reimbursement_stage = ?,
+                          reimbursement_date = ?,
+                          reimbursement_note = ?,
+                          reimbursement_updated_at = ?,
+                          reimbursement_updated_by = ?,
+                          updated_at = ?
+                    WHERE id = ?""",
+                (next_stage, next_date, next_note, now, actor_label, now, batch_id),
+            )
+            self.db.conn.execute(
+                """INSERT INTO batch_reimbursement_history(
+                       batch_id, from_stage, to_stage, stage_date, note,
+                       actor_name, actor_id, source, changed_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (batch_id, from_stage, next_stage, next_date, next_note, actor_label, str(actor_id or ""), source, now),
+            )
+        return self.get(batch_id)
+
+    def sync_reimbursement_from_hub(
+        self,
+        batch_id: str,
+        *,
+        stage: str,
+        stage_date: str = "",
+        note: str = "",
+        updated_at: str = "",
+        updated_by: str = "",
+        commit: bool = True,
+    ) -> bool:
+        next_stage = str(stage or "organizing").strip()
+        if next_stage not in VALID_REIMBURSEMENT_STAGES:
+            next_stage = "organizing"
+        next_date = str(stage_date or "").strip()
+        next_note = str(note or "").strip()[:500]
+        next_updated_at = str(updated_at or "").strip()
+        next_updated_by = str(updated_by or "").strip()
+        row = self.db.conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+        if not row:
+            return False
+        from_stage = str(row["reimbursement_stage"] or "organizing")
+        cur_date = str(row["reimbursement_date"] or "")
+        cur_note = str(row["reimbursement_note"] or "")
+        cur_updated_at = str(row["reimbursement_updated_at"] or "")
+        cur_updated_by = str(row["reimbursement_updated_by"] or "")
+        if (
+            next_stage == from_stage
+            and next_date == cur_date
+            and next_note == cur_note
+            and next_updated_at == cur_updated_at
+            and next_updated_by == cur_updated_by
+        ):
+            return False
+        now = _now()
+        self.db.conn.execute(
+            """UPDATE batches
+                  SET reimbursement_stage = ?,
+                      reimbursement_date = ?,
+                      reimbursement_note = ?,
+                      reimbursement_updated_at = ?,
+                      reimbursement_updated_by = ?,
+                      updated_at = ?
+                WHERE id = ?""",
+            (next_stage, next_date, next_note, next_updated_at or now, next_updated_by, now, batch_id),
+        )
+        if next_stage != from_stage or next_date != cur_date or next_note != cur_note:
+            self.db.conn.execute(
+                """INSERT INTO batch_reimbursement_history(
+                       batch_id, from_stage, to_stage, stage_date, note,
+                       actor_name, actor_id, source, changed_at
+                   ) VALUES(?,?,?,?,?,?,?,'hub',?)""",
+                (batch_id, from_stage, next_stage, next_date, next_note, next_updated_by or "共享区管理员", "", next_updated_at or now),
+            )
+        if commit:
+            self.db.conn.commit()
+        return True
+
+    def reimbursement_history(self, batch_id: str) -> list[dict]:
+        rows = self.db.conn.execute(
+            """SELECT id, batch_id, from_stage, to_stage, stage_date, note,
+                      actor_name, actor_id, source, changed_at
+                 FROM batch_reimbursement_history
+                WHERE batch_id = ?
+                ORDER BY id DESC""",
+            (batch_id,),
+        ).fetchall()
+        return [_row_to_dict(r) for r in rows]
 
     def delete(self, batch_id: str, *, commit: bool = True) -> None:
         # batch_entries 由外键 ON DELETE CASCADE 清理（数据库已开 foreign_keys=ON）。
@@ -264,6 +413,7 @@ class BatchRepo:
             return None
         batch = _row_to_dict(row)
         batch["archived"] = bool(batch.get("archived"))
+        _normalize_batch_reimbursement(batch)
         batch["output_settings"] = self._output_settings(batch_id)
         batch["payee_mappings"] = {
             item['scheme_id']:{key:item[key] for key in ('id','name','personnel_id','contact','account_type','bank_name','account_number')}
@@ -289,6 +439,7 @@ class BatchRepo:
         for r in rows:
             batch = _row_to_dict(r)
             batch["archived"] = bool(batch.get("archived"))
+            _normalize_batch_reimbursement(batch)
             batch["output_settings"] = self._output_settings(batch["id"])
             batch["stats"] = self._stats(batch["id"])
             batch["count"] = batch["stats"]["count"]

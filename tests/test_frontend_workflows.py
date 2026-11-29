@@ -795,3 +795,137 @@ assert.equal(document.activeElement, last);
 restoreEntryDetailFocus('deleted-entry');
 assert.equal(document.activeElement, last);
 """)
+
+
+def test_batch_reimbursement_summary_menu_dialog_and_permissions():
+    run_selection(r"""
+(async () => {
+  const mkEl = (tag = 'div', cls = '', html = '') => {
+    const children = new Map();
+    const attrs = new Map();
+    const listeners = {};
+    const node = {
+      tagName: tag.toUpperCase(), className: cls, innerHTML: html, textContent: '',
+      value: '', checked: false, disabled: false, open: false, dataset: {}, children: [],
+      classList: {
+        _set: new Set(cls ? cls.split(/\s+/) : []),
+        toggle(k, on) { if (on === undefined ? !this._set.has(k) : on) this._set.add(k); else this._set.delete(k); },
+        add(...ks) { ks.forEach(k => this._set.add(k)); },
+        remove(...ks) { ks.forEach(k => this._set.delete(k)); },
+        contains(k) { return this._set.has(k); },
+      },
+      setAttribute(k, v) { attrs.set(k, v); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+      dispatch(ev) { (listeners[ev] || []).forEach(fn => fn()); },
+      querySelector(sel) {
+        if (!children.has(sel)) children.set(sel, mkEl());
+        return children.get(sel);
+      },
+      querySelectorAll() { return []; },
+      focus() {},
+    };
+    return node;
+  };
+  let curModal, menuNode;
+  const apiCalls = [], toasts = [];
+  document.createElement = (tag) => mkEl(tag);
+  globalThis.el = mkEl;
+  globalThis.esc = s => String(s ?? '');
+  globalThis.mkBtn = (textContent, style, onclick) => Object.assign(mkEl('button'), {textContent, style, onclick});
+  globalThis.toast = (msg, kind) => toasts.push([msg, kind]);
+  globalThis.refreshEntries = async () => {};
+  globalThis.iconEdit = () => '<svg/>';
+  globalThis.iconCheck = () => '<svg/>';
+  globalThis.uiIcon = () => '<svg/>';
+  globalThis.showContextMenu = (m) => { menuNode = m; };
+  globalThis.closeEntryMenu = () => {};
+  globalThis.modal = (opts) => {
+    curModal = {...opts, mask: {isConnected: true}, close() {
+      this.closed = true; this.mask.isConnected = false; opts.onClose?.();
+    }};
+    return curModal;
+  };
+
+  const batchObj = {
+    id: 'b-1', name: '七月采购', archived: false, count: 2,
+    stats: {total: '100.00', draft: 0, partial: 0, complete: 2, check_blocked: 0, check_warning: 0, by_profile: []},
+    reimbursement_stage: 'submitted_finance', reimbursement_date: '2026-07-05', reimbursement_note: '交财务',
+  };
+  State.batches = [batchObj];
+  State.batchFilter = 'b-1';
+  State.entries = [];
+
+  let hubConnected = false, hubIsAdmin = false, hubShared = null;
+  globalThis.HubUI = {
+    isConnected: () => hubConnected,
+    isAdmin: () => hubIsAdmin,
+    batchInfo: () => hubShared,
+    refreshState: async () => {},
+  };
+  globalThis.Api = {
+    getBatch: async () => ({...batchObj}),
+    updateBatchReimbursement: async (...args) => { apiCalls.push(['localSave', ...args]); return {batch: batchObj}; },
+    batchReimbursementHistory: async (id) => { apiCalls.push(['localHist', id]); return {history: [{from_stage: 'organizing', to_stage: 'submitted_finance', stage_date: '2026-07-05', note: '交财务', actor_name: '本机', changed_at: '2026-07-05T10:00:00'}]}; },
+    hubUpdateBatchReimbursement: async (...args) => { apiCalls.push(['hubSave', ...args]); return {batch: batchObj}; },
+    hubBatchReimbursementHistory: async (id) => { apiCalls.push(['hubHist', id]); return {history: []}; },
+  };
+
+  // 1. Batch summary bar renders stage pill cleanly
+  updateListSummary();
+  assert.match(document.querySelector('#stats').innerHTML, /整批已交财务 · 2026-07-05/);
+
+  // 2. Context menu contains '报销进度'
+  openBatchMenu(10, 10, batchObj);
+  assert.ok(menuNode.children.some(it => String(it.innerHTML || '').includes('报销进度')));
+
+  // 3. Offline dialog allows editing & lazy-loads history on <details> toggle
+  const originalGetBatch = Api.getBatch;
+  let resolveBatch, batchReads = 0;
+  Api.getBatch = () => { batchReads += 1; return new Promise(resolve => { resolveBatch = resolve; }); };
+  const firstOpen = openBatchReimbursementDialog(batchObj);
+  const duplicateOpen = openBatchReimbursementDialog(batchObj);
+  assert.equal(batchReads, 1);
+  resolveBatch({...batchObj});
+  await Promise.all([firstOpen, duplicateOpen]);
+  Api.getBatch = originalGetBatch;
+  assert.equal(curModal.footer.length, 2);
+  curModal.body.querySelector('[name="reimbStage"]:checked').value = 'reimbursed';
+  curModal.body.querySelector('#reimbDate').value = '2026-07-12';
+  curModal.body.querySelector('#reimbNote').value = '已到账';
+  const details = curModal.body.querySelector('#reimbHistoryDetails');
+  details.open = true;
+  await details.dispatch('toggle');
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(apiCalls[0][0], 'localHist');
+  assert.match(curModal.body.querySelector('#reimbHistoryBox').innerHTML, /整理中 → 已交财务/);
+  await curModal.footer[1].onclick();
+  assert.deepEqual(apiCalls[1], ['localSave', 'b-1', 'reimbursed', '2026-07-12', '已到账']);
+  assert.equal(curModal.closed, true);
+
+  // 4. Shared batch as member is read-only; as admin calls hubUpdateBatchReimbursement
+  hubConnected = true;
+  hubIsAdmin = false;
+  hubShared = {space_id: 'sp-1', reimbursement_revision: 3};
+  await openBatchReimbursementDialog(batchObj);
+  assert.equal(curModal.footer.length, 1);
+  assert.match(curModal.body.innerHTML, /由管理员统一更新，队员只读/);
+
+  curModal.close();
+  hubIsAdmin = true;
+  await openBatchReimbursementDialog(batchObj);
+  assert.equal(curModal.footer.length, 2);
+  curModal.body.querySelector('[name="reimbStage"]:checked').value = 'organizing';
+  curModal.body.querySelector('#reimbDate').value = '';
+  curModal.body.querySelector('#reimbNote').value = '退回补图';
+  await curModal.footer[1].onclick();
+  assert.deepEqual(apiCalls.at(-1), ['hubSave', 'b-1', 'organizing', '', '退回补图', 3]);
+
+  // 5. Archived batch is read-only even for admin
+  batchObj.archived = true;
+  await openBatchReimbursementDialog(batchObj);
+  assert.equal(curModal.footer.length, 1);
+  assert.match(curModal.body.innerHTML, /已归档批次默认只读/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")

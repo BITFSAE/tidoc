@@ -44,6 +44,7 @@ const Api = (() => {
       if (res.stage !== undefined) error.stage = res.stage;
       if (res.open_url !== undefined) error.open_url = res.open_url;
       if (res.detail !== undefined) error.detail = res.detail;
+      if (res.payload !== undefined) error.payload = res.payload;
       throw error;
     }
     return res && 'data' in res ? res.data : res;
@@ -158,6 +159,8 @@ const Api = (() => {
     createBatch: (name, note, entryIds) => call('create_batch', name, note || '', entryIds || []),
     updateBatch: (id, fields) => call('update_batch', id, fields || {}),
     archiveBatch: (id, archived) => call('archive_batch', id, archived !== false),
+    updateBatchReimbursement: (id, stage, stageDate, note) => call('update_batch_reimbursement', id, stage, stageDate || '', note || ''),
+    batchReimbursementHistory: (id) => call('batch_reimbursement_history', id),
     deleteBatch: (id, deleteEntries) => call('delete_batch', id, !!deleteEntries),
     addEntriesToBatch: (id, entryIds) => call('add_entries_to_batch', id, entryIds || []),
     removeEntriesFromBatch: (id, entryIds) => call('remove_entries_from_batch', id, entryIds || []),
@@ -253,8 +256,13 @@ const Api = (() => {
     hubLogin: (serverUrl, name, code, autoReceive) => call('hub_login', serverUrl, name, code, !!autoReceive),
     hubSetAutoReceiveBatches: (enabled) => call('hub_set_auto_receive_batches', !!enabled),
     hubInitializeMembers: (apply, choices) => call('hub_initialize_members', !!apply, choices || {}),
+    hubPreviewRosterSync: () => call('hub_preview_roster_sync'),
+    hubApplyRosterSync: (choices, previewId) => call('hub_apply_roster_sync', choices || {}, previewId || ''),
+    hubMemberLinks: () => call('hub_member_links'),
     hubResetMemberCode: (userId) => call('hub_reset_member_code', userId),
     hubExportMemberAccounts: () => call('hub_export_member_accounts'),
+    hubUpdateBatchReimbursement: (batchId, stage, stageDate, note, expectedRevision) => call('hub_update_batch_reimbursement', batchId, stage, stageDate || '', note || '', expectedRevision ?? null),
+    hubBatchReimbursementHistory: (batchId) => call('hub_batch_reimbursement_history', batchId),
     hubConnectToken: (serverUrl, token) => call('hub_connect_token', serverUrl, token),
     hubRefreshMe: () => call('hub_refresh_me'),
     hubDisconnect: () => call('hub_disconnect'),
@@ -267,11 +275,12 @@ const Api = (() => {
     hubRevokeInvite: (code) => call('hub_revoke_invite', code),
     hubListUsers: () => call('hub_list_users'),
     hubUpdateUser: (userId, fields) => call('hub_update_user', userId, fields || {}),
+    hubDeleteUser: (userId) => call('hub_delete_user', userId),
     hubPreparePush: (spaceId, entryIds) => call('hub_prepare_push', spaceId, entryIds || []),
     hubPushEntries: (spaceId, entryIds, spaceName, planId) => call('hub_push_entries', spaceId, entryIds || [], spaceName || '', planId || ''),
     hubPreviewPull: (spaceId, schemeId) => call('hub_preview_pull', spaceId, schemeId || null),
     hubApplyPull: (spaceId, profileId, options) => call('hub_apply_pull', spaceId, profileId || '', options || null),
-    hubReviewEntry: (entryId, reviewState, reviewNote, pushLocal) => call('hub_review_entry', entryId, reviewState, reviewNote || '', pushLocal !== false),
+    hubReviewEntry: (entryId, reviewState, reviewNote, pushLocal, submissionId) => call('hub_review_entry', entryId, reviewState, reviewNote || '', pushLocal !== false, submissionId || ''),
     hubWithdrawEntry: (entryId) => call('hub_withdraw_entry', entryId),
   };
 })();

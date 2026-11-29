@@ -1,9 +1,9 @@
 /* hub-ui.js — 共享批次；自动同步按批次开启，默认手动同步。 */
 const HubUI = (() => {
   const REVIEW_LABELS = {
-    submitted: '已提交',
+    submitted: '待审核',
     needs_fix: '待修改',
-    updated: '已修改待复核',
+    updated: '待复核',
     locked: '已锁定',
     withdrawn: '已撤回',
   };
@@ -67,8 +67,14 @@ const HubUI = (() => {
   function applyVisibility() {
     const topBtn = $('#hubBtn');
     const batchBtn = $('#batchHubPushBtn');
+    const reviewChip = $('#hubReviewChip');
     if (topBtn) topBtn.classList.toggle('hidden', !state.connected);
     if (batchBtn) batchBtn.classList.toggle('hidden', !state.connected);
+    if (reviewChip) reviewChip.classList.toggle('hidden', !state.connected);
+    if (!state.connected) {
+      const reviewSelect = $('#filterHubReview');
+      if (reviewSelect && reviewSelect.value) reviewSelect.value = '';
+    }
   }
 
   async function refreshState() {
@@ -128,9 +134,18 @@ const HubUI = (() => {
     const countSuffix = status === 'conflict' && Number(shared.conflict_count || 0) > 0
       ? ` ${Number(shared.conflict_count)}`
       : (status === 'partial' && Number(shared.other_space_count || 0) > 0 ? ` ${Number(shared.other_space_count)}` : '');
-    const title = `共享批次 · ${shared.space_name || batch.name} · ${label}${shared.message ? `：${shared.message}` : ''}`;
     const returned = Number(shared.needs_fix_count || 0);
-    return `<span class="batch-shared-mark is-${esc(status)}" data-hub-batch-mark="${esc(batch.id)}" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('cloud', 12)}${attention ? `<span>${esc(label)}${esc(countSuffix)}</span>` : ''}${returned ? `<span class="hub-needs-fix">待修改 ${returned}</span>` : ''}</span>`;
+    const updated = Number(shared.updated_count || 0);
+    const reviewHint = [
+      returned ? `待修改 ${returned}` : '',
+      updated ? `待复核 ${updated}` : '',
+    ].filter(Boolean).join(' · ');
+    const title = [
+      `共享批次 · ${shared.space_name || batch.name} · ${label}`,
+      reviewHint,
+      shared.message || '',
+    ].filter(Boolean).join(' · ');
+    return `<span class="batch-shared-mark is-${esc(status)}" data-hub-batch-mark="${esc(batch.id)}" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('cloud', 12)}${attention ? `<span>${esc(label)}${esc(countSuffix)}</span>` : ''}</span>`;
   }
 
   function formatSyncTime(iso) {
@@ -173,6 +188,26 @@ const HubUI = (() => {
     }
   }
 
+  function activeHubReviewFilter() {
+    const selectVal = typeof $ === 'function' ? ($('#filterHubReview')?.value || '') : '';
+    if (selectVal) return selectVal;
+    if (State.quickView === 'hub_needs_fix') return 'needs_fix';
+    if (State.quickView === 'hub_updated') return 'updated';
+    return '';
+  }
+
+  function toggleHubReviewFilter(targetState) {
+    const next = activeHubReviewFilter() === targetState ? '' : targetState;
+    if (typeof setHubReviewFilter === 'function') {
+      setHubReviewFilter(next);
+      return;
+    }
+    if (typeof setQuickView === 'function') {
+      const view = next === 'needs_fix' ? 'hub_needs_fix' : (next === 'updated' ? 'hub_updated' : 'all');
+      setQuickView(view);
+    }
+  }
+
   function renderBatchBar() {
     const bar = typeof $ === 'function' ? $('#hubBatchBar') : null;
     if (!bar) return;
@@ -195,7 +230,20 @@ const HubUI = (() => {
     const modeText = (status === 'paused' || status === 'manual') ? '' : (shared.auto_sync ? '自动同步' : '手动同步');
     const timeText = status === 'syncing' ? '' : formatSyncTime(shared.last_sync);
     const spaceLabel = shared.space_name && shared.space_name !== batch.name ? `共享「${shared.space_name}」` : '';
-    const metaParts = [spaceLabel, modeText, timeText ? `上次 ${timeText}` : ''].filter(Boolean);
+    const upgradePart = shared.reimbursement_needs_upgrade ? '共享进度需升级服务端' : '';
+    const needsFixCount = Number(shared.needs_fix_count || 0);
+    const updatedCount = Number(shared.updated_count || 0);
+    const submittedCount = Number(shared.submitted_count || 0);
+    const lockedCount = Number(shared.locked_count || 0);
+    const activeFilter = activeHubReviewFilter();
+    const metaParts = [
+      spaceLabel,
+      modeText,
+      timeText ? `上次 ${timeText}` : '',
+      submittedCount ? `待审核 ${submittedCount}` : '',
+      lockedCount ? `已锁定 ${lockedCount}` : '',
+      upgradePart,
+    ].filter(Boolean);
     let rawMsg = (shared.message || '').trim();
     if (status === 'stopped' && rawMsg.startsWith('已停止')) {
       const inner = rawMsg.match(/^已停止（(.+)）$/);
@@ -212,16 +260,21 @@ const HubUI = (() => {
     const renderKey = JSON.stringify([
       batch.id, status, msgText, metaParts,
       !!shared.can_stop, !!shared.can_resume, !!shared.stopping,
-      Number(shared.needs_fix_count || 0), State.quickView,
+      !!shared.reimbursement_needs_upgrade, Number(shared.reimbursement_revision || 0),
+      needsFixCount, updatedCount, submittedCount, lockedCount, activeFilter,
       issueCount, isExpanded, isLoadingReport, cachedReport || null,
     ]);
     if (ds.renderKey === renderKey && bar.innerHTML) return;
     ds.renderKey = renderKey;
 
     let primaryActions = '';
-    if (Number(shared.needs_fix_count || 0) > 0 || State.quickView === 'hub_needs_fix') {
-      const selected = State.quickView === 'hub_needs_fix';
-      primaryActions += `<button type="button" class="btn small ghost" data-hub-needs-fix aria-pressed="${selected}">${selected ? '显示全部条目' : `待修改 ${Number(shared.needs_fix_count)}`}</button>`;
+    if (needsFixCount > 0 || activeFilter === 'needs_fix') {
+      const selected = activeFilter === 'needs_fix';
+      primaryActions += `<button type="button" class="btn small ghost" data-hub-needs-fix aria-pressed="${selected}">${selected ? '显示全部条目' : `待修改 ${needsFixCount}`}</button>`;
+    }
+    if (updatedCount > 0 || activeFilter === 'updated') {
+      const selected = activeFilter === 'updated';
+      primaryActions += `<button type="button" class="btn small ghost" data-hub-updated aria-pressed="${selected}">${selected ? '显示全部条目' : `待复核 ${updatedCount}`}</button>`;
     }
     if (shared.can_stop) {
       primaryActions += `<button type="button" class="btn small ghost" data-hub-bar-stop ${shared.stopping ? 'disabled' : ''}>${shared.stopping ? '停止中…' : '停止'}</button>`;
@@ -309,9 +362,8 @@ const HubUI = (() => {
     </div>${detailHtml}`;
 
     bar.querySelector('[data-hub-bar-stop]')?.addEventListener('click', () => stopBatchSync(batch));
-    bar.querySelector('[data-hub-needs-fix]')?.addEventListener('click', () => {
-      if (typeof setQuickView === 'function') setQuickView(State.quickView === 'hub_needs_fix' ? 'all' : 'hub_needs_fix');
-    });
+    bar.querySelector('[data-hub-needs-fix]')?.addEventListener('click', () => toggleHubReviewFilter('needs_fix'));
+    bar.querySelector('[data-hub-updated]')?.addEventListener('click', () => toggleHubReviewFilter('updated'));
     bar.querySelector('[data-hub-bar-resume]')?.addEventListener('click', () => syncBatch(batch));
     bar.querySelector('[data-hub-bar-sync]')?.addEventListener('click', () => syncBatch(batch));
     bar.querySelector('[data-hub-bar-changes]')?.addEventListener('click', () => openBatchChanges(batch));
@@ -601,17 +653,19 @@ const HubUI = (() => {
     if (!matchesCurrentHub(hub)) return '';
     const label = REVIEW_LABELS[hub.review_state] || hub.review_state || '已同步';
     const canPush = state.connected && (hub.review_state !== 'locked' || isAdmin());
+    const canReview = isAdmin() && hub.review_state !== 'withdrawn';
     const canWithdraw = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
+    const localName = entry.profile_name || State.profiles?.find(p => p.id === entry.profile_id)?.name || '';
     return `<div class="hub-detail-bar is-${esc(hub.review_state || 'submitted')}">
       <div class="hub-detail-copy">
         <b>共享区 · ${esc(hub.space_name || '已关联')}</b>
         <span class="badge hub-${esc(hub.review_state || 'submitted')}">${esc(label)}</span>
-        ${hub.owner_name ? `<span class="hub-detail-meta">报账人 ${esc(hub.owner_name)}</span>` : ''}
+        ${hub.owner_name && hub.owner_name !== localName ? `<span class="hub-detail-meta">共享报账人 ${esc(hub.owner_name)}</span>` : ''}
         ${hub.review_note ? `<div class="hub-detail-note">审核意见：${esc(hub.review_note)}</div>` : ''}
       </div>
       <div class="hub-detail-actions">
         ${canPush ? '<button type="button" class="btn small ghost" data-hub-detail-push>上传更新</button>' : ''}
-        ${isAdmin() ? '<button type="button" class="btn small ghost" data-hub-detail-review>审核状态</button>' : ''}
+        ${canReview ? '<button type="button" class="btn small ghost" data-hub-detail-review>审核状态</button>' : ''}
         ${canWithdraw ? '<button type="button" class="btn small ghost" data-hub-detail-withdraw>撤回</button>' : ''}
       </div>
     </div>`;
@@ -800,6 +854,7 @@ const HubUI = (() => {
           const stLabel = SPACE_STATUS_LABELS[sp.status] || sp.status;
           const badges = [
             `<span class="hub-stat">共 ${Number(sp.entry_count || 0)} 条</span>`,
+            Number(sp.submitted_count) ? `<span class="hub-stat">待审核 ${Number(sp.submitted_count)}</span>` : '',
             Number(sp.needs_fix_count) ? `<span class="badge hub-needs-fix">待修改 ${Number(sp.needs_fix_count)}</span>` : '',
             Number(sp.updated_count) ? `<span class="badge hub-updated">待复核 ${Number(sp.updated_count)}</span>` : '',
             Number(sp.locked_count) ? `<span class="badge hub-locked">已锁定 ${Number(sp.locked_count)}</span>` : '',
@@ -1079,7 +1134,7 @@ const HubUI = (() => {
         <label for="hubReviewState">审核状态</label>
         <select id="hubReviewState">
           <option value="needs_fix" ${hub.review_state === 'needs_fix' || hub.review_state === 'submitted' ? 'selected' : ''}>退回修改（队员拉取后可见提醒并重传）</option>
-          <option value="submitted" ${hub.review_state === 'updated' ? 'selected' : ''}>已提交（待继续审核）</option>
+          <option value="submitted" ${hub.review_state === 'updated' ? 'selected' : ''}>待审核（保持或恢复待审核状态）</option>
           <option value="locked" ${hub.review_state === 'locked' ? 'selected' : ''}>审核锁定（归档保护，防止队员再改）</option>
         </select>
       </div>
@@ -1093,35 +1148,81 @@ const HubUI = (() => {
       <label class="hub-inline-check" style="margin-top:8px">
         <input type="checkbox" id="hubReviewPushLocal" checked/>
         同时将本机修改与补充材料（如查验单、识别结论）推回共享区
-      </label>`;
+      </label>
+      <p class="hub-review-status-msg hidden" id="hubReviewStatusMsg" role="status"></p>`;
 
-    body.querySelector('#hubFillCheckHints')?.addEventListener('click', () => {
-      const ta = body.querySelector('#hubReviewNote');
+    const stateEl = body.querySelector('#hubReviewState');
+    const noteEl = body.querySelector('#hubReviewNote');
+    const pushEl = body.querySelector('#hubReviewPushLocal');
+    const statusMsgEl = body.querySelector('#hubReviewStatusMsg');
+    const fillBtn = body.querySelector('#hubFillCheckHints');
+
+    let submissionId = '';
+    const nextSubmissionId = () => (
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
+    );
+    const resetSubmission = () => {
+      submissionId = '';
+      if (statusMsgEl) {
+        statusMsgEl.textContent = '';
+        statusMsgEl.classList.add('hidden');
+      }
+      if (!busy && saveBtn) saveBtn.textContent = '提交审核状态';
+    };
+
+    fillBtn?.addEventListener('click', () => {
       const hintText = openCheckTexts.join('；');
-      ta.value = ta.value.trim() ? `${ta.value.trim()}\n${hintText}` : hintText;
-      ta.focus();
+      noteEl.value = noteEl.value.trim() ? `${noteEl.value.trim()}\n${hintText}` : hintText;
+      resetSubmission();
+      noteEl.focus();
     });
+    stateEl?.addEventListener('change', resetSubmission);
+    noteEl?.addEventListener('input', resetSubmission);
+    pushEl?.addEventListener('change', resetSubmission);
 
     let busy = false;
     let m;
+    const setInputsDisabled = (disabled) => {
+      [stateEl, noteEl, pushEl, fillBtn].forEach((node) => { if (node) node.disabled = disabled; });
+    };
     const saveBtn = mkBtn('提交审核状态', 'primary', async () => {
       if (busy) return;
-      const reviewState = body.querySelector('#hubReviewState').value;
-      const reviewNote = body.querySelector('#hubReviewNote').value.trim();
-      const pushLocal = body.querySelector('#hubReviewPushLocal').checked;
+      const reviewState = stateEl.value;
+      const reviewNote = noteEl.value.trim();
+      const pushLocal = pushEl.checked;
+      if (!submissionId) submissionId = nextSubmissionId();
       busy = true;
+      setInputsDisabled(true);
       window.TidocUI?.setBusy(saveBtn, true, '提交中…');
+      let retryMode = false;
       try {
-        const res = await Api.hubReviewEntry(entry.id, reviewState, reviewNote, pushLocal);
+        const res = await Api.hubReviewEntry(entry.id, reviewState, reviewNote, pushLocal, submissionId);
         m.close();
-        await refreshEntries();
-        onDone?.(res);
+        await refreshState();
+        if (onDone) await onDone(res);
+        else await refreshEntries();
         toast(res.message || '已更新审核状态', 'ok');
       } catch (e) {
+        if (e.code === 'review_unconfirmed') {
+          retryMode = true;
+          if (statusMsgEl) {
+            statusMsgEl.textContent = e.message || '审核提交结果未确认，请点击「重试确认」核对结果。';
+            statusMsgEl.classList.remove('hidden');
+          }
+        } else {
+          submissionId = '';
+        }
         toast(e.message, 'err');
       } finally {
         busy = false;
-        if (m.mask?.isConnected) window.TidocUI?.setBusy(saveBtn, false);
+        const alive = m.mask ? m.mask.isConnected : !m.closed;
+        if (alive) {
+          setInputsDisabled(false);
+          window.TidocUI?.setBusy(saveBtn, false);
+          if (retryMode) saveBtn.textContent = '重试确认';
+        }
       }
     });
 
@@ -1139,8 +1240,9 @@ const HubUI = (() => {
     if (!confirm('确定要从共享区撤回该条目吗？撤回后本机数据不会删除，该发票可重新提交。')) return;
     try {
       const res = await Api.hubWithdrawEntry(entry.id);
-      await refreshEntries();
-      onDone?.(res);
+      await refreshState();
+      if (onDone) await onDone(res);
+      else await refreshEntries();
       toast(res.message || '已撤回', 'ok');
     } catch (e) {
       toast(e.message, 'err');
@@ -1150,20 +1252,53 @@ const HubUI = (() => {
   async function exportMemberAccounts() {
     try {
       const result = await Api.hubExportMemberAccounts();
-      const body = el('div', '', `<p>已导出 ${Number(result.count)} 个账号。表格含个人登录码，请分别交给本人。</p>
-        ${result.missing_codes ? `<p class="hub-inline-note">有 ${Number(result.missing_codes)} 个账号的登录码未保存在本机。请从生成登录码的电脑导出，或在成员管理中重置。</p>` : ''}`);
+      const body = el('div', '', `<p>已导出 ${Number(result.count)} 个团队账号。表格含个人登录码、人员编号、姓名、角色与状态（仅本机保存了明文码时才能导出，不会自动重置）。</p>
+        ${result.missing_codes ? `<p class="hub-inline-note">有 ${Number(result.missing_codes)} 个启用账号的登录码未保存在本机。请从生成或重置登录码的电脑导出，或在成员管理中重置。</p>` : ''}`);
       let dialog;
       dialog = modal({title: '账号表格已导出', body,
         footer: [mkBtn('关闭', 'ghost', () => dialog.close()), mkBtn('打开表格', 'primary', () => Api.openPath(result.path))]});
     } catch (e) { toast(e.message, 'err'); }
   }
 
-  function showMemberCode(name, code) {
-    const body = el('div', '', `<p>${esc(name)}的个人登录码</p><p class="mono hub-member-code">${esc(code)}</p>
-      <p class="hub-inline-note">换电脑和新增批次继续使用此码；已保存在本机管理员账号表中。</p>`);
+  function showMemberCode(name, code, role = 'member') {
+    const isAdminCode = role === 'admin';
+    const body = el('div', '', `<p>${esc(name)}的${isAdminCode ? '管理员' : '个人'}登录码</p><p class="mono hub-member-code">${esc(code)}</p>
+      <p class="hub-inline-note">换电脑和新增批次继续使用此码；明文仅保存在当前管理员本机。</p>`);
     let dialog;
-    dialog = modal({title: '个人登录码', body,
+    dialog = modal({title: isAdminCode ? '管理员登录码' : '个人登录码', body,
       footer: [mkBtn('关闭', 'ghost', () => dialog.close()), mkBtn('导出账号表格', 'primary', () => exportMemberAccounts())]});
+  }
+
+  async function copySecretText(text, label = '个人登录码') {
+    if (!text) return false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast(`已复制${label}`, 'ok');
+        return true;
+      }
+    } catch (e) {
+      // 剪贴板 API 不可用时回退到隐藏输入框复制，避免把明文写进提示日志。
+    }
+    try {
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function'
+          && document.body?.appendChild && typeof document.execCommand === 'function') {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute?.('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;opacity:0';
+        document.body.appendChild(ta);
+        ta.select?.();
+        const ok = document.execCommand('copy');
+        ta.remove?.();
+        if (ok) {
+          toast(`已复制${label}`, 'ok');
+          return true;
+        }
+      }
+    } catch (e) {}
+    toast('未能写入剪贴板，请直接选中行内登录码复制', 'err');
+    return false;
   }
 
   async function openMemberSetup(onDone) {
@@ -1174,24 +1309,27 @@ const HubUI = (() => {
       const rows = preview.profiles || [];
       if (!rows.length) { toast('请先在本机创建报账人', 'err'); return; }
       const body = el('div', 'hub-member-setup');
-      body.innerHTML = `<p>确认后将报账人与固定账号对应，并将表中共享条目交给本人查看、补材料和接收审核意见。</p>
+      body.innerHTML = `<p>确认后将本机报账人与团队固定账号关联，并将表中共享条目交给本人查看、补材料和接收审核意见。</p>
         <div class="hub-member-table-wrap"><table class="hub-member-table"><thead><tr><th>本机报账人</th><th>共享账号</th><th>已有共享条目</th></tr></thead>
-        <tbody>${rows.map((row) => `<tr><td><b>${esc(row.name)}</b>${row.reviewer ? `<small>${esc(row.reviewer)}</small>` : ''}</td>
+        <tbody>${rows.map((row) => `<tr><td><b>${esc(row.name)}</b>${row.reviewer ? `<small>${esc(row.reviewer)}</small>` : ''}${row.conflict_reason ? `<small class="hub-conflict-hint">${esc(row.conflict_reason)}</small>` : ''}</td>
           <td><select data-member-profile="${esc(row.id)}" aria-label="${esc(row.name)}对应的共享账号">
-            ${!row.user_id ? '<option value="">有同名账号，请选择</option>' : ''}
-            ${(row.candidates || []).map((u) => `<option value="${esc(u.id)}" ${row.user_id === u.id ? 'selected' : ''}>${esc(u.name)}${u.reviewer ? ` · ${esc(u.reviewer)}` : ''} · ${esc((u.created_at || '').replace('T', ' ').replace('Z', ''))} 创建${u.device_name ? ` · ${esc(u.device_name)}` : ''}</option>`).join('')}
-            <option value="new" ${row.user_id === 'new' ? 'selected' : ''}>新建固定账号</option><option value="skip">暂不分配</option>
+            ${!row.user_id ? `<option value="">${row.binding_conflict ? '关联有冲突，请选择' : '有同名账号，请选择'}</option>` : ''}
+            ${(row.candidates || []).map((u) => `<option value="${esc(u.id)}" ${row.user_id === u.id ? 'selected' : ''}>${esc(u.name)}${u.reviewer ? ` · ${esc(u.reviewer)}` : ''}${u.disabled ? '（已停用）' : ''} · ${esc((u.created_at || '').replace('T', ' ').replace('Z', ''))} 创建${u.device_name ? ` · ${esc(u.device_name)}` : ''}</option>`).join('')}
+            <option value="new" ${row.user_id === 'new' ? 'selected' : ''}>新建固定账号</option>
+            ${row.bound_user_id ? '<option value="unbind">解除当前关联（保留本机报账人与条目）</option>' : ''}
+            <option value="skip">暂不分配</option>
           </select></td><td>${Number(row.entry_count)} 条</td></tr>`).join('')}</tbody></table></div>
         <p class="hub-inline-note">已有个人登录码保持不变；新账号会生成登录码，可导出表格分别交给本人。</p>`;
       let dialog, busy = false;
       const save = mkBtn('确认分配账号与条目', 'primary', async () => {
         const choices = Object.fromEntries(Array.from(body.querySelectorAll('[data-member-profile]'), (n) => [n.dataset.memberProfile, n.value]));
-        if (Object.values(choices).some((value) => !value)) { toast('请先处理同名账号', 'err'); return; }
+        if (Object.values(choices).some((value) => !value)) { toast('请先处理同名账号或关联冲突', 'err'); return; }
         if (busy) return;
         busy = true; save.disabled = true; save.textContent = '正在分配…';
         try {
           const result = await Api.hubInitializeMembers(true, choices);
           dialog.close();
+          if (typeof loadProfiles === 'function') await loadProfiles();
           await refreshEntries();
           onDone?.();
           const doneBody = el('div', '', `<p>账号对应已保存，已交接 ${Number(result.assigned_count || 0)} 条共享记录。</p><p class="hub-inline-note">队员使用姓名和个人登录码登录，批次变化时继续使用原码。</p>`);
@@ -1204,6 +1342,262 @@ const HubUI = (() => {
       dialog = modal({title: '初始化报账人账号', wide: true, body, guard: () => !busy,
         footer: [mkBtn('取消', 'ghost', () => dialog.close()), save]});
     } catch (e) { progress.close(); toast(e.message, 'err'); }
+  }
+
+  async function openRosterSync(onDone) {
+    if (typeof Api.hubPreviewRosterSync !== 'function') return;
+    const progress = taskProgress('正在读取团队成员名册…');
+    try {
+      const preview = await Api.hubPreviewRosterSync();
+      progress.close();
+      const rows = preview.rows || [];
+      const staleProfiles = preview.stale_profiles || [];
+      if (!rows.length && !staleProfiles.length) { toast('团队服务器暂无可同步的成员账号', 'ok'); return; }
+      const localProfiles = preview.local_profiles || [];
+      const describeRow = (row) => {
+        if (row.action === 'conflict') return row.conflict_reason || '有同名或映射冲突，请手动选择';
+        if (row.action === 'update') return '服务端姓名或审核人已修改，将同步更新本机报账人';
+        if (row.action === 'disabled') return '服务端已停用，保留本机历史并标为已停用';
+        if (row.action === 'unchanged') return '已与本机报账人关联一致';
+        if (row.action === 'bind') return '可关联到本机已有报账人';
+        if (row.action === 'create') return '将在本机新建对应报账人并建立关联';
+        if (row.action === 'skip_disabled') return '服务端已停用，默认不新建';
+        return '';
+      };
+      const body = el('div', 'hub-member-setup');
+      body.innerHTML = `<p>将团队名册同步到本机报账人，换电脑或由其他管理员代上传时沿用同一账号。</p>
+        ${staleProfiles.length ? `<p class="hub-inline-note">${staleProfiles.map(p => esc(p.name)).join('、')}的原共享账号已删除。确认后解除失效关联，保留本机条目和材料；也可在下方选择关联新账号。</p>` : ''}
+        <div class="hub-member-table-wrap"><table class="hub-member-table"><thead><tr><th>团队成员</th><th>同步到本机报账人</th><th>说明</th></tr></thead>
+        <tbody>${rows.map((row) => {
+          const u = row.user || {};
+          const bound = row.bound_profile;
+          const statusTags = [u.role === 'admin' ? '管理员' : '队员', u.disabled ? '已停用' : ''].filter(Boolean).join(' · ');
+          const candidates = bound
+            ? localProfiles.filter((p) => p.id !== bound.id)
+            : (row.local_candidates || localProfiles);
+          return `<tr>
+            <td><b>${esc(u.name)}</b>${u.reviewer ? `<small>${esc(u.reviewer)}</small>` : ''}${statusTags ? `<small>${esc(statusTags)}</small>` : ''}</td>
+            <td><select data-roster-user="${esc(u.id)}" aria-label="同步${esc(u.name)}到本机报账人">
+              ${!row.choice ? '<option value="">有同名或冲突，请选择</option>' : ''}
+              ${bound ? `
+                <option value="update" ${row.choice === 'update' ? 'selected' : ''}>同步更新本机「${esc(bound.name)}」</option>
+                <option value="keep" ${row.choice === 'keep' ? 'selected' : ''}>保持本机「${esc(bound.name)}」不变</option>
+                <option value="unbind">解除当前关联</option>
+              ` : `
+                ${candidates.map((p) => `<option value="bind:${esc(p.id)}" ${row.choice === `bind:${p.id}` ? 'selected' : ''}>关联到本机「${esc(p.name)}」${p.reviewer ? ` · ${esc(p.reviewer)}` : ''}</option>`).join('')}
+                <option value="create" ${row.choice === 'create' ? 'selected' : ''}>新建本机报账人「${esc(u.name)}」</option>
+                <option value="skip" ${row.choice === 'skip' ? 'selected' : ''}>暂不同步</option>
+              `}
+            </select></td>
+            <td><span class="hub-inline-note${row.action === 'conflict' ? ' hub-conflict-hint' : ''}">${esc(describeRow(row))}</span></td>
+          </tr>`;
+        }).join('')}</tbody></table></div>`;
+      let dialog, busy = false;
+      const applyBtn = mkBtn('确认同步到本机', 'primary', async () => {
+        const selects = Array.from(body.querySelectorAll('[data-roster-user]'));
+        const choices = Object.fromEntries(selects.map((n) => [n.dataset.rosterUser, n.value]));
+        if (Object.values(choices).some((v) => !v)) { toast('请先处理同名成员或关联冲突', 'err'); return; }
+        const boundPids = Object.values(choices).filter((v) => v.startsWith('bind:'));
+        if (new Set(boundPids).size !== boundPids.length) { toast('不能将两位团队成员关联到同一个本机报账人', 'err'); return; }
+        if (busy) return;
+        busy = true;
+        window.TidocUI?.setBusy(applyBtn, true, '同步中…');
+        try {
+          const res = await Api.hubApplyRosterSync(choices, preview.preview_id);
+          dialog.close();
+          if (typeof loadProfiles === 'function') await loadProfiles();
+          await refreshEntries();
+          onDone?.();
+          const summary = [
+            res.created ? `新建 ${res.created} 位` : '',
+            res.updated ? `更新 ${res.updated} 位` : '',
+            res.bound ? `关联 ${res.bound} 位` : '',
+            res.unbound ? `解绑 ${res.unbound} 位` : '',
+          ].filter(Boolean).join('，');
+          toast(summary ? `已同步团队成员：${summary}` : '团队成员已是最新', 'ok');
+        } catch (e) {
+          toast(e.message, 'err');
+        } finally {
+          busy = false;
+          if (dialog.mask?.isConnected) window.TidocUI?.setBusy(applyBtn, false);
+        }
+      });
+      dialog = modal({
+        title: '同步团队成员到本机报账人',
+        wide: true,
+        body,
+        guard: () => !busy,
+        footer: [mkBtn('取消', 'ghost', () => { if (!busy) dialog.close(); }), applyBtn],
+      });
+    } catch (e) { progress.close(); toast(e.message, 'err'); }
+  }
+
+  function openEditUserDialog(user, onDone) {
+    const isSelf = user.id === state.user_id;
+    const body = el('div', 'hub-edit-user');
+    body.innerHTML = `
+      <div class="form-grid compact">
+        <div class="form-row"><label for="hubEditUserName">姓名</label><input id="hubEditUserName" value="${esc(user.name || '')}"/></div>
+        <div class="form-row"><label for="hubEditUserReviewer">对应审核人</label><input id="hubEditUserReviewer" value="${esc(user.reviewer || '')}" placeholder="可选"/></div>
+      </div>
+      <div class="form-row">
+        <label for="hubEditUserRole">角色权限</label>
+        <select id="hubEditUserRole" ${isSelf ? 'disabled' : ''}>
+          <option value="member" ${user.role === 'member' ? 'selected' : ''}>队员（仅同步本人条目）</option>
+          <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>管理员（可审核、管理成员与报销进度）</option>
+        </select>
+        ${isSelf ? '<p class="hub-inline-note">当前正在使用的管理员账号不能自行降级。</p>' : ''}
+      </div>
+      <p class="hub-inline-note hidden" id="hubRoleChangeWarn">变更角色后，该账号原有的登录码和旧设备会话会立即失效；升级为管理员后请为其重新生成管理员登录码。</p>`;
+    const roleSelect = body.querySelector('#hubEditUserRole');
+    const warnEl = body.querySelector('#hubRoleChangeWarn');
+    roleSelect.onchange = () => {
+      warnEl.classList.toggle('hidden', roleSelect.value === user.role);
+    };
+    let busy = false;
+    let d;
+    const saveBtn = mkBtn('保存成员信息', 'primary', async () => {
+      if (busy) return;
+      const nextName = body.querySelector('#hubEditUserName').value.trim();
+      const nextReviewer = body.querySelector('#hubEditUserReviewer').value.trim();
+      const nextRole = roleSelect.value;
+      if (!nextName) { toast('姓名不能为空', 'err'); return; }
+      busy = true;
+      window.TidocUI?.setBusy(saveBtn, true, '保存中…');
+      try {
+        const res = await Api.hubUpdateUser(user.id, {
+          name: nextName,
+          reviewer: nextReviewer,
+          role: isSelf ? undefined : nextRole,
+        });
+        d.close();
+        if (res.hub) state = { ...state, ...res.hub };
+        if (isSelf) await refreshState();
+        await onDone?.({ isSelf, user: res.user });
+        if (res.credentials_revoked) {
+          toast(`已更新「${nextName}」角色并撤销原登录码与会话，请重新生成登录码`, 'ok');
+        } else {
+          toast(`已保存「${nextName}」`, 'ok');
+        }
+      } catch (e) {
+        toast(e.message, 'err');
+      } finally {
+        busy = false;
+        if (d.mask?.isConnected) window.TidocUI?.setBusy(saveBtn, false);
+      }
+    });
+    d = modal({
+      title: `编辑成员 · ${user.name}`,
+      compact: true,
+      guard: () => !busy,
+      body,
+      footer: [mkBtn('取消', 'ghost', () => { if (!busy) d.close(); }), saveBtn],
+    });
+  }
+
+  function openDeleteUserDialog(user, { supportsDelete = true, onDone } = {}) {
+    if (!user || user.id === state.user_id) {
+      toast('不能删除当前正在使用的管理员账号', 'err');
+      return;
+    }
+    const reqEpoch = sessionEpoch;
+    const reqIdentity = syncIdentity;
+    const roleLabel = user.role === 'admin' ? '管理员' : '队员';
+    const body = el('div', 'hub-delete-user');
+    body.innerHTML = `
+      <p>确定彻底删除成员账号 <b>${esc(user.name)}</b>（${esc(roleLabel)}${user.disabled ? ' · 已停用' : ''}）吗？</p>
+      <p class="hub-delete-user-warn">此操作不可恢复，将清除该账号及未过期的登录码。</p>
+      <p class="hub-delete-user-warn">仅可删除未产生共享条目、附件、审核记录或共享批次等业务历史的误建账号；有历史记录的账号会被服务端拒绝，可改用「停用」。</p>
+      <p class="hub-delete-user-error${supportsDelete ? ' hidden' : ''}" id="hubDeleteUserError" role="alert">${supportsDelete ? '' : '当前团队服务端版本较旧，尚未支持删除成员账号，请先升级服务端或改用「停用」。'}</p>`;
+    const errorEl = body.querySelector('#hubDeleteUserError');
+    let busy = false;
+    let d;
+    const cancelBtn = mkBtn('取消', 'ghost', () => { if (!busy) d.close(); });
+    let disableInsteadBtn = null;
+    const delBtn = mkBtn('确认彻底删除', 'danger', async () => {
+      if (busy) return;
+      if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity) {
+        d.close();
+        toast('共享区账号已切换，已取消删除操作', 'err');
+        return;
+      }
+      busy = true;
+      cancelBtn.disabled = true;
+      if (disableInsteadBtn) disableInsteadBtn.disabled = true;
+      errorEl.classList.add('hidden');
+      errorEl.textContent = '';
+      window.TidocUI?.setBusy(delBtn, true, '删除中…');
+      try {
+        await Api.hubDeleteUser(user.id);
+        d.close();
+        if (reqEpoch === sessionEpoch && reqIdentity === syncIdentity) {
+          toast(`已彻底删除「${user.name}」`, 'ok');
+          await onDone?.({ deleted: true, userId: user.id });
+        }
+      } catch (e) {
+        const msg = e?.message || '删除失败';
+        errorEl.textContent = msg;
+        errorEl.classList.remove('hidden');
+        if (disableInsteadBtn && !user.disabled && /停用|历史|旧|升级/.test(msg)) {
+          disableInsteadBtn.classList.remove('hidden');
+        }
+      } finally {
+        busy = false;
+        if (d.mask?.isConnected) {
+          cancelBtn.disabled = false;
+          if (disableInsteadBtn) disableInsteadBtn.disabled = false;
+          window.TidocUI?.setBusy(delBtn, false);
+        }
+      }
+    });
+    if (!supportsDelete) delBtn.disabled = true;
+
+    const footer = [cancelBtn];
+    if (!user.disabled) {
+      disableInsteadBtn = mkBtn('改用停用', 'primary', async () => {
+        if (busy) return;
+        if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity) {
+          d.close();
+          toast('共享区账号已切换，已取消停用操作', 'err');
+          return;
+        }
+        busy = true;
+        cancelBtn.disabled = true;
+        delBtn.disabled = true;
+        window.TidocUI?.setBusy(disableInsteadBtn, true, '停用中…');
+        try {
+          await Api.hubUpdateUser(user.id, { disabled: true });
+          d.close();
+          if (reqEpoch === sessionEpoch && reqIdentity === syncIdentity) {
+            toast(`已停用「${user.name}」，历史记录已保留`, 'ok');
+            await onDone?.({ disabled: true, userId: user.id });
+          }
+        } catch (e) {
+          const msg = e?.message || '停用失败';
+          errorEl.textContent = msg;
+          errorEl.classList.remove('hidden');
+        } finally {
+          busy = false;
+          if (d.mask?.isConnected) {
+            cancelBtn.disabled = false;
+            if (supportsDelete) delBtn.disabled = false;
+            window.TidocUI?.setBusy(disableInsteadBtn, false);
+          }
+        }
+      });
+      if (supportsDelete) disableInsteadBtn.classList.add('hidden');
+      footer.push(disableInsteadBtn);
+    }
+    footer.push(delBtn);
+
+    d = modal({
+      title: `删除成员账号 · ${user.name}`,
+      compact: true,
+      guard: () => !busy,
+      body,
+      footer,
+    });
+    cancelBtn.focus?.();
   }
 
   async function openSettings() {
@@ -1228,10 +1622,10 @@ const HubUI = (() => {
             <div class="form-row"><label for="hubLoginName">姓名</label>
               <input id="hubLoginName" value="${esc(defaultProfile.name || '')}" autocomplete="username"/></div>
             <div class="form-row"><label for="hubLoginCode">个人登录码</label>
-              <input id="hubLoginCode" type="password" autocomplete="current-password" placeholder="由管理员分配，换电脑仍用同一码"/></div>
+              <input id="hubLoginCode" type="password" autocomplete="current-password" placeholder="成员和管理员均可用，换电脑仍用同一码"/></div>
           </div>
           <label class="hub-inline-check"><input id="hubLoginAutoReceive" type="checkbox" checked/>自动接收并同步我的共享批次</label>
-          <p class="hub-inline-note">只在软件运行时接收；登录后可在此调整新批次接收。</p>
+          <p class="hub-inline-note">成员和管理员均可用长期姓名与个人登录码登录；首次使用管理员令牌请切换「管理员令牌」。</p>
         </div>
         <div id="hubInviteFields" class="hidden">
           <div class="form-row">
@@ -1312,14 +1706,29 @@ const HubUI = (() => {
       };
     };
 
+    const uiPrefs = {
+      openSections: new Set(['users']),
+      memberSearch: '',
+      memberRole: 'all',
+      memberStatus: 'all',
+    };
+
+    const updateConnectedHeader = () => {
+      const roleLabel = isAdmin() ? '管理员' : '队员';
+      const titleEl = body.querySelector('#hubConnectedTitle');
+      const metaEl = body.querySelector('#hubConnectedMeta');
+      if (titleEl) titleEl.textContent = `${state.name || '已连接'}（${roleLabel}）`;
+      if (metaEl) metaEl.textContent = `${state.server_url} · 令牌 ${state.token_masked || '已保存'}`;
+    };
+
     const renderConnected = async () => {
       const roleLabel = isAdmin() ? '管理员' : '队员';
       body.innerHTML = `
         <div class="settings-block">
           <div class="settings-row">
             <div class="settings-row-copy">
-              <b>${esc(state.name || '已连接')}（${esc(roleLabel)}）</b>
-              <span>${esc(state.server_url)} · 令牌 ${esc(state.token_masked || '已保存')}</span>
+              <b id="hubConnectedTitle">${esc(state.name || '已连接')}（${esc(roleLabel)}）</b>
+              <span id="hubConnectedMeta">${esc(state.server_url)} · 令牌 ${esc(state.token_masked || '已保存')}</span>
             </div>
             <div class="hub-inline-btns">
               <button type="button" class="btn small ghost" id="hubVerifyBtn">验证连接</button>
@@ -1371,32 +1780,79 @@ const HubUI = (() => {
 
     const renderAdminPanel = async (container) => {
       if (!container) return;
+      const reqEpoch = sessionEpoch;
+      const reqIdentity = syncIdentity;
+      container.querySelectorAll?.('details[data-hub-section]').forEach((sec) => {
+        if (sec.open) uiPrefs.openSections.add(sec.dataset.hubSection);
+        else uiPrefs.openSections.delete(sec.dataset.hubSection);
+      });
+      const scrollHost = body.closest?.('.modal-body') || body;
+      const prevScrollTop = Number(scrollHost?.scrollTop || 0);
       try {
         const [spRes, invRes, usrRes] = await Promise.all([
           Api.hubListSpaces(true),
           Api.hubListInvites(),
           Api.hubListUsers(),
         ]);
+        if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity || !isAdmin() || container.isConnected === false) {
+          return;
+        }
         const spaces = spRes.spaces || [];
         const invites = invRes.invites || [];
         const users = usrRes.users || [];
+        const supportsUserDelete = usrRes.supports_user_delete !== false;
+
+        const renderUserCodeHtml = (u) => {
+          if (u.disabled) {
+            return '<span class="hub-inline-note">账号已停用，启用后可生成或使用登录码</span>';
+          }
+          if (isAdmin() && u.local_login_code) {
+            return `<span class="hub-member-code-label">个人登录码</span>
+              <code class="mono hub-member-inline-code" data-member-code-text="${esc(u.id)}">${esc(u.local_login_code)}</code>
+              <button type="button" class="btn small ghost" data-copy-member-code="${esc(u.id)}" aria-label="复制${esc(u.name)}的个人登录码">复制</button>`;
+          }
+          if (!u.has_login_code) {
+            return `<span class="hub-inline-note">尚未生成个人登录码</span>
+              <button type="button" class="link-btn" data-reset-member-code="${esc(u.id)}">生成登录码</button>`;
+          }
+          if (u.local_login_code_status === 'stale') {
+            return `<span class="hub-inline-note">本机旧码已失效（已在其他电脑重置）</span>
+              <button type="button" class="link-btn" data-reset-member-code="${esc(u.id)}">重置登录码</button>`;
+          }
+          return `<span class="hub-inline-note">已在其他电脑生成，当前电脑未保存明文</span>
+            <button type="button" class="link-btn" data-reset-member-code="${esc(u.id)}">重置登录码</button>`;
+        };
+
+        const renderUserRowInnerHtml = (u) => {
+          const metaParts = [
+            u.role === 'admin' ? '管理员' : '队员',
+            u.id === state.user_id ? '当前账号' : '',
+            u.reviewer || '',
+            u.disabled ? '已停用' : '',
+            u.device_name || '',
+            (u.created_at || '').slice(0, 10),
+          ].filter(Boolean);
+          return `<div class="hub-member-main">
+            <div class="hub-member-head"><b>${esc(u.name)}</b><span class="hub-inline-note">${esc(metaParts.join(' · '))}</span></div>
+            <div class="hub-member-code-row">${renderUserCodeHtml(u)}</div>
+          </div>
+          <div class="hub-inline-btns hub-member-actions">
+            <button type="button" class="btn small ghost hub-member-more-btn" data-user-more="${esc(u.id)}" title="编辑、重置登录码、停用或删除" aria-label="更多操作（${esc(u.name)}）">${uiIcon('moreHorizontal', 14) || '⋯'}</button>
+          </div>`;
+        };
 
         container.innerHTML = `
-          <details class="detail-section minor-section" open>
+          <details class="detail-section minor-section" data-hub-section="accounts" ${uiPrefs.openSections.has('accounts') ? 'open' : ''}>
             <summary>报账人账号</summary>
             <div class="hub-inline-btns">
               <button type="button" class="btn small primary" id="hubInitMembers">按本机报账人初始化</button>
+              <button type="button" class="btn small ghost" id="hubSyncRoster">同步团队成员到本机</button>
               <button type="button" class="btn small ghost" id="hubExportMembers">导出账号表格</button>
             </div>
-            <p class="hub-inline-note">每人一个长期账号，换电脑和新增批次沿用个人登录码。</p>
+            <p class="hub-inline-note">每人一个长期账号；仅本机保存了明文码时才能直接复制或导出，换电脑不会静默重置或找回旧码。</p>
           </details>
-          <details class="detail-section minor-section" open>
+          <details class="detail-section minor-section" data-hub-section="spaces" ${uiPrefs.openSections.has('spaces') ? 'open' : ''}>
             <summary>共享批次（${spaces.length}）</summary>
-            <div class="hub-quick-create" style="margin-bottom:8px">
-              <input id="hubAdmSpaceName" placeholder="新建共享批次名称"/>
-              <input id="hubAdmSpaceDesc" placeholder="说明（可选）"/>
-              <button type="button" class="btn small" id="hubAdmCreateSpace">新建</button>
-            </div>
             <div class="hub-admin-list">
               ${spaces.map((sp) => `<div class="hub-admin-row">
                 <div><b>${esc(sp.name)}</b> <span class="hub-inline-note">${esc(SPACE_STATUS_LABELS[sp.status] || sp.status)} · ${Number(sp.entry_count || 0)} 条</span></div>
@@ -1410,7 +1866,7 @@ const HubUI = (() => {
               </div>`).join('') || '<div class="hub-inline-note">暂无共享批次</div>'}
             </div>
           </details>
-          <details class="detail-section minor-section">
+          <details class="detail-section minor-section" data-hub-section="invites" ${uiPrefs.openSections.has('invites') ? 'open' : ''}>
             <summary>邀请码（${invites.length}）</summary>
             <div class="hub-quick-create" style="margin-bottom:8px">
               <select id="hubAdmInvRole">
@@ -1431,44 +1887,196 @@ const HubUI = (() => {
               </div>`).join('') || '<div class="hub-inline-note">暂无邀请码</div>'}
             </div>
           </details>
-          <details class="detail-section minor-section">
+          <details class="detail-section minor-section" data-hub-section="users" ${uiPrefs.openSections.has('users') ? 'open' : ''}>
             <summary>已加入成员（${users.length}）</summary>
-            <div class="hub-admin-list">
-              ${users.map((u) => `<div class="hub-admin-row">
-                <div><b>${esc(u.name)}</b> <span class="hub-inline-note">${u.role === 'admin' ? '管理员' : '队员'}${u.reviewer ? ` · ${esc(u.reviewer)}` : ''}${u.disabled ? ' · 已停用' : ''}${u.device_name ? ` · ${esc(u.device_name)}` : ''} · ${esc((u.created_at || '').slice(0, 10))}</span></div>
-                <div class="hub-inline-btns">
-                  ${u.role === 'member' ? `<button type="button" class="btn small ghost" data-reset-member-code="${esc(u.id)}">${u.has_login_code ? '重置登录码' : '生成登录码'}</button>` : ''}
-                  ${u.id !== state.user_id ? `<button type="button" class="btn small ghost" data-toggle-user="${esc(u.id)}" data-disabled="${u.disabled ? '0' : '1'}">${u.disabled ? '启用' : '停用'}</button>` : '<span class="hub-inline-note">当前账号</span>'}
-                </div>
-              </div>`).join('')}
-            </div>
+            ${users.length ? `<div class="hub-member-filters">
+              <input id="hubMemberSearch" type="search" placeholder="搜姓名或审核人…" value="${esc(uiPrefs.memberSearch)}" aria-label="按姓名或审核人搜索成员"/>
+              <select id="hubMemberRoleFilter" aria-label="按角色筛选">
+                <option value="all" ${uiPrefs.memberRole === 'all' ? 'selected' : ''}>全部角色</option>
+                <option value="member" ${uiPrefs.memberRole === 'member' ? 'selected' : ''}>队员</option>
+                <option value="admin" ${uiPrefs.memberRole === 'admin' ? 'selected' : ''}>管理员</option>
+              </select>
+              <select id="hubMemberStatusFilter" aria-label="按状态筛选">
+                <option value="all" ${uiPrefs.memberStatus === 'all' ? 'selected' : ''}>全部状态</option>
+                <option value="active" ${uiPrefs.memberStatus === 'active' ? 'selected' : ''}>仅启用</option>
+                <option value="disabled" ${uiPrefs.memberStatus === 'disabled' ? 'selected' : ''}>仅停用</option>
+              </select>
+              <span class="hub-inline-note" id="hubMemberFilterCount"></span>
+            </div>` : ''}
+            <div class="hub-admin-list" id="hubMemberList"></div>
           </details>`;
 
-        container.querySelector('#hubInitMembers').onclick = () => openMemberSetup(() => renderAdminPanel(container));
-        container.querySelector('#hubExportMembers').onclick = () => exportMemberAccounts();
-        container.querySelectorAll('[data-reset-member-code]').forEach((btn) => {
-          btn.onclick = async () => {
-            const user = users.find((u) => u.id === btn.dataset.resetMemberCode);
-            if (!confirm(`为「${user.name}」生成新登录码？原登录码和已登录设备的登录状态会失效，发票和历史保留。`)) return;
-            btn.disabled = true;
-            try {
-              const res = await Api.hubResetMemberCode(user.id);
-              showMemberCode(res.user.name, res.login_code);
-              await renderAdminPanel(container);
-            } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+        container.querySelectorAll?.('details[data-hub-section]').forEach((sec) => {
+          sec.ontoggle = () => {
+            if (sec.open) uiPrefs.openSections.add(sec.dataset.hubSection);
+            else uiPrefs.openSections.delete(sec.dataset.hubSection);
           };
         });
 
-        container.querySelector('#hubAdmCreateSpace').onclick = async () => {
-          const name = container.querySelector('#hubAdmSpaceName').value.trim();
-          const desc = container.querySelector('#hubAdmSpaceDesc').value.trim();
-          if (!name) { toast('请填写共享批次名称', 'err'); return; }
+        const resetMemberCodeFlow = async (user, triggerBtn) => {
+          if (!user) return;
+          const isSelf = user.id === state.user_id;
+          const hadCode = !!user.has_login_code;
+          const msg = isSelf
+            ? `为当前管理员账号「${user.name}」生成新登录码？其他设备的旧会话和旧登录码会立即失效，当前窗口保持登录。`
+            : `为「${user.name}」${hadCode ? '重置' : '生成'}登录码？原登录码和已登录设备的登录状态会失效，发票和历史保留。`;
+          if (!confirm(msg)) return;
+          if (triggerBtn) triggerBtn.disabled = true;
           try {
-            await Api.hubCreateSpace(name, desc);
-            toast(`已创建共享批次「${name}」`, 'ok');
-            await renderAdminPanel(container);
-          } catch (e) { toast(e.message, 'err'); }
+            const res = await Api.hubResetMemberCode(user.id);
+            if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity) return;
+            user.has_login_code = true;
+            user.login_code_version = res.user?.login_code_version || user.login_code_version;
+            user.local_login_code = res.login_code || '';
+            user.local_login_code_status = res.login_code ? 'available' : 'missing_local';
+            const rowEl = Array.from(memberListEl?.querySelectorAll?.('[data-user-row]') || container.querySelectorAll?.('[data-user-row]') || [])
+              .find((node) => node.dataset.userRow === user.id);
+            if (rowEl) {
+              rowEl.innerHTML = renderUserRowInnerHtml(user);
+              bindUserRowEvents(rowEl, user);
+            }
+            if (isSelf) {
+              await refreshState();
+              updateConnectedHeader();
+            }
+            toast(`已为「${res.user?.name || user.name}」${hadCode ? '重置' : '生成'}个人登录码`, 'ok');
+          } catch (e) {
+            toast(e.message, 'err');
+            if (triggerBtn) triggerBtn.disabled = false;
+          }
         };
+
+        const toggleUserDisabledFlow = async (user) => {
+          if (!user || user.id === state.user_id) return;
+          try {
+            await Api.hubUpdateUser(user.id, { disabled: !user.disabled });
+            if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity) return;
+            toast(user.disabled ? `已启用「${user.name}」` : `已停用「${user.name}」`, 'ok');
+            await renderAdminPanel(container);
+          } catch (e) {
+            toast(e.message, 'err');
+          }
+        };
+
+        const openUserMoreMenu = (btn, user) => {
+          const isSelf = user.id === state.user_id;
+          const menu = el('div', 'entry-context-menu');
+          const addItem = (label, fn, { danger = false, icon = '', action = '' } = {}) => {
+            const ico = icon ? uiIcon(icon, 14) : '';
+            const itemBtn = el('button', danger ? 'danger' : '', `${ico}<span>${esc(label)}</span>`);
+            if (action) itemBtn.dataset.userAction = action;
+            itemBtn.onclick = async () => {
+              if (typeof closeEntryMenu === 'function') closeEntryMenu({ restoreFocus: false });
+              await fn();
+            };
+            menu.appendChild(itemBtn);
+          };
+          addItem('编辑', () => openEditUserDialog(user, async ({ isSelf: selfEdited } = {}) => {
+            if (selfEdited) updateConnectedHeader();
+            await renderAdminPanel(container);
+          }), { icon: 'pencil', action: 'edit' });
+          if (!user.disabled) addItem(user.has_login_code ? '重置登录码' : '生成登录码', () => resetMemberCodeFlow(user), {
+            icon: 'rotateCcw',
+            action: 'reset-code',
+          });
+          if (!isSelf) {
+            addItem(user.disabled ? '启用账号' : '停用账号', () => toggleUserDisabledFlow(user), {
+              icon: user.disabled ? 'checkCircle' : 'stop',
+              action: 'toggle-disabled',
+            });
+            const sep = el('div', 'menu-sep');
+            sep.setAttribute?.('role', 'separator');
+            menu.appendChild(sep);
+            addItem('删除账号…', () => openDeleteUserDialog(user, {
+              supportsDelete: supportsUserDelete,
+              onDone: () => renderAdminPanel(container),
+            }), { danger: true, icon: 'trash', action: 'delete' });
+          }
+          if (typeof showContextMenu === 'function') {
+            const rect = btn.getBoundingClientRect?.() || { left: 24, bottom: 24 };
+            showContextMenu(menu, rect.left, rect.bottom + 4);
+          } else {
+            openUserMoreMenu._lastMenu = menu;
+            container.__lastUserMenu = menu;
+          }
+        };
+
+        const bindUserRowEvents = (rowEl, user) => {
+          rowEl.querySelectorAll?.('[data-copy-member-code]').forEach((btn) => {
+            btn.onclick = () => copySecretText(user.local_login_code, '个人登录码');
+          });
+          rowEl.querySelectorAll?.('[data-reset-member-code]').forEach((btn) => {
+            btn.onclick = () => resetMemberCodeFlow(user, btn);
+          });
+          rowEl.querySelectorAll?.('[data-user-more]').forEach((btn) => {
+            btn.onclick = (ev) => {
+              ev?.stopPropagation?.();
+              openUserMoreMenu(btn, user);
+            };
+          });
+        };
+
+        const memberListEl = container.querySelector('#hubMemberList');
+        const filterCountEl = container.querySelector('#hubMemberFilterCount');
+        const renderFilteredUsers = () => {
+          if (!memberListEl) return;
+          const q = uiPrefs.memberSearch.trim().toLowerCase();
+          const roleVal = uiPrefs.memberRole;
+          const statusVal = uiPrefs.memberStatus;
+          const filtered = users.filter((u) => {
+            if (roleVal !== 'all' && u.role !== roleVal) return false;
+            if (statusVal === 'active' && u.disabled) return false;
+            if (statusVal === 'disabled' && !u.disabled) return false;
+            if (q) {
+              const hay = `${u.name || ''} ${u.reviewer || ''}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+          const isFiltered = !!(q || roleVal !== 'all' || statusVal !== 'all');
+          if (filterCountEl) {
+            filterCountEl.textContent = isFiltered ? `显示 ${filtered.length} / ${users.length} 人` : '';
+          }
+          if (!filtered.length) {
+            memberListEl.innerHTML = `<div class="hub-inline-note">${users.length ? '没有符合条件的成员，可清空筛选条件' : '暂无已加入成员'}</div>`;
+            return;
+          }
+          memberListEl.innerHTML = filtered.map((u) => `<div class="hub-admin-row hub-member-row${u.disabled ? ' is-disabled' : ''}" data-user-row="${esc(u.id)}">${renderUserRowInnerHtml(u)}</div>`).join('');
+          const rowNodes = Array.from(memberListEl.querySelectorAll?.('[data-user-row]') || []);
+          filtered.forEach((u, idx) => {
+            const rowEl = rowNodes[idx];
+            if (rowEl) bindUserRowEvents(rowEl, u);
+          });
+        };
+
+        renderFilteredUsers();
+        const searchInput = container.querySelector('#hubMemberSearch');
+        const roleFilter = container.querySelector('#hubMemberRoleFilter');
+        const statusFilter = container.querySelector('#hubMemberStatusFilter');
+        if (searchInput) {
+          searchInput.oninput = () => {
+            uiPrefs.memberSearch = searchInput.value || '';
+            renderFilteredUsers();
+          };
+        }
+        if (roleFilter) {
+          roleFilter.onchange = () => {
+            uiPrefs.memberRole = roleFilter.value || 'all';
+            renderFilteredUsers();
+          };
+        }
+        if (statusFilter) {
+          statusFilter.onchange = () => {
+            uiPrefs.memberStatus = statusFilter.value || 'all';
+            renderFilteredUsers();
+          };
+        }
+
+        container.querySelector('#hubInitMembers').onclick = () => openMemberSetup(() => renderAdminPanel(container));
+        const syncRosterBtn = container.querySelector('#hubSyncRoster');
+        if (syncRosterBtn) syncRosterBtn.onclick = () => openRosterSync(() => renderAdminPanel(container));
+        container.querySelector('#hubExportMembers').onclick = () => exportMemberAccounts();
+
         container.querySelectorAll('[data-space-status]').forEach((btn) => {
           btn.onclick = async () => {
             try {
@@ -1506,16 +2114,12 @@ const HubUI = (() => {
             } catch (e) { toast(e.message, 'err'); }
           };
         });
-        container.querySelectorAll('[data-toggle-user]').forEach((btn) => {
-          btn.onclick = async () => {
-            try {
-              await Api.hubUpdateUser(btn.dataset.toggleUser, { disabled: btn.dataset.disabled === '1' });
-              toast('已更新成员状态', 'ok');
-              await renderAdminPanel(container);
-            } catch (e) { toast(e.message, 'err'); }
-          };
-        });
+
+        if (scrollHost && prevScrollTop > 0) {
+          scrollHost.scrollTop = prevScrollTop;
+        }
       } catch (e) {
+        if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity) return;
         container.innerHTML = `<div class="diagnostic-section is-blocked"><b>加载管理数据失败</b><div>${esc(e.message)}</div></div>`;
       }
     };
@@ -1553,6 +2157,9 @@ const HubUI = (() => {
     bindDetailBanner,
     openSettings,
     openMemberSetup,
+    openRosterSync,
+    openEditUserDialog,
+    openDeleteUserDialog,
     openWorkspace,
     openPullPreview,
     openPushDialog,

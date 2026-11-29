@@ -202,3 +202,348 @@ def test_workflow_rejects_a_malformed_tag_before_building_anything():
     script = Path(__file__).resolve().parents[1] / "scripts" / "release_version.py"
     assert subprocess.run([sys.executable, str(script), "v0.1.39-beta.1"]).returncode == 0
     assert subprocess.run([sys.executable, str(script), "0.1.39-rc-1"], capture_output=True).returncode == 1
+
+
+def _published_manifest(tmp_path, filename, components):
+    path = tmp_path / filename
+    path.write_text(json.dumps({"components": components}, ensure_ascii=False), "utf-8")
+    return str(path)
+
+
+def test_prerelease_reuses_existing_beta_component_metadata_without_reuploading(tmp_path):
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "tidoc-core-windows-v0.5.0-beta.2.exe").write_bytes(b"core-win-b2")
+    # Rebuilt PyInstaller bytes differ from beta.1, simulating non-reproducible builds.
+    (release / "tidoc-print-windows-v0.2.1.exe").write_bytes(b"print-win-rebuilt-bytes")
+    (release / "tidoc-print-macos-v0.2.1.zip").write_bytes(b"print-mac-rebuilt-bytes")
+    (release / "tidoc-ocr-windows-v0.3.0.exe").write_bytes(b"ocr-win-rebuilt-bytes")
+
+    stable = _published_manifest(
+        tmp_path,
+        "stable.json",
+        {
+            "core": {"latest": "0.4.0"},
+            "print": {"latest": "0.2.0"},
+            "ocr": {"latest": "0.3.0"},
+        },
+    )
+    beta_print_win_sha = "a" * 64
+    beta_print_mac_sha = "b" * 64
+    beta = _published_manifest(
+        tmp_path,
+        "beta.json",
+        {
+            "core": {"latest": "0.5.0-beta.1"},
+            "print": {
+                "latest": "0.2.1",
+                "release_date": "2026-11-28",
+                "platforms": {
+                    "windows": {
+                        "filename": "tidoc-print-windows-v0.2.1.exe",
+                        "url": "https://img.bitfsae.com/tidoc/print/windows/tidoc-print-windows-v0.2.1.exe",
+                        "key": "tidoc/print/windows/tidoc-print-windows-v0.2.1.exe",
+                        "sha256": beta_print_win_sha,
+                        "size": 12345,
+                        "format": "exe",
+                        "executable_name": "tidoc_print.exe",
+                    },
+                    "macos": {
+                        "filename": "tidoc-print-macos-v0.2.1.zip",
+                        "url": "https://img.bitfsae.com/tidoc/print/macos/tidoc-print-macos-v0.2.1.zip",
+                        "key": "tidoc/print/macos/tidoc-print-macos-v0.2.1.zip",
+                        "sha256": beta_print_mac_sha,
+                        "size": 23456,
+                        "format": "zip",
+                        "executable_name": "tidoc_print",
+                    },
+                },
+            },
+        },
+    )
+
+    _run_manifest(
+        release,
+        "--version",
+        "0.5.0-beta.2",
+        "--stable-manifest",
+        stable,
+        "--beta-manifest",
+        beta,
+    )
+
+    manifest = json.loads((release / "manifest-beta.json").read_text("utf-8"))
+    assert set(manifest["components"]) == {"core", "print"}
+    reused_print = manifest["components"]["print"]
+    assert reused_print["latest"] == "0.2.1"
+    assert reused_print["release_date"] == "2026-11-28"
+    assert reused_print["platforms"]["windows"]["sha256"] == beta_print_win_sha
+    assert reused_print["platforms"]["windows"]["size"] == 12345
+    assert reused_print["platforms"]["macos"]["sha256"] == beta_print_mac_sha
+    assert reused_print["platforms"]["macos"]["size"] == 23456
+    plan = (release / "upload_plan.tsv").read_text("utf-8")
+    assert "tidoc-core-windows-v0.5.0-beta.2.exe" in plan
+    assert "tidoc-print" not in plan
+    assert "tidoc-ocr" not in plan
+
+
+def test_stable_release_reuses_published_stable_and_beta_components(tmp_path):
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "tidoc-core-windows-v0.5.0.exe").write_bytes(b"core-win-050")
+    (release / "tidoc-print-windows-v0.2.1.exe").write_bytes(b"print-rebuilt")
+    (release / "tidoc-ocr-windows-v0.3.0.exe").write_bytes(b"ocr-rebuilt")
+
+    ocr_sha = "c" * 64
+    print_sha = "d" * 64
+    stable = _published_manifest(
+        tmp_path,
+        "stable.json",
+        {
+            "core": {"latest": "0.4.0"},
+            "print": {"latest": "0.2.0"},
+            "ocr": {
+                "latest": "0.3.0",
+                "release_date": "2026-10-01",
+                "platforms": {
+                    "windows": {
+                        "filename": "tidoc-ocr-windows-v0.3.0.exe",
+                        "url": "https://img.bitfsae.com/tidoc/ocr/windows/tidoc-ocr-windows-v0.3.0.exe",
+                        "key": "tidoc/ocr/windows/tidoc-ocr-windows-v0.3.0.exe",
+                        "sha256": ocr_sha,
+                        "size": 34567,
+                        "format": "exe",
+                        "executable_name": "tidoc_ocr.exe",
+                    },
+                },
+            },
+        },
+    )
+    beta = _published_manifest(
+        tmp_path,
+        "beta.json",
+        {
+            "core": {"latest": "0.5.0-beta.2"},
+            "print": {
+                "latest": "0.2.1",
+                "release_date": "2026-11-29",
+                "platforms": {
+                    "windows": {
+                        "filename": "tidoc-print-windows-v0.2.1.exe",
+                        "url": "https://img.bitfsae.com/tidoc/print/windows/tidoc-print-windows-v0.2.1.exe",
+                        "key": "tidoc/print/windows/tidoc-print-windows-v0.2.1.exe",
+                        "sha256": print_sha,
+                        "size": 45678,
+                        "format": "exe",
+                        "executable_name": "tidoc_print.exe",
+                    },
+                },
+            },
+        },
+    )
+
+    _run_manifest(
+        release,
+        "--version",
+        "0.5.0",
+        "--stable-manifest",
+        stable,
+        "--beta-manifest",
+        beta,
+    )
+
+    manifest = json.loads((release / "manifest.json").read_text("utf-8"))
+    assert manifest["channel"] == "stable"
+    assert set(manifest["components"]) == {"core", "print", "ocr"}
+    assert manifest["components"]["print"]["platforms"]["windows"]["sha256"] == print_sha
+    assert manifest["components"]["print"]["platforms"]["windows"]["size"] == 45678
+    assert manifest["components"]["ocr"]["platforms"]["windows"]["sha256"] == ocr_sha
+    assert manifest["components"]["ocr"]["platforms"]["windows"]["size"] == 34567
+    plan = (release / "upload_plan.tsv").read_text("utf-8")
+    assert "tidoc-core-windows-v0.5.0.exe" in plan
+    assert "tidoc-print" not in plan
+    assert "tidoc-ocr" not in plan
+
+
+def test_build_manifest_rejects_component_version_downgrade(tmp_path):
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "tidoc-core-windows-v0.5.0-beta.3.exe").write_bytes(b"core-win")
+    (release / "tidoc-print-windows-v0.2.0.exe").write_bytes(b"print-old")
+
+    stable = _published_manifest(tmp_path, "stable.json", {"core": {"latest": "0.4.0"}, "print": {"latest": "0.2.0"}})
+    beta = _published_manifest(tmp_path, "beta.json", {"core": {"latest": "0.5.0-beta.2"}, "print": {"latest": "0.2.1"}})
+    result = _run_manifest(
+        release,
+        "--version",
+        "0.5.0-beta.3",
+        "--stable-manifest",
+        stable,
+        "--beta-manifest",
+        beta,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "older than the published beta version" in result.stderr
+
+
+def test_build_manifest_rejects_corrupt_published_platform_metadata(tmp_path):
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "tidoc-core-windows-v0.5.0-beta.2.exe").write_bytes(b"core-win")
+    (release / "tidoc-print-windows-v0.2.1.exe").write_bytes(b"print-win")
+
+    stable = _published_manifest(tmp_path, "stable.json", {"core": {"latest": "0.4.0"}, "print": {"latest": "0.2.0"}})
+    beta = _published_manifest(
+        tmp_path,
+        "beta.json",
+        {
+            "print": {
+                "latest": "0.2.1",
+                "platforms": {
+                    "windows": {
+                        "filename": "tidoc-print-windows-v0.2.1.exe",
+                        "url": "https://img.bitfsae.com/tidoc/print/windows/tidoc-print-windows-v0.2.1.exe",
+                        "key": "tidoc/print/windows/tidoc-print-windows-v0.2.1.exe",
+                        "sha256": "not-a-sha",
+                        "size": 100,
+                    }
+                },
+            }
+        },
+    )
+    result = _run_manifest(
+        release,
+        "--version",
+        "0.5.0-beta.2",
+        "--stable-manifest",
+        stable,
+        "--beta-manifest",
+        beta,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "incomplete or mismatched metadata" in result.stderr
+
+
+def test_verify_manifest_assets_and_cos_immutability(tmp_path):
+    import hashlib
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import verify_manifest
+
+    core_bytes = b"core-installer-bytes"
+    auto_bytes = b"core-update-zip-bytes"
+    print_bytes = b"print-v0.1.25-bytes"
+    routes = {
+        "/tidoc/core/windows/tidoc-core-windows-v0.5.0-beta.1.exe": core_bytes,
+        "/tidoc/core/windows/tidoc-core-windows-v0.5.0-beta.1-update.zip": auto_bytes,
+        "/tidoc/print/windows/tidoc-print-windows-v0.1.25.exe": print_bytes,
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            payload = routes.get(self.path)
+            if payload is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}/tidoc"
+        manifest_path = tmp_path / "manifest-beta.json"
+        manifest = {
+            "schema": 1,
+            "components": {
+                "core": {
+                    "latest": "0.5.0-beta.1",
+                    "platforms": {
+                        "windows": {
+                            "url": f"{base}/core/windows/tidoc-core-windows-v0.5.0-beta.1.exe",
+                            "size": len(core_bytes),
+                            "sha256": hashlib.sha256(core_bytes).hexdigest(),
+                            "auto_update": {
+                                "url": f"{base}/core/windows/tidoc-core-windows-v0.5.0-beta.1-update.zip",
+                                "size": len(auto_bytes),
+                                "sha256": hashlib.sha256(auto_bytes).hexdigest(),
+                            },
+                        }
+                    },
+                },
+                "print": {
+                    "latest": "0.1.25",
+                    "platforms": {
+                        "windows": {
+                            "url": f"{base}/print/windows/tidoc-print-windows-v0.1.25.exe",
+                            "size": len(print_bytes),
+                            "sha256": hashlib.sha256(print_bytes).hexdigest(),
+                        }
+                    },
+                },
+            },
+        }
+        manifest_path.write_text(json.dumps(manifest), "utf-8")
+
+        verified = verify_manifest.verify_manifest_assets(manifest_path, retries=1, retry_delay=0.0)
+        assert len(verified) == 3
+
+        # Simulate stale CDN cache serving different bytes for the print URL.
+        routes["/tidoc/print/windows/tidoc-print-windows-v0.1.25.exe"] = b"stale-beta6-bytes"
+        with pytest.raises(RuntimeError, match="Asset mismatch for print.windows.installer"):
+            verify_manifest.verify_manifest_assets(manifest_path, retries=1, retry_delay=0.0)
+
+        # Simulate missing URL.
+        del routes["/tidoc/print/windows/tidoc-print-windows-v0.1.25.exe"]
+        with pytest.raises(RuntimeError, match="Failed to GET"):
+            verify_manifest.verify_manifest_assets(manifest_path, retries=1, retry_delay=0.0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    plan_path = tmp_path / "upload_plan.tsv"
+    plan_path.write_text(
+        "release/tidoc-core-windows-v0.5.0-beta.1.exe\ttidoc/core/windows/tidoc-core-windows-v0.5.0-beta.1.exe\n"
+        "release/tidoc-print-windows-v0.1.25.exe\ttidoc/print/windows/tidoc-print-windows-v0.1.25.exe\n",
+        "utf-8",
+    )
+    existing = {"tidoc/core/windows/tidoc-core-windows-v0.5.0-beta.1.exe"}
+    checked = verify_manifest.check_upload_plan_immutable(
+        plan_path,
+        coscli_bin="coscli",
+        bucket_alias="my-cos",
+        exists_fn=lambda _bin, _alias, key: key in existing,
+    )
+    assert checked == ["tidoc/print/windows/tidoc-print-windows-v0.1.25.exe"]
+
+    existing.add("tidoc/print/windows/tidoc-print-windows-v0.1.25.exe")
+    with pytest.raises(RuntimeError, match="Refusing to overwrite already-published component object in COS"):
+        verify_manifest.check_upload_plan_immutable(
+            plan_path,
+            coscli_bin="coscli",
+            bucket_alias="my-cos",
+            exists_fn=lambda _bin, _alias, key: key in existing,
+        )
+
+
+def test_release_workflow_enforces_manifest_reuse_and_verification_order():
+    workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml").read_text("utf-8")
+    assert '--stable-manifest "https://img.bitfsae.com/tidoc/manifest.json"' in workflow
+    assert '--beta-manifest "https://img.bitfsae.com/tidoc/manifest-beta.json"' in workflow
+    immutable_pos = workflow.index("scripts/verify_manifest.py cos-immutable")
+    upload_pos = workflow.index("Upload release files")
+    assets_pos = workflow.index("scripts/verify_manifest.py assets")
+    manifest_pos = workflow.index("Upload manifest last")
+    manifest_url_pos = workflow.index("scripts/verify_manifest.py manifest-url")
+    assert immutable_pos < upload_pos < assets_pos < manifest_pos < manifest_url_pos

@@ -152,6 +152,7 @@ def seed(api, work_dir: Path) -> None:
         "李四": backend.create_profile("李四", "王老师", False)["id"],
     }
     batches = {key: backend.create_batch(name, BATCH_NOTES.get(key, ""))["id"] for key, name in BATCH_NAMES.items()}
+    backend.update_batch_reimbursement(batches[1], "submitted_finance", "2026-09-25", "9 月上旬材料已转交财务处核验")
 
     work_dir.mkdir(parents=True, exist_ok=True)
     counter = itertools.count(1)

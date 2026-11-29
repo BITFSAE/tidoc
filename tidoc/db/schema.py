@@ -30,7 +30,8 @@ import sqlite3
 # v13：保存销售方税号和本地解析证据，关键值重算时保留票面核对提醒。
 # v14：新增条目交接基线表 entry_exchange_bases，支持绑定包与未来协同的三方合并。
 # v15：新增共享区条目关联表 hub_entry_links，记录条目与共享区的映射、远端版本与审核状态。
-SCHEMA_VERSION = 15
+# v16：新增团队成员本机关联表 hub_member_links，以及批次级报销全过程字段与历史表 batch_reimbursement_history。
+SCHEMA_VERSION = 16
 
 
 class DatabaseVersionError(ValueError):
@@ -173,6 +174,11 @@ CREATE TABLE IF NOT EXISTS batches (
     name        TEXT NOT NULL,
     note        TEXT DEFAULT '',            -- 批次说明
     archived    INTEGER NOT NULL DEFAULT 0, -- 归档后批次不占主列表；其条目退出在办
+    reimbursement_stage TEXT NOT NULL DEFAULT 'organizing',
+    reimbursement_date TEXT NOT NULL DEFAULT '',
+    reimbursement_note TEXT NOT NULL DEFAULT '',
+    reimbursement_updated_at TEXT NOT NULL DEFAULT '',
+    reimbursement_updated_by TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     default_scheme_id TEXT,
@@ -181,6 +187,21 @@ CREATE TABLE IF NOT EXISTS batches (
     FOREIGN KEY (default_scheme_id, default_revision_id)
         REFERENCES scheme_revision_links(scheme_id, revision_id)
 );
+
+CREATE TABLE IF NOT EXISTS batch_reimbursement_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id    TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+    from_stage  TEXT NOT NULL DEFAULT '',
+    to_stage    TEXT NOT NULL,
+    stage_date  TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    actor_name  TEXT NOT NULL DEFAULT '',
+    actor_id    TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT 'local',
+    changed_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_batch_reimb_history ON batch_reimbursement_history(batch_id, id DESC);
 
 -- 批次↔条目单一归属。note 是「批次级」催办备注（如「张三缺查验单」），
 -- 与条目自身的记账备注（entry_fields.notes）分离，不互相污染。
@@ -253,6 +274,23 @@ CREATE TABLE IF NOT EXISTS hub_entry_links (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hub_entry_links_remote ON hub_entry_links(space_id, remote_entry_id);
+
+-- 团队成员本机关联：记录本机报账人与共享区固定成员账号的跨管理员映射。
+CREATE TABLE IF NOT EXISTS hub_member_links (
+    profile_id  TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+    server_url  TEXT NOT NULL,
+    user_id     TEXT NOT NULL,
+    user_name   TEXT NOT NULL DEFAULT '',
+    reviewer    TEXT NOT NULL DEFAULT '',
+    role        TEXT NOT NULL DEFAULT 'member',
+    disabled    INTEGER NOT NULL DEFAULT 0,
+    bound_at    TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (profile_id, server_url),
+    UNIQUE (server_url, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_hub_member_links_user ON hub_member_links(server_url, user_id);
 """
 
 
@@ -503,6 +541,16 @@ def init_db(conn: sqlite3.Connection, *, backup_path=None):
         for name in ('seller_tax_id', 'recognition_data', 'check_reviewed'):
             if name not in columns:
                 conn.execute(f"ALTER TABLE entries ADD COLUMN {name} TEXT DEFAULT ''")
+        batch_columns = {row[1] for row in conn.execute('PRAGMA table_info(batches)')}
+        for name, definition in (
+            ('reimbursement_stage', "TEXT NOT NULL DEFAULT 'organizing'"),
+            ('reimbursement_date', "TEXT NOT NULL DEFAULT ''"),
+            ('reimbursement_note', "TEXT NOT NULL DEFAULT ''"),
+            ('reimbursement_updated_at', "TEXT NOT NULL DEFAULT ''"),
+            ('reimbursement_updated_by', "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in batch_columns:
+                conn.execute(f"ALTER TABLE batches ADD COLUMN {name} {definition}")
         _execute_schema(conn, SCHEMA)
         if list(conn.execute('PRAGMA foreign_key_check')):
             raise ValueError('数据库存在失效关联，升级已撤回，请检查迁移前备份。')

@@ -57,6 +57,10 @@ def _seed_reviews(reviewer, member, member_profile, space_id, work_dir):
     local_ids = reviewer.hub_apply_pull(space_id)["entry_ids"]
     by_invoice = {reviewer.get_entry(entry_id)["invoice_no"]: entry_id for entry_id in local_ids}
     reviewer.hub_review_entry(by_invoice["26999000000000000101"], "needs_fix", REVIEW_NOTE, False)
+    reviewer.hub_review_entry(by_invoice["26999000000000000103"], "needs_fix", "请补充购买说明。", False)
+    member.hub_apply_pull(space_id)
+    member._api.entries.update_field(ids[2], "notes", "已补充说明，请复核", member_profile)
+    member.hub_push_entries(space_id, [ids[2]], SPACE_NAME)
     inspection_id = by_invoice["26999000000000000102"]
     inspection = work_dir / "补充查验单.pdf"
     _blank_pdf(inspection, 420)
@@ -130,6 +134,25 @@ def make_server(work_dir, scene, sprite_titles, sprite_heights, sprite_width):
         if scene == "hub-member-setup":
             hub.db.create_user("示例队员", role="member", reviewer="示例审核人")
             ids = [entry["id"] for entry in reviewer_api.entries.list()]
+        if scene == "hub-roster-sync":
+            hub.db.create_user("李华", role="member", reviewer="示例审核人")
+            dup1, _ = hub.db.create_user("王伟", role="member", reviewer="组一")
+            dup2, _ = hub.db.create_user("王伟", role="member", reviewer="组二")
+            _ = (dup1, dup2)
+            ids = [entry["id"] for entry in reviewer_api.entries.list()]
+        if scene == "hub-member-management":
+            admin_user = hub.db.authenticate(token)
+            hub.db.conn.execute("UPDATE users SET device_name = '示例电脑' WHERE device_name <> ''")
+            hub.db.conn.commit()
+            reviewer_api.hub_reset_member_code(admin_user["id"])
+            u_local, _ = hub.db.create_user("张敏", role="member", reviewer="示例审核人")
+            reviewer_api.hub_reset_member_code(u_local["id"])
+            u_remote, _ = hub.db.create_user("李华", role="member", reviewer="示例审核人")
+            hub.db.reset_member_code(admin_user, u_remote["id"])
+            hub.db.create_user("陈晨", role="member", reviewer="示例审核人")
+            u_disabled, _ = hub.db.create_user("王测试", role="member", reviewer="示例审核人")
+            hub.db.update_user(admin_user, u_disabled["id"], disabled=True)
+            ids = [entry["id"] for entry in reviewer_api.entries.list()]
         if scene == "hub-member-login":
             member.hub_disconnect()
         if scene == "hub-member-first-run":
@@ -150,7 +173,7 @@ def make_server(work_dir, scene, sprite_titles, sprite_heights, sprite_width):
             member.hub_link_batch(batch_id, space_id, False)
 
         web = bridge.make_server(
-            reviewer_api if scene == "hub-member-setup" else member_api, sprite_titles, sprite_heights, sprite_width,
+            reviewer_api if scene in {"hub-member-setup", "hub-roster-sync", "hub-member-management"} else member_api, sprite_titles, sprite_heights, sprite_width,
             hub_shot={"spaceId": space_id, "entryIds": ids, "batchId": batch_id},
         )
         yield web

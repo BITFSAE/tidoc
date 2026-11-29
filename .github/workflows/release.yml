@@ -383,13 +383,9 @@ jobs:
             --base-url "https://img.bitfsae.com/tidoc"
             --out "$MANIFEST_NAME"
             --notes-file release/release_notes.json
+            --stable-manifest "https://img.bitfsae.com/tidoc/manifest.json"
+            --beta-manifest "https://img.bitfsae.com/tidoc/manifest-beta.json"
           )
-          if [ "$PRERELEASE" = "true" ]; then
-            # print/OCR are rebuilt on every tag and uploaded under a fixed per-version name. A
-            # pre-release must not overwrite a file the stable manifest points at (the sha256 would
-            # no longer match), so build_manifest skips the versions stable already serves.
-            args+=(--stable-manifest "https://img.bitfsae.com/tidoc/manifest.json")
-          fi
           python scripts/build_manifest.py "${args[@]}"
 
       - name: Install Tencent COSCLI
@@ -422,6 +418,14 @@ jobs:
                 ofs: false
           EOF
 
+      - name: Verify immutable component keys are not overwritten
+        run: |
+          set -euo pipefail
+          python scripts/verify_manifest.py cos-immutable \
+            --upload-plan release/upload_plan.tsv \
+            --coscli ./coscli \
+            --bucket-alias "${COS_BUCKET_ALIAS}"
+
       - name: Upload release files
         run: |
           set -euo pipefail
@@ -430,10 +434,22 @@ jobs:
             ./coscli cp "$local_path" "cos://${COS_BUCKET_ALIAS}/${cos_key}"
           done < release/upload_plan.tsv
 
+      - name: Verify manifest assets via HTTPS GET
+        run: |
+          set -euo pipefail
+          python scripts/verify_manifest.py assets --manifest "release/${MANIFEST_NAME}"
+
       - name: Upload manifest last
         run: |
           set -euo pipefail
           ./coscli cp "release/${MANIFEST_NAME}" "cos://${COS_BUCKET_ALIAS}/tidoc/${MANIFEST_NAME}"
+
+      - name: Verify published manifest URL
+        run: |
+          set -euo pipefail
+          python scripts/verify_manifest.py manifest-url \
+            --manifest "release/${MANIFEST_NAME}" \
+            --url "https://img.bitfsae.com/tidoc/${MANIFEST_NAME}"
 
       - name: Publish GitHub Release
         env:

@@ -1333,9 +1333,13 @@ function currentFilters() {
   // 先按状态在库里筛，待核对和已核对的分开在 applyCheckCategory 里做。
   if (State.quickView === 'warning') f.check_status = 'warning';
   else if (State.quickView === 'modified') f.modified_only = true;
-  else if (State.quickView === 'ocr') f.ocr_recognized = true;
   else if (State.quickView === 'ocr_pending') f.ocr_pending = true;
-  else if (State.quickView === 'hub_needs_fix') f.hub_review_state = 'needs_fix';
+
+  const hubConnected = typeof HubUI === 'undefined' || HubUI.isConnected();
+  const hubReview = hubConnected
+    ? (val('filterHubReview') || (State.quickView === 'hub_needs_fix' ? 'needs_fix' : (State.quickView === 'hub_updated' ? 'updated' : '')))
+    : '';
+  if (hubReview) f.hub_review_state = hubReview;
 
   if (check) f.check_status = check;
   if (profile) f.profile_id = profile;
@@ -1570,6 +1574,16 @@ function updateSelectionBar() {
   });
 }
 
+const REIMB_STAGE_LABELS = {
+  organizing: '整理中',
+  submitted_finance: '已交财务',
+  reimbursed: '已报销',
+};
+function batchReimbStage(batch) {
+  const st = batch?.reimbursement_stage || 'organizing';
+  return REIMB_STAGE_LABELS[st] ? st : 'organizing';
+}
+
 function updateListSummary() {
   let sum = 0, paidSum = 0, modifiedCount = 0;
   State.entries.forEach((entry) => {
@@ -1580,6 +1594,18 @@ function updateListSummary() {
   });
   const batch = actualBatchId() ? (State.currentBatch || State.batches.find((item) => item.id === actualBatchId()) || null) : null;
   const parts = [];
+  if (batch) {
+    const stage = batchReimbStage(batch);
+    const label = REIMB_STAGE_LABELS[stage];
+    const datePart = batch.reimbursement_date ? ` · ${batch.reimbursement_date}` : '';
+    const shared = typeof HubUI !== 'undefined' && HubUI.isConnected() ? HubUI.batchInfo(batch) : null;
+    const tipParts = [`整批报销进度：${label}`];
+    if (batch.reimbursement_date) tipParts.push(`日期 ${batch.reimbursement_date}`);
+    if (batch.reimbursement_note) tipParts.push(batch.reimbursement_note);
+    if (shared?.state === 'error') tipParts.push('最近同步失败，显示上次已同步进度');
+    if (shared?.reimbursement_needs_upgrade) tipParts.push('当前服务端较旧，未支持共享进度同步');
+    parts.push(`<button type="button" class="batch-stage-pill is-${esc(stage)}" id="batchStageBtn" title="${esc(tipParts.join(' · '))}">整批${esc(label)}${esc(datePart)}</button>`);
+  }
   if (State.entries.length) {
     parts.push(`<span><b>${State.entries.length}</b> 条</span>`);
     parts.push(`<span class="sep">·</span><span>合计 <b class="stats-sum">${fmtMoney(sum / 100)}</b></span>`);
@@ -1602,6 +1628,8 @@ function updateListSummary() {
     });
   }
   $('#stats').innerHTML = parts.join('');
+  const stageBtn = $('#batchStageBtn');
+  if (stageBtn && batch) stageBtn.onclick = () => openBatchReimbursementDialog(batch);
   $('#stats').querySelectorAll('[data-stats-profile]').forEach((button) => {
     button.onclick = () => toggleStatsProfile(button.dataset.statsProfile);
   });
@@ -1674,11 +1702,6 @@ async function refreshEntryCard(entryId, currentDetail = null) {
     renderEntries();
     return;
   }
-  if (State.quickView === 'ocr' && !entry.ocr_recognized) {
-    State.entries.splice(index, 1);
-    renderEntries();
-    return;
-  }
   if (State.quickView === 'ocr_pending' && !entry.ocr_pending) {
     State.entries.splice(index, 1);
     renderEntries();
@@ -1711,9 +1734,10 @@ async function refreshEntryCard(entryId, currentDetail = null) {
 
 async function syncEntryAfterChange(entryId, { searchable = false, notes = false, affectsStatus = false, relist = false } = {}, detail = null) {
   const keywordActive = !!$('#filterKeyword')?.value;
-  const derivedViewActive = ['incomplete', 'warning'].includes(State.quickView);
+  const derivedViewActive = ['incomplete', 'warning', 'hub_needs_fix', 'hub_updated'].includes(State.quickView);
+  const hubReviewActive = !!$('#filterHubReview')?.value;
   if (relist || (typeof RailwayUI !== 'undefined' && RailwayUI.active()) || (searchable && keywordActive) || (notes && State.notesFilter) ||
-      (affectsStatus && ($('#filterCheck')?.value || derivedViewActive || State.paymentCountFilter))) {
+      (affectsStatus && ($('#filterCheck')?.value || derivedViewActive || hubReviewActive || State.paymentCountFilter))) {
     await refreshEntries();
     return;
   }
@@ -1787,8 +1811,6 @@ function entryCard(e) {
     ? `<span class="badge modified" data-tooltip="${esc(entryModifiedTooltip(e))}">${iconPencil(11)}已修改</span>` : '';
   const ocrBadge = e.ocr_pending
     ? `<button class="badge ocr badge-action" data-card-ocr="1" data-tooltip="阿里云 OCR 结果与当前值有差异待确认，点击查看">OCR</button>` : '';
-  const recognizedBadge = (e.ocr_recognized && !e.ocr_pending)
-    ? `<button class="badge ocr badge-action" data-card-ocr="1" data-tooltip="已用阿里云 OCR 识别，点击查看结果">已识别</button>` : '';
   // 已按报账人筛选、或只有一个报账人时，每张卡片都带同一个名字是重复信息，不再显示。
   const owner = (State.profiles.length > 1 && !$('#filterProfile')?.value) ? State.profileById[e.profile_id] : null;
   const ownerBadge = owner
@@ -1814,7 +1836,7 @@ function entryCard(e) {
 
   // 铁路卡片只放行程、乘车人和票据状态；报账人留在详情和批次统计里，不在卡片上重复。
   const main = el('div', 'entry-main', railway ? RailwayUI.cardMain(e, {titleDot, notes: notesPreview,
-    badges: batchBadges + HubUI.badgeHtml(e) + checkBadge + modified + ocrBadge + recognizedBadge}) : `
+    badges: batchBadges + HubUI.badgeHtml(e) + checkBadge + modified + ocrBadge}) : `
     <div class="entry-line1">
       <span class="entry-title-wrap">${titleDot}<span class="entry-item-title" data-tooltip-overflow="${esc(itemTitle)}">${esc(itemTitle)}</span></span>
       ${ownerBadge}
@@ -1823,7 +1845,6 @@ function entryCard(e) {
       ${checkBadge}
       ${modified}
       ${ocrBadge}
-      ${recognizedBadge}
     </div>
     <div class="entry-line2">
       <span class="seller-muted" data-tooltip-overflow="${esc(e.seller || '')}">${esc(e.seller || '未识别销售方')}</span>
@@ -2129,19 +2150,15 @@ function checkMessageLines(message) {
     .map((part) => part.replace(/^\[(?:发票金额|发票信息|抬头税号|付款截图识别|查验单)\]\s*/, ''));
 }
 
-// 卡片上的校验标记：识别提醒写出类别，点开可逐条核对；全部核对过显示灰色「已核对」，点开可撤销。
+// 卡片上的校验标记：识别提醒写出类别，点开可逐条核对；全部核对过后不占卡片视觉。
 // 严重问题照旧，只显示不可点。
 function entryCheckBadge(e) {
   if (!e.check_status || e.check_status === 'pass') return '';
   const lines = e.check_lines || [];
   if (e.check_status === 'warning') {
     const open = e.check_open || [];
+    if (!open.length) return '';
     const describe = (line) => `${CHECK_CATEGORY_LABEL[line.category] || '其他'}：${line.text}`;
-    if (!open.length) {
-      if (!lines.length) return '';
-      const tooltip = ['提醒已核对', ...lines.map(describe), '点击查看或撤销'].join('\n');
-      return `<button type="button" class="badge reviewed badge-action" data-card-check data-tooltip="${esc(tooltip)}">已核对</button>`;
-    }
     const labelOf = (id) => (id === 'other' ? '识别提醒' : CHECK_CATEGORY_LABEL[id]);
     const label = open.length === 1 ? labelOf(open[0]) : `${labelOf(open[0])}等 ${open.length} 类`;
     const pending = lines.filter((line) => !line.reviewed).map(describe);
@@ -2205,7 +2222,7 @@ function bindCheckLineActions(body, entryId, lines) {
 
 function detailCheckBadge(e) {
   if (!e.check_status || e.check_status === 'pass') return '';
-  if (e.check_status === 'warning' && !(e.check_open || []).length) return '<span class="badge pass">提醒已核对</span>';
+  if (e.check_status === 'warning' && !(e.check_open || []).length) return '';
   return `<span class="badge ${e.check_status}">${CHECK_LABEL[e.check_status]}</span>`;
 }
 
@@ -2413,7 +2430,7 @@ function syncFilterControlStates() {
   $('#filterKeyword')?.closest('.search')
     ?.classList.toggle('is-filtered', !!$('#filterKeyword')?.value);
 
-  ['filterTitle', 'filterProfile', 'filterTag'].forEach((id) => {
+  ['filterTitle', 'filterProfile', 'filterTag', 'filterHubReview'].forEach((id) => {
     const control = $('#' + id);
     control?.closest('.chip-select')?.classList.toggle('is-filtered', !!control.value);
   });
@@ -2450,7 +2467,7 @@ function syncFilterControlStates() {
 function hasAnyFilter() {
   return !!($('#filterCheck').value || $('#filterProfile').value || $('#filterTitle').value ||
     $('#filterKeyword').value || $('#filterAmountMin').value || $('#filterAmountMax').value ||
-    $('#filterDateFrom').value || $('#filterDateTo').value ||
+    $('#filterDateFrom').value || $('#filterDateTo').value || $('#filterHubReview')?.value ||
     State.tagFilter || State.notesFilter || State.paymentCountFilter || State.batchFilter ||
     State.quickView !== 'all' || (typeof RailwayUI !== 'undefined' && RailwayUI.active()));
 }
@@ -2459,13 +2476,34 @@ function updateQuickViewButtons() {
   $$('[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === State.quickView));
 }
 
+function setHubReviewFilter(reviewState = '') {
+  const next = String(reviewState || '').trim();
+  const select = $('#filterHubReview');
+  if (select) select.value = next;
+  if (State.quickView === 'hub_needs_fix' || State.quickView === 'hub_updated') {
+    State.quickView = 'all';
+    updateQuickViewButtons();
+  }
+  syncFilterControlStates();
+  if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
+  return refreshEntries();
+}
+
 function setQuickView(v, checkCategory = '') {
   State.quickView = v || 'all';
   State.checkCategory = State.quickView === 'warning' ? checkCategory : '';
   // 「识别提醒」本身就是按校验结果筛选，再叠加高级里的校验条件只会互相覆盖。
   if (State.quickView === 'warning') $('#filterCheck').value = '';
+  const select = $('#filterHubReview');
+  if (select) {
+    if (State.quickView === 'hub_needs_fix') select.value = 'needs_fix';
+    else if (State.quickView === 'hub_updated') select.value = 'updated';
+    else if (State.quickView === 'all' && (select.value === 'needs_fix' || select.value === 'updated')) select.value = '';
+  }
   updateQuickViewButtons();
-  refreshEntries();
+  syncFilterControlStates();
+  if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
+  return refreshEntries();
 }
 
 function showSearchHintIfEmpty() {
@@ -2596,9 +2634,13 @@ function renderBatchFolders() {
       `<span>${label}</span></button>`;
   const folderChip = (batch) => {
     const st = batch.stats || {};
+    const stage = batchReimbStage(batch);
+    const stagePart = stage !== 'organizing'
+      ? `<span class="batch-reimb-meta is-${esc(stage)}">${esc(REIMB_STAGE_LABELS[stage])}</span>`
+      : '';
     const meta = batch.archived
-      ? ''
-      : `${st.count || 0} 条${st.incomplete ? ` · <span class="miss">缺 ${st.incomplete}</span>` : ''}`;
+      ? stagePart
+      : `${st.count || 0} 条${st.incomplete ? ` · <span class="miss">缺 ${st.incomplete}</span>` : ''}${stagePart ? ` · ${stagePart}` : ''}`;
     const hint = batch.archived ? '恢复到在办' : '通过菜单归档批次';
     return `<span class="batch-folder${batch.archived ? ' archived' : ''}${State.batchFilter === batch.id ? ' active' : ''}" data-folder="${esc(batch.id)}">
       <button type="button" class="folder-open"><span class="folder-title"><span data-tooltip-overflow="${esc(batch.name)}">${esc(batch.name)}</span>${typeof HubUI !== 'undefined' ? HubUI.batchIndicatorHtml(batch) : ''}</span>${meta ? `<small>${meta}</small>` : ''}</button>
@@ -2810,7 +2852,7 @@ function openBatchMenu(x, y, b, options) {
   const sep = () => { const d = el('div', 'menu-sep'); d.setAttribute('role', 'separator'); menu.appendChild(d); };
   item('打开这批', () => focusBatch(b.id), { icon: 'folder' });
   item('编辑批次', () => renameBatchFlow(b), { icon: 'pencil' });
-  item('批次备注', () => batchNoteFlow(b), { icon: 'note' });
+  item('报销进度', () => openBatchReimbursementDialog(b), { icon: 'wallet' });
   if (typeof HubUI !== 'undefined' && HubUI.isConnected()) {
     const shared = HubUI.batchInfo(b);
     if (shared) {
@@ -2958,25 +3000,180 @@ async function renameBatchFlow(b) {
   setTimeout(() => body.querySelector('#bName')?.focus(), 20);
 }
 
-async function batchNoteFlow(b) {
-  const body = el('div');
-  body.innerHTML = `<div class="form-row"><label>批次备注</label><textarea id="batchNote" rows="4" placeholder="记录这批的用途、注意事项或交接说明">${esc(b.note || '')}</textarea></div>`;
-  const m = modal({
-    title: '批次备注',
-    body,
-    footer: [
-      mkBtn('取消', 'ghost', () => m.close()),
-      mkBtn('保存', 'primary', async () => {
-        try {
-          await Api.updateBatch(b.id, { note: body.querySelector('#batchNote').value });
-          m.close();
-          await refreshEntries();
-          toast('批次备注已保存', 'ok');
-        } catch (e) { toast(e.message, 'err'); }
-      }),
-    ],
+let batchReimbursementOpening = false;
+let batchReimbursementDialog = null;
+async function openBatchReimbursementDialog(batchSummary) {
+  if (batchReimbursementOpening || batchReimbursementDialog?.mask?.isConnected) return;
+  batchReimbursementOpening = true;
+  let batch = batchSummary;
+  try {
+    const fresh = await Api.getBatch(batchSummary.id);
+    if (fresh) batch = fresh;
+  } catch (e) {
+    // 保留传入摘要作为兜底，不阻断查看历史或状态。
+  } finally {
+    batchReimbursementOpening = false;
+  }
+  const shared = typeof HubUI !== 'undefined' && HubUI.isConnected() ? HubUI.batchInfo(batch) : null;
+  const isAdmin = typeof HubUI !== 'undefined' && HubUI.isAdmin();
+  const isArchived = !!batch.archived;
+  const isMemberReadOnly = !!(shared && !isAdmin);
+  const needsUpgrade = !!(shared && shared.reimbursement_needs_upgrade);
+  const canEdit = !isArchived && !isMemberReadOnly && !needsUpgrade;
+
+  const curStage = batchReimbStage(batch);
+  const curDate = batch.reimbursement_date || '';
+  const curNote = batch.reimbursement_note || '';
+  const todayStr = (() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  })();
+
+  let statusReason = '';
+  if (isArchived) {
+    statusReason = '已归档批次默认只读，请恢复到在办后再更正报销进度。';
+  } else if (isMemberReadOnly) {
+    statusReason = '共享批次的报销进度由管理员统一更新，队员只读。';
+  } else if (needsUpgrade) {
+    statusReason = '当前共享区服务端版本较旧，暂不支持共享报销进度同步；未共享的本地批次仍可正常记录。';
+  }
+
+  const syncWarn = shared && shared.state === 'error'
+    ? `<p class="reimb-inline-note is-warn">最近一次同步未成功，当前显示最后已知进度（未收到新更新）。</p>`
+    : '';
+
+  const body = el('div', 'reimb-dialog');
+  body.innerHTML = `
+    <p class="reimb-inline-note">记录「<b>${esc(batch.name)}</b>」整个批次交给财务和报销到账的情况。</p>
+    ${syncWarn}
+    ${canEdit ? `
+      <div class="form-row">
+        <label>整批报销阶段</label>
+        <div class="bindle-segments" role="radiogroup" aria-label="整批报销阶段">
+          <label><input type="radio" name="reimbStage" value="organizing" ${curStage === 'organizing' ? 'checked' : ''}/><span>整理中</span></label>
+          <label><input type="radio" name="reimbStage" value="submitted_finance" ${curStage === 'submitted_finance' ? 'checked' : ''}/><span>已交财务</span></label>
+          <label><input type="radio" name="reimbStage" value="reimbursed" ${curStage === 'reimbursed' ? 'checked' : ''}/><span>已报销</span></label>
+        </div>
+      </div>
+      <div class="form-grid compact">
+        <div class="form-row">
+          <label for="reimbDate">阶段日期（可选）</label>
+          <input id="reimbDate" type="date" value="${esc(curDate)}"/>
+        </div>
+        <div class="form-row">
+          <label for="reimbNote">进度备注（可选）</label>
+          <input id="reimbNote" value="${esc(curNote)}" placeholder="如：财务单号、到账说明或误标更正原因"/>
+        </div>
+      </div>
+      <p class="reimb-inline-note hidden" id="reimbCorrectionHint">正在回退或更正已标记的阶段，保存后会保留原有变更记录。</p>
+    ` : `
+      <div class="reimb-readonly-summary">
+        <div class="reimb-readonly-head">
+          <span class="batch-stage-pill is-${esc(curStage)}">整批${esc(REIMB_STAGE_LABELS[curStage])}</span>
+          ${curDate ? `<span class="reimb-meta-text">日期 ${esc(curDate)}</span>` : ''}
+          ${batch.reimbursement_updated_by ? `<span class="reimb-meta-text">更新人 ${esc(batch.reimbursement_updated_by)}</span>` : ''}
+        </div>
+        ${curNote ? `<p class="reimb-readonly-note">备注：${esc(curNote)}</p>` : ''}
+        <p class="reimb-inline-note">${esc(statusReason)}</p>
+      </div>
+    `}
+    <details class="detail-section minor-section" id="reimbHistoryDetails">
+      <summary>变更记录</summary>
+      <div id="reimbHistoryBox" class="reimb-history-box"><span class="reimb-meta-text">展开后读取变更记录…</span></div>
+    </details>`;
+
+  const stageRank = { organizing: 0, submitted_finance: 1, reimbursed: 2 };
+  if (canEdit) {
+    const dateInput = body.querySelector('#reimbDate');
+    const corrHint = body.querySelector('#reimbCorrectionHint');
+    body.querySelectorAll('[name="reimbStage"]').forEach((radio) => {
+      radio.onchange = () => {
+        const next = radio.value;
+        if (next !== 'organizing' && !dateInput.value) dateInput.value = todayStr;
+        const backward = stageRank[next] < stageRank[curStage];
+        corrHint.classList.toggle('hidden', !backward);
+      };
+    });
+  }
+
+  let historyLoaded = false;
+  const histDetails = body.querySelector('#reimbHistoryDetails');
+  const histBox = body.querySelector('#reimbHistoryBox');
+  histDetails.addEventListener('toggle', async () => {
+    if (!histDetails.open || historyLoaded) return;
+    histBox.innerHTML = '<span class="reimb-meta-text">正在读取变更记录…</span>';
+    try {
+      const res = shared && typeof Api.hubBatchReimbursementHistory === 'function'
+        ? await Api.hubBatchReimbursementHistory(batch.id)
+        : await Api.batchReimbursementHistory(batch.id);
+      historyLoaded = true;
+      const rows = res?.history || [];
+      if (!rows.length) {
+        histBox.innerHTML = `<span class="reimb-meta-text">${res?.needs_upgrade ? '服务端较旧，暂无共享变更记录。' : '暂无报销进度变更记录。'}</span>`;
+        return;
+      }
+      const upgradeNote = res?.needs_upgrade
+        ? '<p class="reimb-inline-note">服务端版本较旧，仅显示本机保存的记录。</p>'
+        : '';
+      histBox.innerHTML = `${upgradeNote}<div class="reimb-history-list">${rows.map((item) => {
+        const fromLabel = item.from_stage ? (REIMB_STAGE_LABELS[item.from_stage] || item.from_stage) : '初始';
+        const toLabel = REIMB_STAGE_LABELS[item.to_stage] || item.to_stage;
+        const timeStr = String(item.changed_at || '').replace('T', ' ').replace('Z', '').slice(0, 16);
+        return `<div class="reimb-history-row">
+          <div class="reimb-history-main"><b>${esc(fromLabel)} → ${esc(toLabel)}</b>${item.stage_date ? `<span> · 日期 ${esc(item.stage_date)}</span>` : ''}${item.note ? `<span> · ${esc(item.note)}</span>` : ''}</div>
+          <div class="reimb-history-meta">${esc(item.actor_name || '本机')} · ${esc(timeStr)}</div>
+        </div>`;
+      }).join('')}</div>`;
+    } catch (e) {
+      histBox.innerHTML = `<span class="reimb-meta-text">读取失败：${esc(e.message)}</span>`;
+    }
   });
-  setTimeout(() => body.querySelector('#batchNote')?.focus(), 20);
+
+  let busy = false;
+  let m;
+  const footer = [mkBtn(canEdit ? '取消' : '关闭', 'ghost', () => { if (!busy) m.close(); })];
+  if (canEdit) {
+    const saveBtn = mkBtn('保存进度', 'primary', async () => {
+      if (busy) return;
+      const nextStage = body.querySelector('[name="reimbStage"]:checked')?.value || 'organizing';
+      const nextDate = body.querySelector('#reimbDate').value.trim();
+      const nextNote = body.querySelector('#reimbNote').value.trim();
+      busy = true;
+      window.TidocUI?.setBusy(saveBtn, true, '保存中…');
+      try {
+        if (shared) {
+          await Api.hubUpdateBatchReimbursement(
+            batch.id,
+            nextStage,
+            nextDate,
+            nextNote,
+            shared.reimbursement_revision ?? 0,
+          );
+          if (typeof HubUI.refreshState === 'function') await HubUI.refreshState();
+        } else {
+          await Api.updateBatchReimbursement(batch.id, nextStage, nextDate, nextNote);
+        }
+        m.close();
+        await refreshEntries();
+        toast(`已更新为「整批${REIMB_STAGE_LABELS[nextStage]}」`, 'ok');
+      } catch (e) {
+        toast(e.message, 'err');
+      } finally {
+        busy = false;
+        if (m.mask?.isConnected) window.TidocUI?.setBusy(saveBtn, false);
+      }
+    });
+    footer.push(saveBtn);
+  }
+  m = modal({
+    title: `报销进度 · ${batch.name}`,
+    compact: true,
+    guard: () => !busy,
+    onClose: () => { if (batchReimbursementDialog === m) batchReimbursementDialog = null; },
+    body,
+    footer,
+  });
+  batchReimbursementDialog = m;
 }
 
 async function newBatchFlow(presetIds) {
@@ -4007,7 +4204,7 @@ function openEntryMenu(x, y, e, options) {
   if (HubUI.isConnected()) {
     sep();
     item('上传到共享区', () => HubUI.openPushDialog([e.id], { preferredSpaceId: HubUI.matchesCurrentHub(e.hub) ? (e.hub?.space_id || '') : '' }), { icon: 'cloud' });
-    if (HubUI.matchesCurrentHub(e.hub) && HubUI.isAdmin()) {
+    if (HubUI.matchesCurrentHub(e.hub) && HubUI.isAdmin() && e.hub.review_state !== 'withdrawn') {
       item('共享区审核状态', () => HubUI.openReviewDialog(e), { icon: 'checkCircle' });
     }
     if (HubUI.matchesCurrentHub(e.hub) && e.hub.review_state !== 'withdrawn' && (e.hub.review_state !== 'locked' || HubUI.isAdmin())) {
@@ -4277,6 +4474,13 @@ function bindEvents() {
 
   // 新增筛选维度
   $('#filterTag').onchange = () => { State.tagFilter = $('#filterTag').value; relistFromAdvanced(); };
+  $('#filterHubReview')?.addEventListener('change', () => {
+    if (State.quickView === 'hub_needs_fix' || State.quickView === 'hub_updated') {
+      State.quickView = 'all';
+      updateQuickViewButtons();
+    }
+    relist();
+  });
   $('#filterNotes').onchange = () => { State.notesFilter = $('#filterNotes').value; relistFromAdvanced(); };
   $('#filterPaymentCount').onchange = () => { State.paymentCountFilter = $('#filterPaymentCount').value; relistFromAdvanced(); };
   setupGlobalDrop();
@@ -4311,7 +4515,7 @@ function bindEvents() {
 }
 
 function clearAllFilters() {
-  ['filterCheck', 'filterProfile', 'filterTitle', 'filterKeyword', 'filterAmountMin', 'filterAmountMax', 'filterDateFrom', 'filterDateTo', 'filterTag', 'filterNotes', 'filterPaymentCount'].forEach((id) => { const n = $('#' + id); if (n) n.value = ''; });
+  ['filterCheck', 'filterProfile', 'filterTitle', 'filterKeyword', 'filterAmountMin', 'filterAmountMax', 'filterDateFrom', 'filterDateTo', 'filterTag', 'filterHubReview', 'filterNotes', 'filterPaymentCount'].forEach((id) => { const n = $('#' + id); if (n) n.value = ''; });
   State.quickView = 'all';
   State.checkCategory = '';
   updateQuickViewButtons();
@@ -4626,10 +4830,13 @@ function openProfileManager(forceCreate) {
     }
     State.profiles.forEach((p) => {
       const row = el('div', 'profile-row');
+      const hubNote = p.hub && typeof HubUI !== 'undefined' && HubUI.isConnected()
+        ? (p.hub.disabled ? ' · 共享账号已停用' : ' · 已关联共享账号')
+        : '';
       row.innerHTML = `<div class="profile-row-main">
         <div class="profile-row-title"><b>${esc(p.name)}</b><span class="arrow">→</span>${esc(p.reviewer)}
           ${p.is_default ? ' <span class="badge pass">默认</span>' : ''}</div>
-        <div class="profile-row-extra">发票归属人</div>
+        <div class="profile-row-extra">发票归属人${esc(hubNote)}</div>
       </div>`;
       const actions = el('div', 'profile-row-actions');
       actions.appendChild(mkBtn('编辑', 'small ghost', () => editProfileFlow(p, refreshProfileList)));
@@ -6429,7 +6636,7 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
     await reopenEntryDetail(mm, entryId, { affectsStatus: true });
   });
   HubUI.bindDetailBanner(body, e, async () => {
-    await reopenEntryDetail(mm, entryId, { relist: true });
+    await reopenEntryDetail(mm, entryId, { affectsStatus: true });
   });
 
   // ---- editable fields (paid_amount, actual_item_name, notes)

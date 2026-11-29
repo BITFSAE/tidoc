@@ -17,6 +17,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -108,83 +109,166 @@ def _file_sha256(path: Path) -> str:
 class HubClient:
     """面向 tidoc_hub REST API 的轻量纯标准库客户端。"""
 
+    _IDLE_POOL_MAX = 4
+    _IDLE_POOL_TTL = 20.0
+
     def __init__(self, base_url: str, token: str = ""):
         self.base_url = normalize_server_url(base_url)
         self.token = str(token or "").strip()
         self._opener = _http_only_opener()
         self._supports_blob_batch = True
-        endpoint = urlsplit(self.base_url)
-        if endpoint.scheme == "https":
-            self._hub_connection = HTTPSConnection(endpoint.hostname, endpoint.port, context=ssl_context())
-        else:
-            self._hub_connection = HTTPConnection(endpoint.hostname, endpoint.port)
-        self._hub_connection_lock = threading.Lock()
-        self._active_sock: socket.socket | None = None
+        self._supports_member_delete: bool | None = None
+        self._endpoint = urlsplit(self.base_url)
+        self._ssl_ctx = ssl_context() if self._endpoint.scheme == "https" else None
+        self._hub_pool: list[tuple[HTTPConnection, float]] = []
+        self._hub_pool_lock = threading.Lock()
+        self._in_flight: dict[int, tuple[HTTPConnection, socket.socket | None]] = {}
         self._closed = threading.Event()
+
+    def _new_connection(self, timeout: int) -> HTTPConnection:
+        if self._endpoint.scheme == "https":
+            return HTTPSConnection(self._endpoint.hostname, self._endpoint.port, timeout=timeout, context=self._ssl_ctx)
+        return HTTPConnection(self._endpoint.hostname, self._endpoint.port, timeout=timeout)
+
+    @staticmethod
+    def _interrupt_socket(sock: socket.socket | None) -> None:
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        if sys.platform == "win32":
+            # Winsock shutdown(SD_BOTH) does not wake a blocked recv() while
+            # the peer stays open, and sock.close() defers closesocket() while
+            # HTTPResponse.fp holds _io_refs. Close the underlying C socket directly
+            # so the blocked read aborts immediately without touching SSLSocket state.
+            try:
+                _socket.socket.close(sock)
+            except OSError:
+                pass
 
     def close(self) -> None:
         # Disconnect is a UI action: do not wait behind a stalled HTTP response. Interrupt
-        # the active socket now (including after HTTPConnection hands it off to HTTPResponse
+        # the active sockets now (including after HTTPConnection hands it off to HTTPResponse
         # for HTTP/1.0 or Connection: close); the request owner closes its connection on exit.
         self._closed.set()
-        connection = self._hub_connection
+        with self._hub_pool_lock:
+            pooled = [conn for conn, _ts in self._hub_pool]
+            self._hub_pool.clear()
+            active = list(self._in_flight.values())
         seen: set[int] = set()
-        for sock in (self._active_sock, connection.sock):
-            if sock is not None and id(sock) not in seen:
-                seen.add(id(sock))
-                try:
-                    sock.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                if sys.platform == "win32":
-                    # Winsock shutdown(SD_BOTH) does not wake a blocked recv() while
-                    # the peer stays open, and sock.close() defers closesocket() while
-                    # HTTPResponse.fp holds _io_refs. Close the underlying C socket directly
-                    # so the blocked read aborts immediately without touching SSLSocket state.
-                    try:
-                        _socket.socket.close(sock)
-                    except OSError:
-                        pass
-        if self._hub_connection_lock.acquire(blocking=False):
+        for connection, active_sock in active:
+            for sock in (active_sock, getattr(connection, "sock", None)):
+                if sock is not None and id(sock) not in seen:
+                    seen.add(id(sock))
+                    self._interrupt_socket(sock)
+        for connection in pooled:
             try:
                 connection.close()
-            finally:
-                self._hub_connection_lock.release()
+            except Exception:
+                pass
+
+    def _acquire_connection(self, timeout: int) -> tuple[HTTPConnection, bool]:
+        now = time.monotonic()
+        stale: list[HTTPConnection] = []
+        chosen: HTTPConnection | None = None
+        with self._hub_pool_lock:
+            if self._closed.is_set():
+                raise OSError("共享区连接已关闭")
+            while self._hub_pool:
+                conn, ts = self._hub_pool.pop()
+                if (now - ts) > self._IDLE_POOL_TTL or conn.sock is None:
+                    stale.append(conn)
+                else:
+                    chosen = conn
+                    break
+        for conn in stale:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if chosen is not None:
+            return chosen, True
+        return self._new_connection(timeout), False
+
+    def _release_connection(self, connection: HTTPConnection, reusable: bool) -> None:
+        evicted: list[HTTPConnection] = []
+        if reusable and not self._closed.is_set() and connection.sock is not None:
+            with self._hub_pool_lock:
+                if not self._closed.is_set():
+                    self._hub_pool.append((connection, time.monotonic()))
+                    while len(self._hub_pool) > self._IDLE_POOL_MAX:
+                        old_conn, _ts = self._hub_pool.pop(0)
+                        evicted.append(old_conn)
+                    connection = None  # type: ignore[assignment]
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception:
+                pass
+        for conn in evicted:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _hub_exchange(self, method: str, route: str, data: bytes | None, headers: dict, timeout: int):
-        with self._hub_connection_lock:
-            connection = self._hub_connection
-            reuse = connection.sock is not None
-            for attempt in range(2):
+        tid = threading.get_ident()
+        for attempt in range(2):
+            connection, reuse = self._acquire_connection(timeout)
+            sent = False
+            reusable = False
+            with self._hub_pool_lock:
+                if self._closed.is_set():
+                    try:
+                        connection.close()
+                    except Exception:
+                        pass
+                    raise OSError("共享区连接已关闭")
+                self._in_flight[tid] = (connection, getattr(connection, "sock", None))
+            try:
+                connection.timeout = timeout
+                if connection.sock is None:
+                    connection.connect()
+                with self._hub_pool_lock:
+                    self._in_flight[tid] = (connection, getattr(connection, "sock", None))
                 if self._closed.is_set():
                     connection.close()
                     raise OSError("共享区连接已关闭")
+                if connection.sock is not None:
+                    connection.sock.settimeout(timeout)
+                sent = True
+                connection.request(method, route, body=data, headers=headers)
+                if self._closed.is_set():
+                    raise OSError("共享区连接已关闭")
+                with connection.getresponse() as response:
+                    conn_hdr = str(response.getheader("Connection") or "").lower()
+                    will_close = bool(getattr(response, "will_close", False))
+                    body = response.read()
+                    if self._closed.is_set():
+                        raise OSError("共享区连接已关闭")
+                    reusable = (not will_close) and (conn_hdr != "close") and (connection.sock is not None)
+                    return response.status, body
+            except (HTTPException, OSError) as exc:
                 try:
-                    connection.timeout = timeout
-                    if connection.sock is None:
-                        connection.connect()
-                    self._active_sock = connection.sock
-                    if self._closed.is_set():
-                        connection.close()
-                        raise OSError("共享区连接已关闭")
-                    if connection.sock is not None:
-                        connection.sock.settimeout(timeout)
-                    connection.request(method, route, body=data, headers=headers)
-                    if self._closed.is_set():
-                        raise OSError("共享区连接已关闭")
-                    with connection.getresponse() as response:
-                        body = response.read()
-                        if self._closed.is_set():
-                            raise OSError("共享区连接已关闭")
-                        return response.status, body
-                except (HTTPException, OSError):
                     connection.close()
-                    if attempt or not reuse or method != "GET":
-                        raise
-                finally:
-                    self._active_sock = None
-                    if self._closed.is_set():
-                        connection.close()
+                except Exception:
+                    pass
+                reusable = False
+                if attempt == 0 and reuse and method == "GET" and not self._closed.is_set():
+                    continue
+                if method != "GET":
+                    raise HubError(
+                        f"无法连接共享区服务器：{exc}",
+                        code="request_unconfirmed" if sent else "connect_failed",
+                        payload={"unconfirmed": sent},
+                    ) from exc
+                raise
+            finally:
+                with self._hub_pool_lock:
+                    self._in_flight.pop(tid, None)
+                self._release_connection(connection, reusable)
 
     def _request_json(
         self,
@@ -215,6 +299,8 @@ class HubClient:
         route = endpoint.path + ("?" + endpoint.query if endpoint.query else "")
         try:
             status, raw = self._hub_exchange(method.upper(), route, data, headers, timeout)
+        except HubError:
+            raise
         except (HTTPException, OSError) as exc:
             raise HubError(f"无法连接共享区服务器：{exc}") from exc
         try:
@@ -318,7 +404,22 @@ class HubClient:
 
     # --- API endpoints ---
     def info(self) -> dict:
-        return self._request_json("GET", "/api/v1/info", auth=False)
+        res = self._request_json("GET", "/api/v1/info", auth=False)
+        self._supports_member_delete = "member_delete" in (res.get("features") or [])
+        return res
+
+    def supports_member_delete(self, *, refresh: bool = False) -> bool:
+        if not refresh and self._supports_member_delete is not None:
+            return self._supports_member_delete
+        try:
+            res = self.info()
+            self._supports_member_delete = "member_delete" in (res.get("features") or [])
+        except HubError as exc:
+            if exc.status in (404, 405, 501) and exc.code in ("", "not_found", "method_not_allowed"):
+                self._supports_member_delete = False
+            else:
+                raise
+        return bool(self._supports_member_delete)
 
     def join(self, invite_code: str, name: str, reviewer: str = "", device_name: str = "") -> dict:
         return self._request_json(
@@ -342,20 +443,83 @@ class HubClient:
             "/api/v1/spaces",
             query={"include_archived": "1"} if include_archived else None,
         )
-        self._supports_blob_batch = "batch_blob_upload" in (res.get("features") or [])
+        features = res.get("features") or []
+        self._supports_blob_batch = "batch_blob_upload" in features
+        if features:
+            self._supports_member_delete = "member_delete" in features
         return list(res.get("spaces") or [])
 
-    def create_space(self, name: str, description: str = "") -> dict:
-        res = self._request_json(
-            "POST",
-            "/api/v1/spaces",
-            {"name": str(name or "").strip(), "description": str(description or "").strip()},
-        )
+    def create_space(
+        self,
+        name: str,
+        description: str = "",
+        *,
+        reimbursement_stage: str = "",
+        reimbursement_date: str = "",
+        reimbursement_note: str = "",
+    ) -> dict:
+        body: dict[str, Any] = {"name": str(name or "").strip(), "description": str(description or "").strip()}
+        if reimbursement_stage and reimbursement_stage != "organizing":
+            body["reimbursement_stage"] = reimbursement_stage
+        if reimbursement_date:
+            body["reimbursement_date"] = reimbursement_date
+        if reimbursement_note:
+            body["reimbursement_note"] = reimbursement_note
+        res = self._request_json("POST", "/api/v1/spaces", body)
         return res["space"]
 
     def update_space(self, space_id: str, **fields) -> dict:
         res = self._request_json("PATCH", f"/api/v1/spaces/{space_id}", fields)
         return res["space"]
+
+    def update_space_reimbursement(
+        self,
+        space_id: str,
+        *,
+        stage: str,
+        stage_date: str = "",
+        note: str = "",
+        expected_revision: int,
+    ) -> dict:
+        res = self._request_json(
+            "POST",
+            f"/api/v1/spaces/{space_id}/reimbursement",
+            {
+                "stage": stage,
+                "stage_date": str(stage_date or "").strip(),
+                "note": str(note or "").strip(),
+                "expected_revision": int(expected_revision),
+            },
+        )
+        return res["space"]
+
+    def list_space_reimbursement_history(self, space_id: str) -> dict | None:
+        try:
+            return self._request_json("GET", f"/api/v1/spaces/{space_id}/reimbursement-history")
+        except HubError as exc:
+            if exc.status in (404, 405) and exc.code in ("", "not_found", "method_not_allowed"):
+                return None
+            raise
+
+    def list_member_bindings(self) -> dict | None:
+        try:
+            return self._request_json("GET", "/api/v1/admin/member-bindings")
+        except HubError as exc:
+            if exc.status in (404, 405) and exc.code in ("", "not_found", "method_not_allowed"):
+                return None
+            raise
+
+    def save_member_bindings(self, bindings: list[dict], *, force: bool = False) -> dict | None:
+        try:
+            return self._request_json(
+                "POST",
+                "/api/v1/admin/member-bindings",
+                {"bindings": bindings, "force": bool(force)},
+            )
+        except HubError as exc:
+            if exc.status in (404, 405) and exc.code in ("", "not_found", "method_not_allowed"):
+                return None
+            raise
 
     def list_invites(self) -> list[dict]:
         res = self._request_json("GET", "/api/v1/admin/invites")
@@ -391,6 +555,38 @@ class HubClient:
     def update_user(self, user_id: str, **fields) -> dict:
         res = self._request_json("PATCH", f"/api/v1/admin/users/{user_id}", fields)
         return res["user"]
+
+    def update_user_with_meta(self, user_id: str, **fields) -> dict:
+        return self._request_json("PATCH", f"/api/v1/admin/users/{user_id}", fields)
+
+    def delete_user(self, user_id: str) -> dict:
+        uid = str(user_id or "").strip()
+        if not uid:
+            raise HubError("缺少成员账号标识。", status=400, code="invalid_user")
+        if self._supports_member_delete is False:
+            raise HubError(
+                "团队服务器版本较旧，尚未支持删除成员账号，请先升级服务端（未执行删除，可改用「停用」）。",
+                status=501,
+                code="upgrade_required",
+            )
+        try:
+            res = self._request_json("DELETE", f"/api/v1/admin/users/{uid}")
+        except HubError as exc:
+            if exc.status in (405, 501) or (
+                exc.status == 404 and exc.code in ("", "not_found", "method_not_allowed")
+            ):
+                if exc.status == 404 and exc.code == "not_found" and self.supports_member_delete(refresh=True):
+                    raise
+                self._supports_member_delete = False
+                raise HubError(
+                    "团队服务器版本较旧，尚未支持删除成员账号，请先升级服务端（未执行删除，可改用「停用」）。",
+                    status=exc.status,
+                    code="upgrade_required",
+                ) from exc
+            raise
+        if not res.get("deleted"):
+            raise HubError("团队服务器未确认删除结果，未执行删除，请升级服务端后重试。", code="upgrade_required")
+        return res
 
     def presign_upload(self, sha256: str, size_bytes: int, content_type: str, original_name: str = "") -> dict:
         return self._request_json(
@@ -488,15 +684,20 @@ class HubClient:
         review_state: str,
         review_note: str = "",
         base_revision: int = 0,
+        submission_id: str = "",
     ) -> dict:
+        body: dict[str, Any] = {
+            "review_state": review_state,
+            "review_note": str(review_note or "").strip(),
+            "base_revision": int(base_revision or 0),
+        }
+        sub_id = str(submission_id or "").strip()
+        if sub_id:
+            body["submission_id"] = sub_id
         res = self._request_json(
             "POST",
             f"/api/v1/spaces/{space_id}/entries/{entry_id}/review",
-            {
-                "review_state": review_state,
-                "review_note": str(review_note or "").strip(),
-                "base_revision": int(base_revision or 0),
-            },
+            body,
         )
         return res["entry"]
 
@@ -577,6 +778,113 @@ def upsert_hub_link(
 
 
 # ---------------------------------------------------------------------------
+# Local DB hub_member_links helpers
+# ---------------------------------------------------------------------------
+
+
+def _has_hub_member_links_table(conn) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hub_member_links'"
+        ).fetchone()
+        is not None
+    )
+
+
+def list_member_links(conn, server_url: str) -> dict[str, dict]:
+    if not server_url or not _has_hub_member_links_table(conn):
+        return {}
+    rows = conn.execute(
+        """SELECT profile_id, server_url, user_id, user_name, reviewer, role, disabled, bound_at, updated_at
+             FROM hub_member_links
+            WHERE server_url = ?""",
+        (server_url,),
+    ).fetchall()
+    return {str(r["profile_id"]): dict(r) for r in rows}
+
+
+def get_member_link_by_profile(conn, profile_id: str, server_url: str) -> dict | None:
+    if not profile_id or not server_url or not _has_hub_member_links_table(conn):
+        return None
+    row = conn.execute(
+        """SELECT profile_id, server_url, user_id, user_name, reviewer, role, disabled, bound_at, updated_at
+             FROM hub_member_links
+            WHERE profile_id = ? AND server_url = ?""",
+        (profile_id, server_url),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def get_member_link_by_user(conn, server_url: str, user_id: str) -> dict | None:
+    if not server_url or not user_id or not _has_hub_member_links_table(conn):
+        return None
+    row = conn.execute(
+        """SELECT profile_id, server_url, user_id, user_name, reviewer, role, disabled, bound_at, updated_at
+             FROM hub_member_links
+            WHERE server_url = ? AND user_id = ?""",
+        (server_url, user_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def upsert_member_link(
+    conn,
+    *,
+    profile_id: str,
+    server_url: str,
+    user_id: str,
+    user_name: str = "",
+    reviewer: str = "",
+    role: str = "member",
+    disabled: bool = False,
+    now: str = "",
+) -> dict:
+    stamp = now or datetime.now().isoformat(timespec="seconds")
+    conn.execute(
+        """INSERT INTO hub_member_links(
+               profile_id, server_url, user_id, user_name, reviewer, role, disabled, bound_at, updated_at
+           ) VALUES(?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(profile_id, server_url) DO UPDATE SET
+               user_id = excluded.user_id,
+               user_name = excluded.user_name,
+               reviewer = excluded.reviewer,
+               role = excluded.role,
+               disabled = excluded.disabled,
+               updated_at = excluded.updated_at""",
+        (
+            profile_id,
+            server_url,
+            user_id,
+            str(user_name or ""),
+            str(reviewer or ""),
+            str(role or "member"),
+            int(bool(disabled)),
+            stamp,
+            stamp,
+        ),
+    )
+    return {
+        "profile_id": profile_id,
+        "server_url": server_url,
+        "user_id": user_id,
+        "user_name": str(user_name or ""),
+        "reviewer": str(reviewer or ""),
+        "role": str(role or "member"),
+        "disabled": bool(disabled),
+        "updated_at": stamp,
+    }
+
+
+def delete_member_link(conn, profile_id: str, server_url: str) -> None:
+    if not profile_id or not server_url or not _has_hub_member_links_table(conn):
+        return
+    conn.execute(
+        "DELETE FROM hub_member_links WHERE profile_id = ? AND server_url = ?",
+        (profile_id, server_url),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Virtual blob archive adapter for bindle_import / bindle._merge_existing_entry
 # ---------------------------------------------------------------------------
 
@@ -609,6 +917,7 @@ def _build_hub_entry_bundle(
     entry_id: str,
     *,
     adapter_service=None,
+    server_url: str = "",
 ) -> tuple[dict, dict, list[tuple[str, Path, str, int, str]], dict, list[str], str]:
     """Serialize one local entry into the canonical shared-space representation.
 
@@ -631,6 +940,10 @@ def _build_hub_entry_bundle(
         "reviewer": "",
         "is_default": False,
     }
+    if server_url and profile_dict.get("id"):
+        member_link = get_member_link_by_profile(conn, str(profile_dict["id"]), server_url)
+        if member_link and member_link.get("user_id"):
+            profile_dict["hub_user_id"] = str(member_link["user_id"])
     entry["_profile_name"] = profile_dict["name"]
     entry["_reviewer"] = profile_dict["reviewer"]
 
@@ -828,7 +1141,7 @@ def push_entries(
     for entry_id in dict.fromkeys(str(eid) for eid in entry_ids if str(eid)):
         try:
             payload, snap, blob_files, profile_dict, ancestors, invoice_sha256 = _build_hub_entry_bundle(
-                entries_repo, attachments_repo, entry_id, adapter_service=adapter_service
+                entries_repo, attachments_repo, entry_id, adapter_service=adapter_service, server_url=client.base_url
             )
             existing_link = get_hub_link(conn, entry_id)
             remote_entry_id = ""
@@ -1045,6 +1358,7 @@ def preview_pull(
     counts = {"new": 0, "merge": 0, "conflict": 0, "unchanged": 0}
     preview_entries: list[dict] = []
     declared_profiles: dict[str, dict] = {}
+    profile_owners: dict[str, set[str]] = defaultdict(set)
 
     for remote, entry, matched_id in active_remotes:
         remote_id = str(remote.get("id") or "")
@@ -1064,6 +1378,8 @@ def preview_pull(
         entry["hub_meta"] = hub_meta
         profile = remote.get("profile") or {}
         pid = str(entry.get("profile_id") or profile.get("id") or "__fallback__")
+        if hub_meta["owner_user_id"]:
+            profile_owners[pid].add(hub_meta["owner_user_id"])
         if pid not in declared_profiles:
             declared_profiles[pid] = {
                 "id": pid,
@@ -1144,11 +1460,16 @@ def preview_pull(
     for profile in profiles_list:
         by_name[str(profile.get("name") or "").strip()].append(profile)
     profile_choices = {}
+    member_links = list_member_links(conn, client.base_url)
     for source_profile in declared_profiles.values():
         source_id = str(source_profile.get("id") or "")
         if not source_id or str(source_profile.get("reviewer") or "").strip():
             continue
         candidates = by_name.get(str(source_profile.get("name") or "").strip(), [])
+        owners = profile_owners.get(source_id, set())
+        if owners:
+            candidates = [p for p in candidates if not member_links.get(p["id"])
+                          or member_links[p["id"]]["user_id"] in owners]
         if len(candidates) > 1:
             profile_choices[source_id] = {"status": "ambiguous", "candidates": candidates}
         elif len(candidates) == 1:
@@ -1410,28 +1731,51 @@ def apply_pull(
             for src_id, dst_id in (profile_mappings.items() if isinstance(profile_mappings, dict) else []):
                 if str(dst_id or "").strip():
                     source_profile_map[str(src_id)] = str(dst_id).strip()
+            explicit_profile_map = dict(source_profile_map)
+            resolved_profiles: dict[tuple[str, str], str] = {}
+            member_links = list_member_links(conn, client.base_url)
 
-            def resolve_profile(source_profile: dict | None, source_id: str) -> str:
-                if source_id and source_id in source_profile_map:
-                    return source_profile_map[source_id]
+            def resolve_profile(source_profile: dict | None, source_id: str, owner_user_id: str = "") -> str:
                 name = str((source_profile or {}).get("name") or "").strip()
                 reviewer = str((source_profile or {}).get("reviewer") or "").strip()
+
+                def available(p):
+                    link = member_links.get(p["id"])
+                    return not owner_user_id or not link or link["user_id"] == owner_user_id
+
+                def remember(pid):
+                    if not any(p["id"] == pid and available(p) for p in existing_profiles):
+                        raise HubError("所选报账人不存在或已关联另一位团队成员，请先核对人员关联。", code="profile_binding_conflict")
+                    if owner_user_id and client.base_url:
+                        bound = get_member_link_by_user(conn, client.base_url, owner_user_id)
+                        if bound and bound["profile_id"] != pid:
+                            raise HubError("该成员已关联其他本机报账人，请先在团队名册中调整关联。", code="profile_binding_conflict")
+                        if not member_links.get(pid):
+                            member_links[pid] = upsert_member_link(
+                                conn, profile_id=pid, server_url=client.base_url,
+                                user_id=owner_user_id, user_name=name, reviewer=reviewer, now=now,
+                            )
+                    if source_id:
+                        source_profile_map[source_id] = pid
+                    resolved_profiles[(source_id, owner_user_id)] = pid
+                    return pid
+
+                if source_id and source_id in explicit_profile_map:
+                    return remember(explicit_profile_map[source_id])
+                if (source_id, owner_user_id) in resolved_profiles:
+                    return resolved_profiles[(source_id, owner_user_id)]
+                if owner_user_id and client.base_url:
+                    bound = get_member_link_by_user(conn, client.base_url, owner_user_id)
+                    if bound and any(p["id"] == bound["profile_id"] for p in existing_profiles):
+                        return remember(bound["profile_id"])
                 if not name:
-                    return profile_id
-                if reviewer:
-                    for p in existing_profiles:
-                        if p["name"] == name and str(p.get("reviewer") or "").strip() == reviewer:
-                            if source_id:
-                                source_profile_map[source_id] = p["id"]
-                            return p["id"]
-                else:
-                    same_name = [p for p in existing_profiles if p["name"] == name]
-                    if len(same_name) == 1:
-                        if source_id:
-                            source_profile_map[source_id] = same_name[0]["id"]
-                        return same_name[0]["id"]
-                    if len(same_name) > 1:
-                        raise HubError(f"本机存在多位名为「{name}」的报账人，请先在预览中指定对应身份。")
+                    return remember(profile_id)
+                candidates = [p for p in existing_profiles if available(p) and p["name"] == name
+                              and (not reviewer or str(p.get("reviewer") or "").strip() == reviewer)]
+                if len(candidates) == 1:
+                    return remember(candidates[0]["id"])
+                if len(candidates) > 1:
+                    raise HubError(f"本机存在多位名为「{name}」的报账人，请先在预览中指定对应身份。")
                 import uuid
                 new_pid = uuid.uuid4().hex
                 conn.execute(
@@ -1441,9 +1785,7 @@ def apply_pull(
                 )
                 created_profile_ids.append(new_pid)
                 existing_profiles.append({"id": new_pid, "name": name, "reviewer": reviewer})
-                if source_id:
-                    source_profile_map[source_id] = new_pid
-                return new_pid
+                return remember(new_pid)
 
             restorer = bindle_import._EntryRestorer(
                 entries_repo=entries_repo,
@@ -1540,7 +1882,7 @@ def apply_pull(
                     for k in ("name", "reviewer"):
                         if k in override:
                             source_profile[k] = str(override.get(k) or "").strip()
-                dest_pid = resolve_profile(source_profile, lookup_pid)
+                dest_pid = resolve_profile(source_profile, lookup_pid, owner_user_id=str(hub_meta.get("owner_user_id") or ""))
                 new_id = restorer.restore(entry, idx, dest_pid, invoice_no, archive)
                 imported_ids.append(new_id)
                 destination_by_entry_index[idx] = new_id
@@ -1729,6 +2071,242 @@ def apply_pull(
     }
 
 
+def _entry_bundle_digest(
+    payload: dict,
+    snap: dict,
+    profile_dict: dict,
+    invoice_no: str,
+    invoice_sha256: str,
+) -> str:
+    att_meta = [
+        [
+            str(att.get("sha256") or ""),
+            str(att.get("type") or ""),
+            str(att.get("role_id") or ""),
+            str(att.get("recognition_version") or ""),
+            str(att.get("recognition_status") or ""),
+            str(att.get("recognized_value") or ""),
+            str(att.get("recognition_message") or ""),
+        ]
+        for att in (payload.get("attachments") or [])
+    ]
+    material = {
+        "snapshot": snap,
+        "profile": {
+            "id": str(profile_dict.get("id") or ""),
+            "name": str(profile_dict.get("name") or ""),
+            "reviewer": str(profile_dict.get("reviewer") or ""),
+            "hub_user_id": str(profile_dict.get("hub_user_id") or ""),
+        },
+        "invoice_no": str(invoice_no or ""),
+        "invoice_sha256": str(invoice_sha256 or ""),
+        "att_meta": att_meta,
+        "check_message": str(payload.get("check_message") or ""),
+    }
+    encoded = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _entry_att_meta_digest(
+    payload: dict,
+    snap_digest: str,
+    invoice_no: str,
+    invoice_sha256: str,
+    profile_dict: dict,
+    owner_user_id: str,
+) -> str:
+    att_meta = [
+        [
+            str(att.get("sha256") or ""),
+            str(att.get("type") or ""),
+            str(att.get("role_id") or ""),
+            str(att.get("recognition_version") or ""),
+            str(att.get("recognition_status") or ""),
+            str(att.get("recognized_value") or ""),
+            str(att.get("recognition_message") or ""),
+        ]
+        for att in (payload.get("attachments") or [])
+    ]
+    meta_material = {
+        "snapshot_digest": snap_digest,
+        # Local profile IDs differ across computers; compare the stable owner and display fields.
+        "profile": {"name": str(profile_dict.get("name") or ""),
+                    "reviewer": str(profile_dict.get("reviewer") or ""),
+                    "hub_user_id": str(profile_dict.get("hub_user_id") or owner_user_id or "")},
+        "invoice_no": str(invoice_no or ""),
+        "invoice_sha256": str(invoice_sha256 or ""),
+        "att_meta": att_meta,
+        "check_message": str(payload.get("check_message") or ""),
+    }
+    return hashlib.sha256(
+        json.dumps(meta_material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def prepare_review_context(
+    conn,
+    entries_repo: EntryRepo,
+    attachments_repo: AttachmentRepo,
+    base_url: str,
+    entry_id: str,
+    *,
+    push_local: bool = True,
+    adapter_service=None,
+    entry_sync_state: dict | None = None,
+) -> dict:
+    link = get_hub_link(conn, entry_id)
+    if not link or link["server_url"] != base_url or not link["remote_entry_id"]:
+        raise HubError("该条目尚未关联到当前共享区。")
+    ctx: dict[str, Any] = {
+        "entry_id": entry_id,
+        "link": link,
+        "push_local": bool(push_local),
+        "base_revision": int(link.get("remote_revision") or 0),
+        "local_unchanged_hint": False,
+    }
+    if push_local:
+        payload, snap, blob_files, profile_dict, ancestors, invoice_sha256 = _build_hub_entry_bundle(
+            entries_repo, attachments_repo, entry_id, adapter_service=adapter_service, server_url=base_url
+        )
+        inv_no = str(payload.get("invoice_no") or "").strip()
+        snap_digest = snapshot_digest(snap)
+        bundle_digest = _entry_bundle_digest(payload, snap, profile_dict, inv_no, invoice_sha256)
+        att_meta_digest = _entry_att_meta_digest(payload, snap_digest, inv_no, invoice_sha256,
+                                                 profile_dict, str(link.get("owner_user_id") or ""))
+        local_unchanged = bool(
+            entry_sync_state
+            and int(entry_sync_state.get("remote_revision") or 0) == ctx["base_revision"]
+            and entry_sync_state.get("bundle_digest") == bundle_digest
+        )
+        ctx.update({
+            "payload": payload,
+            "snap": snap,
+            "blob_files": blob_files,
+            "profile_dict": profile_dict,
+            "ancestors": ancestors,
+            "invoice_no": inv_no,
+            "invoice_sha256": invoice_sha256,
+            "snap_digest": snap_digest,
+            "bundle_digest": bundle_digest,
+            "att_meta_digest": att_meta_digest,
+            "local_unchanged_hint": local_unchanged,
+        })
+    return ctx
+
+
+def execute_review_network(
+    client: HubClient,
+    ctx: dict,
+    *,
+    review_state: str,
+    review_note: str = "",
+    submission_id: str = "",
+) -> dict:
+    link = ctx["link"]
+    space_id = str(link["space_id"])
+    remote_entry_id = str(link["remote_entry_id"])
+    base_revision = int(ctx["base_revision"] or 0)
+    sub_id = str(submission_id or "").strip()
+
+    try:
+        use_direct_review = (not ctx["push_local"]) or bool(ctx.get("local_unchanged_hint"))
+        bound_shas: set[str] = set()
+        upload_states: dict | None = None
+
+        if not use_direct_review:
+            upload_states = client.upload_state(space_id, [remote_entry_id])
+            if upload_states is not None:
+                remote = upload_states.get(remote_entry_id)
+                if not remote:
+                    raise HubError("共享区中未找到对应条目，请先核对当前空间。", status=404, code="not_found")
+                r_rev = int(remote.get("revision") or 0)
+                revision_changed = bool(base_revision and r_rev != base_revision)
+                if revision_changed and not sub_id:
+                    raise HubError(
+                        f"共享区已有更新（当前版本 v{r_rev}，你的基线为 v{base_revision}），请先拉取合并后再提交审核结果。",
+                        status=409,
+                        code="revision_conflict",
+                    )
+                if (
+                    not revision_changed
+                    and remote.get("att_meta_digest")
+                    and remote.get("att_meta_digest") == ctx.get("att_meta_digest")
+                    and remote.get("snapshot_digest") == ctx.get("snap_digest")
+                ):
+                    use_direct_review = True
+                else:
+                    # A confirmed prior push may already have advanced the revision. Replay the
+                    # exact body without transferring files; the server checks receipts first,
+                    # then rejects a real conflict under the write lock before checking blobs.
+                    bound_shas = ({blob[0] for blob in ctx["blob_files"]} if revision_changed
+                                  else set(remote.get("blob_shas") or []))
+
+        if use_direct_review:
+            remote_entry = client.review_entry(
+                space_id,
+                remote_entry_id,
+                review_state=review_state,
+                review_note=review_note,
+                base_revision=base_revision,
+                submission_id=sub_id,
+            )
+            return {"mode": "review", "remote_entry": remote_entry}
+
+        blob_shas = _upload_entry_blobs(client, ctx["blob_files"], set(), bound_shas=bound_shas)
+        push_body = {
+            "remote_entry_id": remote_entry_id,
+            "base_revision": base_revision,
+            "invoice_no": ctx["invoice_no"],
+            "invoice_sha256": ctx["invoice_sha256"],
+            "snapshot_digest": ctx["snap_digest"],
+            "ancestors": ctx["ancestors"],
+            "profile": ctx["profile_dict"],
+            "payload": ctx["payload"],
+            "blob_shas": blob_shas,
+            "review_state": review_state,
+            "review_note": str(review_note or ""),
+        }
+        if upload_states is not None:
+            push_body["skip_unchanged"] = True
+        push_body["submission_id"] = snapshot_digest(push_body)
+        res = client.push_entry(space_id, push_body)
+        return {"mode": "push", "remote_entry": res["entry"]}
+    except HubError as exc:
+        if exc.code == "request_unconfirmed" or exc.payload.get("unconfirmed"):
+            raise HubError(
+                "审核提交结果未确认（网络连接超时或中断，服务器可能已保存）。请点击重试以核对结果，勿重复切换状态。",
+                code="review_unconfirmed",
+                payload={"unconfirmed": True, "submission_id": sub_id},
+            ) from exc
+        raise
+
+
+def commit_review_result(
+    conn,
+    entry_id: str,
+    base_url: str,
+    ctx: dict,
+    net_res: dict,
+    now: str,
+) -> dict:
+    link = ctx["link"]
+    remote_entry = net_res["remote_entry"]
+    pushed_changes = net_res["mode"] == "push"
+    if pushed_changes:
+        record_exchange_base(conn, entry_id, ctx["snap"], "export", now)
+    updated_link = upsert_hub_link(
+        conn,
+        entry_id,
+        server_url=base_url,
+        space_id=link["space_id"],
+        space_name=link["space_name"],
+        remote_entry=remote_entry,
+        synced_at=now,
+    )
+    msg = "已更新共享区审核状态并同步本机修改。" if pushed_changes else "已更新共享区审核状态。"
+    return {"entry": remote_entry, "link": updated_link, "message": msg, "pushed": pushed_changes}
+
+
 def review_entry(
     client: HubClient,
     entries_repo: EntryRepo,
@@ -1739,49 +2317,29 @@ def review_entry(
     review_note: str = "",
     push_local: bool = True,
     adapter_service=None,
+    submission_id: str = "",
 ) -> dict:
     conn = entries_repo.db.conn
-    link = get_hub_link(conn, entry_id)
-    if not link or link["server_url"] != client.base_url or not link["remote_entry_id"]:
-        raise HubError("该条目尚未关联到当前共享区。")
-    if push_local:
-        res = push_entries(
-            client,
-            entries_repo,
-            attachments_repo,
-            link["space_id"],
-            [entry_id],
-            space_name=link["space_name"],
-            adapter_service=adapter_service,
-            review_state=review_state,
-            review_note=review_note,
-        )
-        if res["pushed"]:
-            return {"entry": res["pushed"][0], "link": res["pushed"][0]["link"], "message": "已更新共享区审核状态并同步本机修改。"}
-        if res["conflicts"]:
-            raise HubError("共享区中该条目已有新版本，请先拉取合并后再提交审核结果。", code="revision_conflict", payload=res["conflicts"][0].get("payload"))
-        err = (res["failed"] or res["locked"] or res["duplicates"])
-        raise HubError(err[0]["error"] if err else "提交审核状态失败。")
-
-    remote_entry = client.review_entry(
-        link["space_id"],
-        link["remote_entry_id"],
+    ctx = prepare_review_context(
+        conn,
+        entries_repo,
+        attachments_repo,
+        client.base_url,
+        entry_id,
+        push_local=push_local,
+        adapter_service=adapter_service,
+    )
+    net_res = execute_review_network(
+        client,
+        ctx,
         review_state=review_state,
         review_note=review_note,
-        base_revision=int(link["remote_revision"] or 0),
+        submission_id=submission_id,
     )
     now = datetime.now().isoformat(timespec="seconds")
-    updated_link = upsert_hub_link(
-        conn,
-        entry_id,
-        server_url=client.base_url,
-        space_id=link["space_id"],
-        space_name=link["space_name"],
-        remote_entry=remote_entry,
-        synced_at=now,
-    )
+    result = commit_review_result(conn, entry_id, client.base_url, ctx, net_res, now)
     conn.commit()
-    return {"entry": remote_entry, "link": updated_link, "message": "已更新共享区审核状态。"}
+    return {"entry": result["entry"], "link": result["link"], "message": result["message"]}
 
 
 def withdraw_entry(client: HubClient, entries_repo: EntryRepo, entry_id: str) -> dict:

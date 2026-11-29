@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
-from release_version import is_prerelease, validate_version
+from release_version import is_prerelease, validate_version, version_lt
 
 BASE_URL = "https://img.bitfsae.com/tidoc"
 STABLE_OUT = "manifest.json"
@@ -65,7 +65,14 @@ def main() -> int:
         default="",
         help="URL or path of the published stable manifest.json. Required for a pre-release: optional "
         "components (print, OCR) whose version the stable manifest already serves are not republished, "
-        "because overwriting a file the stable manifest points at breaks its sha256.",
+        "and on stable releases their existing published metadata and files are reused unchanged.",
+    )
+    parser.add_argument(
+        "--beta-manifest",
+        default="",
+        help="URL or path of the published beta manifest-beta.json. Optional components (print, OCR) "
+        "whose version is already published there are reused without re-uploading so existing CDN/COS "
+        "artifacts remain immutable.",
     )
     parser.add_argument("--min-supported-version", default="0.1.0")
     parser.add_argument("--force-update", action="store_true")
@@ -86,14 +93,13 @@ def main() -> int:
     prerelease = is_prerelease(args.version)
     if args.out is None:
         args.out = BETA_OUT if prerelease else STABLE_OUT
-    stable_versions: dict[str, str] = {}
-    if prerelease:
-        if not args.stable_manifest:
-            raise SystemExit(
-                "A pre-release needs --stable-manifest so it never overwrites a component file "
-                "that the stable manifest still points at."
-            )
-        stable_versions = _published_versions(args.stable_manifest)
+    if prerelease and not args.stable_manifest:
+        raise SystemExit(
+            "A pre-release needs --stable-manifest so it never overwrites a component file "
+            "that the stable manifest still points at."
+        )
+    stable_components = _published_components(args.stable_manifest, "stable") if args.stable_manifest else {}
+    beta_components = _published_components(args.beta_manifest, "beta") if args.beta_manifest else {}
     release_dir = Path(args.release_dir)
     components: dict[str, dict] = {}
     upload_rows: list[tuple[Path, str]] = []
@@ -109,24 +115,57 @@ def main() -> int:
         if info["component"] == "core" and info["version"] != args.version:
             continue
         component = info["component"]
-        if prerelease and component != "core" and stable_versions.get(component) == info["version"]:
-            # The stable channel serves this exact file. Releases rebuild the component every time and
-            # PyInstaller output is not reproducible, so uploading it again would change the bytes
-            # behind the stable manifest's sha256.
-            print(f"Skip {path.name}: already published by the stable manifest")
-            continue
+        version = info["version"]
         platform = info["platform"]
         key = f"tidoc/{component}/{platform}/{path.name}"
         url = f"{args.base_url.rstrip('/')}/{component}/{platform}/{path.name}"
+
+        reused_source: tuple[str, dict] | None = None
+        if component != "core":
+            stable_block = stable_components.get(component)
+            stable_ver = str((stable_block or {}).get("latest") or "")
+            if stable_ver and version_lt(version, stable_ver):
+                raise SystemExit(
+                    f"Component {component} {version} is older than the published stable version {stable_ver}."
+                )
+            beta_block = beta_components.get(component)
+            beta_ver = str((beta_block or {}).get("latest") or "")
+            if prerelease and beta_ver and version_lt(version, beta_ver):
+                raise SystemExit(
+                    f"Component {component} {version} is older than the published beta version {beta_ver}."
+                )
+            if prerelease and stable_ver == version:
+                # The stable channel serves this exact file, and beta clients merge both manifests.
+                # Skipping it keeps manifest-beta.json minimal and prevents overwriting COS bytes.
+                print(f"Skip {path.name}: already published by the stable manifest")
+                continue
+            reused_source = _find_reusable_source(
+                component,
+                version,
+                [("stable", stable_block), ("beta", beta_block)],
+            )
+
+        existing_block = reused_source[1] if reused_source else None
         comp = components.setdefault(
             component,
-            _component_block(component, info["version"], args),
+            _component_block(component, version, args, existing=existing_block),
         )
-        if comp["latest"] != info["version"]:
+        if comp["latest"] != version:
             raise SystemExit(
                 f"Component {component} has inconsistent artifact versions: "
-                f"{comp['latest']} and {info['version']}."
+                f"{comp['latest']} and {version}."
             )
+
+        reused_asset = (
+            _reusable_platform_asset(reused_source[0], reused_source[1], component, version, platform, path.name, key)
+            if reused_source
+            else None
+        )
+        if reused_asset is not None:
+            comp["platforms"][platform] = reused_asset
+            print(f"Reuse {path.name}: already published by the {reused_source[0]} manifest")
+            continue
+
         asset = {
             "filename": path.name,
             "url": url,
@@ -168,8 +207,8 @@ def main() -> int:
     return 0
 
 
-def _published_versions(source: str) -> dict[str, str]:
-    """component -> latest version served by the stable manifest (URL or local path)."""
+def _published_components(source: str, label: str) -> dict[str, dict]:
+    """Read component blocks from a published manifest URL or local JSON path."""
     try:
         if re.match(r"^https?://", source):
             request = urllib.request.Request(source, headers={"User-Agent": "tidoc-release"})
@@ -177,26 +216,93 @@ def _published_versions(source: str) -> dict[str, str]:
                 raw = response.read()
         else:
             raw = Path(source).read_bytes()
-        components = json.loads(raw.decode("utf-8")).get("components") or {}
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("manifest root must be a JSON object")
+        components = payload.get("components")
+        if components is None:
+            components = {}
+        if not isinstance(components, dict):
+            raise ValueError("manifest components must be a JSON object")
     except (OSError, ValueError) as exc:
-        raise SystemExit(f"Cannot read the stable manifest {source}: {exc}") from exc
+        raise SystemExit(f"Cannot read the {label} manifest {source}: {exc}") from exc
     return {
-        name: str(block.get("latest") or "")
+        name: block
         for name, block in components.items()
         if isinstance(block, dict)
     }
 
 
-def _component_block(component: str, version: str, args) -> dict:
+def _find_reusable_source(
+    component: str,
+    version: str,
+    candidates: list[tuple[str, dict | None]],
+) -> tuple[str, dict] | None:
+    for label, block in candidates:
+        if isinstance(block, dict) and str(block.get("latest") or "") == version:
+            return label, block
+    return None
+
+
+def _reusable_platform_asset(
+    label: str,
+    block: dict,
+    component: str,
+    version: str,
+    platform: str,
+    expected_filename: str,
+    expected_key: str,
+) -> dict | None:
+    platforms = block.get("platforms")
+    if not isinstance(platforms, dict) or platform not in platforms:
+        return None
+    asset = platforms.get(platform)
+    if not isinstance(asset, dict):
+        raise SystemExit(
+            f"Published {label} manifest has invalid metadata for {component} {version} ({platform})."
+        )
+    sha256 = asset.get("sha256")
+    size = asset.get("size")
+    url = asset.get("url")
+    filename = asset.get("filename")
+    key = asset.get("key")
+    valid_sha = isinstance(sha256, str) and bool(re.fullmatch(r"[0-9a-f]{64}", sha256.lower()))
+    valid_size = isinstance(size, int) and not isinstance(size, bool) and size > 0
+    if (
+        filename != expected_filename
+        or key != expected_key
+        or not isinstance(url, str)
+        or not url
+        or not valid_sha
+        or not valid_size
+    ):
+        raise SystemExit(
+            f"Published {label} manifest has incomplete or mismatched metadata for "
+            f"{component} {version} ({platform}): expected {expected_filename}."
+        )
+    return dict(asset)
+
+
+def _component_block(component: str, version: str, args, *, existing: dict | None = None) -> dict:
     meta = COMPONENT_META[component]
+    if existing is not None:
+        release_date = str(existing.get("release_date") or datetime.now(timezone.utc).date().isoformat())
+        min_supported = str(existing.get("min_supported_version") or args.min_supported_version)
+        force_update = bool(existing.get("force_update", args.force_update))
+        notes = list(existing.get("notes") or [])
+    else:
+        release_date = datetime.now(timezone.utc).date().isoformat()
+        min_supported = args.min_supported_version
+        force_update = bool(args.force_update)
+        notes = args.release_notes if component == "core" or version == args.version else []
     return {
         "name": meta["name"],
         "latest": version,
-        "min_supported_version": args.min_supported_version,
-        "force_update": bool(args.force_update),
+        "min_supported_version": min_supported,
+        "force_update": force_update,
         "entrypoint": meta["entrypoint"],
-        "release_date": datetime.now(timezone.utc).date().isoformat(),
-        "notes": args.release_notes if component == "core" or version == args.version else [],
+        "release_date": release_date,
+        "notes": notes,
         "platforms": {},
     }
 

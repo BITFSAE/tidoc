@@ -53,6 +53,18 @@ Windows 原生打印回归可运行 `python tests/verification_windows_smoke.py`
 
 ## 共享区客户端兼容
 
+审核优化需要服务端自动补建 `review_receipts` 回执表和条目查询索引；原有数据与管理员令牌保留。客户端无变化审核直接调用审核接口，有本机修改时增量提交材料，网络等待期间释放本机操作锁。响应未确认时保留原提交编号，连接失败与提交未确认分别处理；升级前后均保留版本冲突保护。
+
+统一成员名册与整批报销进度需要在团队协作场景下同时升级客户端与 `tidoc_hub` 服务端：
+
+- 客户端本地数据库升至 `SCHEMA_VERSION = 16`，自动补建 `hub_member_links`、`batch_reimbursement_history` 与 `batches.reimbursement_*` 列（既有批次默认处于 `organizing` 阶段）；未连接共享区或连接旧服务端时的离线本地批次可直接使用整批报销进度与历史记录。
+- 服务端启动时自动为 `users` 补充 `prev_names_json`，为 `spaces` 补充 `reimbursement_*` 列，并建出 `team_profile_links` 与 `space_reimbursement_history`。`team_profile_links` 仅自动迁移历史 `member_profiles` 中无争议的一对一记录，若存在多管理员冲突映射则留在未关联状态等待管理员通过预览窗口显式确认或解绑，不静默接管或按姓名合并。
+- 共享空间报销进度通过 `POST /api/v1/spaces/<id>/reimbursement` 与 `GET /api/v1/spaces/<id>/reimbursement-history` 维护，按 `expected_revision` 乐观并发校验并返回 `reimbursement_conflict`（409）或 `space_archived`（423）或 `forbidden`（403）。连接未升级的服务端时，客户端仅标记 `reimbursement_needs_upgrade` 并在共享界面提示升级服务端，本地未共享批次不受影响。
+- 成员角色变更（如 `member -> admin`）会吊销原 `login_code_hash`、`login_code_version` 与全部设备会话并轮换令牌摘要；管理员可通过 `/api/v1/admin/users/<id>` 编辑姓名/审核人/角色并按原 `login_code` 路由为管理员或成员生成/重置个人登录码（禁止停用/降级当前操作者或最后一个管理员）。网络预览/落库前按连接实例、服务器 URL、账号 ID 与状态世代核对一致性。
+- 管理员「已加入成员」列表支持按姓名/审核人、角色与启用状态即时本地筛选；客户端 `hub_list_users` 仅在当前为管理员且服务端 `has_login_code` 与 `login_code_version` 匹配时，从按服务器地址和管理员账号隔离的本机 `meta` 补全 `local_login_code` 供行内直接展示与剪贴板复制（不写入 toast 日志，重置成功后原位更新），服务端 `list_users` 始终不保存或返回全员明文码。
+- 新增 `DELETE /api/v1/admin/users/<id>`（能力标记 `member_delete`）用于彻底删除无业务/审核历史的误建空账号：校验管理员权限并禁止删除本人或最后一位启用中管理员，事务内检查 `space_entries`、`entry_revisions`、`push_receipts`、`invoice_registry`、`blobs`、`spaces`、`space_reimbursement_history` 与 `invites` 引用，存在历史时返回 `409 user_has_history` 拒绝删除且不级联删除业务数据，仅清理无历史账号的会话与纯身份关联；连接缺少 `member_delete` 能力或返回 `404/405/501` 的旧服务端时客户端明确提示升级且不误报成功。
+- 名册解绑与映射同步：`tidoc_hub` 新增 `team_profile_unbound` 解绑墓碑表，防止另一台电脑凭过期 `hub_user_id` 在上传或预览时恢复已解除的授权；`hub_apply_roster_sync` 先确认远端 `save_member_bindings` 写入成功再提交本机事务并拒绝为已停用成员新建/关联；`hub_preview_roster_sync` 优先呈现服务端映射冲突；`hub_update_user` 修改当前操作者信息时同步更新本机配置。
+
 固定成员账号与个人登录码需要同时升级客户端和 `tidoc_hub` 服务端。服务端启动时为 `users` 补充登录码摘要和版本列，为 `space_entries` 补充上传来源，补建 `member_sessions`、`member_profiles` 和初始化请求记录表 `member_account_operations`；既有条目上传来源按原归属回填。保留原数据库与文件存储后重启服务端，无新增依赖。原管理员令牌与邀请码仍可使用，旧服务端上的个人码登录和账号初始化会提示升级，不会回退为新建同名账号。
 
 账号初始化先预览，再确认报账人对应账号及条目交接；同名冲突阻止提交，整次分配在服务端事务内完成。交接不复制对象存储文件，沿用已有材料引用；更新归属、乐观锁版本、防重登记和操作历史。个人码只在生成或重置时返回，服务端仅保留摘要；重置使该成员的旧会话与旧令牌失效。管理员本机按服务器与账号缓存可导出的个人码，导出前校验码版本，缺失或过期时留空并说明处理方法。完整备份本机数据时也会包含这些本地凭证，应妥善保管。
@@ -114,7 +126,10 @@ git push origin v0.1.39-beta.1
 
 - 构建、自检和上传与正式版相同；区别是只写入 `manifest-beta.json`，**不会改写 `manifest.json`**，所以没有打开「接收测试版更新」的用户不受影响。
 - 版本号必须是 `1.2.3` 或 `1.2.3-beta.1`、`1.2.3-rc.2` 这种形式：连字符后只能是字母、数字和点（`1.2.3-rc-1` 会被拒绝）。发布流程第一步就会检查，不合格时不会开始构建。
-- 打印、OCR 组件每次发布都会重新构建，并以固定的「组件+版本」文件名上传；PyInstaller 的产物每次字节都不同。如果测试版把正式版清单正在使用的组件版本再传一遍，正式版清单里的 sha256 就对不上了。因此测试版发布时 `build_manifest.py` 会读取线上 `manifest.json`（`--stable-manifest`），**跳过正式版已经在用的组件版本**；只有组件号比正式版新时才随测试版上传。读不到正式版清单时发布直接失败，不会冒险上传。
+- 打印、OCR 组件每次发布都会重新构建，并以固定的「组件+版本」文件名上传；PyInstaller 的产物每次字节都不同，而 CDN 对 `zip` / `exe` / `dmg` 缓存 30 天。已发布的同版本组件在 COS 和 CDN 上必须保持内容不可变：如果再次上传同一组件版本并改写清单里的校验值，已发布清单或仍命中 CDN 缓存的客户端就会下载到与清单 SHA256 不符的文件。因此 `build_manifest.py` 会同时读取线上的 `manifest.json`（`--stable-manifest`）与 `manifest-beta.json`（`--beta-manifest`）：
+  - 测试版发布跳过正式版清单已经在用的组件版本；若组件版本已由先前的测试版发布在 `manifest-beta.json`，则直接复用该清单中的原 metadata 与线上文件，不加入 `upload_plan.tsv`，也不再重新上传。
+  - 正式版发布若发现组件版本已在 `manifest.json` 或 `manifest-beta.json` 发布，同样复用既有清单中的原 metadata 与线上文件，不覆盖上传。
+  - 读不到所需清单时发布直接失败，不会冒险上传。
 - GitHub Release 标为预发布（Pre-release），不会成为 Latest。
 - 更新说明取 `CHANGELOG.md` 最新一节，测试版发布时可以保留「Unreleased」标题；正式版发布时再改成带版本号的标题。
 - 客户端打开「接收测试版更新」后同时读取两份清单，每个组件取较新的版本。版本按 semver 比较：`0.1.39-beta.1 < 0.1.39-beta.2 < 0.1.39 < 0.1.40-beta.1`，所以同版本的正式版发布后，测试版用户会被提示更新到正式版。
@@ -123,8 +138,8 @@ git push origin v0.1.39-beta.1
 - 用户在设置里关闭「接收测试版更新」时，已下载但还没安装的测试版核心更新包会被丢弃（正在安装的撤不回，正在下载的下载完后丢弃）；已经装上的测试版不降级。
 
 GitHub Actions 会并行打包 macOS / Windows，汇总后运行
-`scripts/build_manifest.py` 生成 `manifest.json` 和 `upload_plan.tsv`，再用腾讯云官方
-`coscli` 上传。发布文件先上传，`manifest.json` 最后上传，避免客户端读到半成品清单。
+`scripts/build_manifest.py` 生成清单和 `upload_plan.tsv`，再通过 `scripts/verify_manifest.py` 确认本次计划上传的可选组件键尚未存在于 COS，随后用腾讯云官方
+`coscli` 上传新增文件。所有清单引用的文件会先经 HTTPS GET 逐一核对大小和 SHA256，校验通过后最后上传 `manifest.json` / `manifest-beta.json` 并再次核对线上清单，避免客户端读到半成品或与 CDN 缓存不一致的清单。
 
 ## COS 路径
 
@@ -142,7 +157,7 @@ tidoc/ocr/windows/tidoc-ocr-windows-v<ocr_version>.exe
 tidoc/ocr/macos/tidoc-ocr-macos-v<ocr_version>.zip
 ```
 
-预发布流程只上传新组件号，并保留正式版组件文件；正式版发布时重新构建并上传各组件。正式版与测试版清单指向同一组件版本时，测试版客户端以正式版清单为准。具体版本变化见 [CHANGELOG.md](../CHANGELOG.md)，兼容性仍需检查 `--capabilities`，不能只依赖版本号。
+预发布流程只上传尚未发布的新组件版本，并保留正式版和此前测试版已发布的组件文件；正式版发布时同样复用已发布的组件文件与校验值，仅上传有新版本号的组件。正式版与测试版清单指向同一组件版本时，测试版客户端以正式版清单为准。具体版本变化见 [CHANGELOG.md](../CHANGELOG.md)，兼容性仍需检查 `--capabilities`，不能只依赖版本号。
 
 ## 客户端行为
 

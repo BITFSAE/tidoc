@@ -131,6 +131,7 @@ SHOTS = [
     Shot("components", scene="components", kind="dialog", expect_width=880, size=(1200, 1100)),
     Shot("export-dialog", scene="export", kind="dialog", expect_width=880, size=(1200, 900)),
     Shot("batch-edit", scene="batch-edit", kind="dialog", expect_width=680, size=(1200, 780)),
+    Shot("batch-reimbursement", scene="batch-reimbursement", kind="dialog", expect_width=460, size=(1200, 900)),
     Shot("batch-toolbar", scene="batch-toolbar", kind="isolate"),
     Shot("status-views", scene="status-views", kind="isolate", full_width=True),
     Shot("grouped-entries", scene="grouped-entries", lossless=True),
@@ -147,6 +148,7 @@ INSPECT_SHOTS = [
     Shot("railway-refund", scene="railway-refund", kind="dialog", expect_width=880, size=(1200, 1800), lossless=True),
     Shot("railway-routes-narrow", scene="railway-routes", size=(740, 1100), lossless=True),
     Shot("railway-routes-dark", "dark", scene="railway-routes", size=(1200, 1000), lossless=True),
+    Shot("batch-reimbursement-narrow", scene="batch-reimbursement", kind="dialog", size=(740, 1100), full_width=True),
 ]
 
 HUB_SHOTS = [
@@ -154,7 +156,12 @@ HUB_SHOTS = [
     Shot("hub-member-first-run", scene="hub-member-first-run", kind="dialog", expect_width=880, size=(1200, 1000)),
     Shot("hub-member-setup", scene="hub-member-setup", kind="dialog", expect_width=880, size=(1200, 1100)),
     Shot("hub-member-setup-narrow", scene="hub-member-setup", kind="dialog", size=(740, 1100), full_width=True),
+    Shot("hub-roster-sync", scene="hub-roster-sync", kind="dialog", expect_width=880, size=(1200, 950)),
+    Shot("hub-roster-sync-narrow", scene="hub-roster-sync", kind="dialog", size=(740, 1100), full_width=True),
+    Shot("hub-member-management", scene="hub-member-management", kind="dialog", expect_width=880, size=(1200, 1100)),
+    Shot("hub-member-management-narrow", scene="hub-member-management", kind="dialog", size=(740, 1100), full_width=True),
     Shot("hub-member-returned", scene="hub-member-returned", lossless=True),
+    Shot("hub-member-returned-narrow", scene="hub-member-returned", size=(740, 1100), lossless=True),
     Shot("hub-account-mismatch", scene="hub-account-mismatch", lossless=True),
     Shot("hub-account-mismatch-narrow", scene="hub-account-mismatch", size=(740, 1100), lossless=True),
     Shot("hub-batch-settings", scene="hub-batch-settings", kind="dialog", expect_width=460),
@@ -261,7 +268,7 @@ def main(argv: list[str] | None = None) -> None:
     chrome = find_chrome(args.chrome)
     all_shots = SHOTS + HUB_SHOTS + INSPECT_SHOTS
     shots = [shot for shot in all_shots if shot.name in args.only] if args.only else SHOTS + [
-        shot for shot in HUB_SHOTS if shot.name in {"hub-entries", "hub-pull-preview", "hub-upload-stopped"}
+        shot for shot in HUB_SHOTS if shot.name in {"hub-entries", "hub-pull-preview", "hub-upload-stopped", "hub-roster-sync", "hub-member-management"}
     ]
 
     with tempfile.TemporaryDirectory(prefix="tidoc-shots-") as temp:

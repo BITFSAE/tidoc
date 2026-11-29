@@ -195,7 +195,21 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     # ------------------------------------------------------------ 身份
     @_guard
     def list_profiles(self):
-        return self.profiles.list()
+        profiles = self.profiles.list()
+        cfg = self._hub_config()
+        server_url = str(cfg.get("server_url") or "").strip()
+        if server_url and self._hub_token():
+            from .services import hub_sync
+            links = hub_sync.list_member_links(self.db.conn, server_url)
+            for p in profiles:
+                lnk = links.get(p["id"])
+                if lnk:
+                    p["hub"] = {
+                        "user_id": lnk["user_id"],
+                        "user_name": lnk["user_name"],
+                        "disabled": bool(lnk["disabled"]),
+                    }
+        return profiles
 
     @_guard
     def create_profile(self, name, reviewer, is_default=False, optional=None):
@@ -1038,6 +1052,33 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     @_guard
     def archive_batch(self, batch_id, archived=True):
         return self.batches.set_archived(batch_id, archived)
+
+    @_guard
+    def update_batch_reimbursement(self, batch_id, stage, stage_date="", note=""):
+        active = self._hub_active_batch_link(batch_id)
+        if active is not None:
+            _rec, _url, _uid, role = active
+            if role != "admin":
+                raise ValueError("共享批次的报销进度由管理员统一更新，队员只读。")
+            raise ValueError("该批次已关联共享区，请通过共享报销进度接口更新。")
+        default_profile = self.profiles.get_default() or {}
+        actor_name = str(default_profile.get("name") or "").strip() or "本机"
+        actor_id = str(default_profile.get("id") or "")
+        return self.batches.update_reimbursement(
+            batch_id,
+            stage,
+            stage_date,
+            note,
+            actor_name=actor_name,
+            actor_id=actor_id,
+            source="local",
+        )
+
+    @_guard
+    def batch_reimbursement_history(self, batch_id):
+        if not self.batches.get(batch_id):
+            raise ValueError("批次不存在。")
+        return {"history": self.batches.reimbursement_history(batch_id), "source": "local", "needs_upgrade": False}
 
     @_guard
     def delete_batch(self, batch_id, delete_entries=False):

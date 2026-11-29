@@ -215,13 +215,34 @@ SHIM = """<script>(function () {
         until(function () { return document.querySelector("[data-member-profile]"); }, settle);
       });
     },
+    "hub-roster-sync": function () {
+      hubReady(async function () {
+        await HubUI.openRosterSync();
+        until(function () { return document.querySelector("[data-roster-user]"); }, settle);
+      });
+    },
+    "hub-member-management": function () {
+      hubReady(async function () {
+        await HubUI.openSettings();
+        until(function () { return document.querySelector('[data-hub-section="users"]'); }, function (usersSec) {
+          document.querySelectorAll('#hubAdminPanel details[data-hub-section]').forEach(function (sec) {
+            sec.open = sec.dataset.hubSection === 'users';
+          });
+          usersSec.open = true;
+          until(function () { return document.querySelector('[data-user-row]'); }, settle);
+        });
+      });
+    },
     "hub-member-returned": function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await focusBatch(hubShot.batchId);
         await HubUI.syncBatch(State.currentBatch);
         until(function () {
-          return document.querySelector("[data-hub-needs-fix]") && State.entries.some(function (e) { return e.hub?.review_state === "needs_fix"; });
+          return !document.querySelector(".hub-batch-bar.is-syncing")
+            && document.querySelector("[data-hub-needs-fix]")
+            && document.querySelector("[data-hub-updated]")
+            && State.entries.some(function (e) { return e.hub?.review_state === "needs_fix"; });
         }, settle);
       });
     },
@@ -398,6 +419,18 @@ SHIM = """<script>(function () {
         var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
         renameBatchFlow(batch);
         until(function () { return document.getElementById("bNote"); }, settle);
+      });
+    },
+    "batch-reimbursement": function () {
+      until(function () { return State.batches.length; }, async function () {
+        var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
+        await focusBatch(batch.id);
+        await openBatchReimbursementDialog(State.currentBatch || batch);
+        until(function () { return document.getElementById("reimbHistoryDetails"); }, function (details) {
+          details.open = true;
+          details.dispatchEvent(new Event("toggle"));
+          until(function () { return document.querySelector(".reimb-history-row"); }, settle);
+        });
       });
     },
     "batch-toolbar": function () {

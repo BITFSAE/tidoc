@@ -119,7 +119,6 @@ const badge = entryCheckBadge({check_status: 'warning', check_open: ['amount', '
 assert.ok(badge.includes('发票金额等 2 类'));
 assert.ok(badge.includes('data-card-check'));
 assert.ok(!badge.includes('z'));
-const reviewed = entryCheckBadge({check_status: 'warning', check_open: [], check_lines: [{text: 'z', category: 'title', reviewed: true}]});
-assert.ok(reviewed.includes('已核对') && reviewed.includes('data-card-check') && reviewed.includes('z'));
+assert.equal(entryCheckBadge({check_status: 'warning', check_open: [], check_lines: [{text: 'z', category: 'title', reviewed: true}]}), '');
 assert.equal(entryCheckBadge({check_status: 'pass', check_open: [], check_lines: []}), '');
 """)

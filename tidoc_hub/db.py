@@ -19,6 +19,7 @@ from .accounts import MemberAccounts
 VALID_ROLES = ("admin", "member")
 VALID_SPACE_STATUS = ("active", "closed", "archived")
 VALID_REVIEW_STATES = ("submitted", "needs_fix", "updated", "locked", "withdrawn")
+VALID_REIMBURSEMENT_STAGES = ("organizing", "submitted_finance", "reimbursed")
 MAX_ANCESTORS = 100
 MAX_ENTRY_BLOBS = 200
 
@@ -48,14 +49,35 @@ CREATE TABLE IF NOT EXISTS invites (
 );
 
 CREATE TABLE IF NOT EXISTS spaces (
-    id          TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    status      TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','closed','archived')),
-    created_by  TEXT NOT NULL DEFAULT '',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
+    id                           TEXT PRIMARY KEY,
+    name                         TEXT NOT NULL,
+    description                  TEXT NOT NULL DEFAULT '',
+    status                       TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','closed','archived')),
+    created_by                   TEXT NOT NULL DEFAULT '',
+    created_at                   TEXT NOT NULL,
+    updated_at                   TEXT NOT NULL,
+    reimbursement_stage          TEXT NOT NULL DEFAULT 'organizing',
+    reimbursement_date           TEXT NOT NULL DEFAULT '',
+    reimbursement_note           TEXT NOT NULL DEFAULT '',
+    reimbursement_revision       INTEGER NOT NULL DEFAULT 0,
+    reimbursement_updated_at     TEXT NOT NULL DEFAULT '',
+    reimbursement_updated_by_user_id TEXT NOT NULL DEFAULT '',
+    reimbursement_updated_by_name TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS space_reimbursement_history (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    space_id      TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+    revision      INTEGER NOT NULL,
+    from_stage    TEXT NOT NULL DEFAULT '',
+    to_stage      TEXT NOT NULL,
+    stage_date    TEXT NOT NULL DEFAULT '',
+    note          TEXT NOT NULL DEFAULT '',
+    actor_user_id TEXT NOT NULL DEFAULT '',
+    actor_name    TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_space_reimb_history ON space_reimbursement_history(space_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS blobs (
     owner_user_id TEXT NOT NULL,
@@ -95,6 +117,8 @@ CREATE TABLE IF NOT EXISTS space_entries (
 
 CREATE INDEX IF NOT EXISTS idx_space_entries_space ON space_entries(space_id);
 CREATE INDEX IF NOT EXISTS idx_space_entries_owner ON space_entries(space_id, owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_space_entries_space_state_updated ON space_entries(space_id, review_state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_space_entries_owner_state ON space_entries(owner_user_id, space_id, review_state);
 
 CREATE TABLE IF NOT EXISTS entry_revisions (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,6 +147,19 @@ CREATE TABLE IF NOT EXISTS push_receipts (
 );
 CREATE INDEX IF NOT EXISTS idx_push_receipts_source
     ON push_receipts(actor_user_id, space_id, source_entry_id);
+
+CREATE TABLE IF NOT EXISTS review_receipts (
+    actor_user_id TEXT NOT NULL REFERENCES users(id),
+    space_id      TEXT NOT NULL REFERENCES spaces(id),
+    entry_id      TEXT NOT NULL REFERENCES space_entries(id) ON DELETE CASCADE,
+    submission_id TEXT NOT NULL,
+    review_state  TEXT NOT NULL,
+    review_note   TEXT NOT NULL,
+    base_revision INTEGER NOT NULL,
+    result_json   TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    PRIMARY KEY (actor_user_id, space_id, entry_id, submission_id)
+);
 
 CREATE TABLE IF NOT EXISTS invoice_registry (
     dedup_key     TEXT PRIMARY KEY,
@@ -178,6 +215,19 @@ def _content_fingerprint(profile: dict, payload: dict, blob_shas: list[str]) -> 
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _validate_stage_date(raw: Any) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        raise HubDbError("日期格式无效，请使用 YYYY-MM-DD。", status=400, code="invalid_date")
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError as exc:
+        raise HubDbError("日期无效，请检查年月日。", status=400, code="invalid_date") from exc
+    return text
+
+
 class HubDB(MemberAccounts):
     """Thread-safe SQLite repository for tidoc_hub."""
 
@@ -192,8 +242,23 @@ class HubDB(MemberAccounts):
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.execute("PRAGMA busy_timeout=5000")
             self.conn.executescript(SCHEMA)
+            self._init_spaces()
             self._init_accounts()
             self.conn.commit()
+
+    def _init_spaces(self) -> None:
+        existing_cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(spaces)")}
+        for col, definition in (
+            ("reimbursement_stage", "TEXT NOT NULL DEFAULT 'organizing'"),
+            ("reimbursement_date", "TEXT NOT NULL DEFAULT ''"),
+            ("reimbursement_note", "TEXT NOT NULL DEFAULT ''"),
+            ("reimbursement_revision", "INTEGER NOT NULL DEFAULT 0"),
+            ("reimbursement_updated_at", "TEXT NOT NULL DEFAULT ''"),
+            ("reimbursement_updated_by_user_id", "TEXT NOT NULL DEFAULT ''"),
+            ("reimbursement_updated_by_name", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col not in existing_cols:
+                self.conn.execute(f"ALTER TABLE spaces ADD COLUMN {col} {definition}")
 
     def close(self) -> None:
         with self._lock:
@@ -267,17 +332,33 @@ class HubDB(MemberAccounts):
             rows = self.conn.execute("SELECT * FROM users ORDER BY created_at DESC").fetchall()
             return [self._public_user(r) for r in rows]
 
-    def update_user(self, actor: dict, user_id: str, *, disabled: bool | None = None, role: str | None = None) -> dict:
-        with self._lock:
+    def update_user(
+        self,
+        actor: dict,
+        user_id: str,
+        *,
+        name: str | None = None,
+        reviewer: str | None = None,
+        disabled: bool | None = None,
+        role: str | None = None,
+    ) -> dict:
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             if not row:
                 raise HubDbError("成员不存在。", status=404, code="not_found")
+            new_name = str(name).strip()[:120] if name is not None else str(row["name"])
+            if not new_name:
+                raise HubDbError("姓名不能为空。", status=400, code="invalid_name")
+            new_reviewer = str(reviewer).strip()[:120] if reviewer is not None else str(row["reviewer"] or "")
             new_disabled = int(bool(disabled)) if disabled is not None else int(row["disabled"])
             new_role = str(role) if role is not None else str(row["role"])
             if new_role not in VALID_ROLES:
                 raise HubDbError("角色类型无效。", status=400, code="invalid_role")
             if user_id == actor["id"] and new_disabled:
                 raise HubDbError("不能停用当前正在使用的管理员账号。", status=400, code="cannot_disable_self")
+            if user_id == actor["id"] and new_role != "admin":
+                raise HubDbError("不能降级当前正在使用的管理员账号。", status=400, code="cannot_demote_self")
             # Prevent leaving zero active admins
             if row["role"] == "admin" and not int(row["disabled"]) and (new_disabled or new_role != "admin"):
                 other_admins = self.conn.execute(
@@ -286,11 +367,36 @@ class HubDB(MemberAccounts):
                 ).fetchone()["c"]
                 if other_admins < 1:
                     raise HubDbError("至少需要保留一名启用中的管理员。", status=400, code="last_admin")
+
+            prev_names_raw = row["prev_names_json"] if "prev_names_json" in row.keys() else "[]"
+            try:
+                prev_names = json.loads(prev_names_raw or "[]")
+            except (TypeError, ValueError):
+                prev_names = []
+            if not isinstance(prev_names, list):
+                prev_names = []
+            if new_name != row["name"]:
+                prev_names = [n for n in dict.fromkeys([row["name"], *prev_names]) if n and n != new_name][:10]
+
             self.conn.execute(
-                "UPDATE users SET disabled = ?, role = ? WHERE id = ?",
-                (new_disabled, new_role, user_id),
+                """UPDATE users
+                      SET name = ?, reviewer = ?, disabled = ?, role = ?, prev_names_json = ?
+                    WHERE id = ?""",
+                (new_name, new_reviewer, new_disabled, new_role, json.dumps(prev_names, ensure_ascii=False), user_id),
             )
-            self.conn.commit()
+            if new_name != row["name"]:
+                self.conn.execute(
+                    "UPDATE space_entries SET owner_name = ? WHERE owner_user_id = ?",
+                    (new_name, user_id),
+                )
+            # Role changes invalidate prior sessions, tokens and login codes so a member promoted
+            # to admin cannot retain a previously exported/shared member credential or lab session.
+            if new_role != row["role"]:
+                self.conn.execute("DELETE FROM member_sessions WHERE user_id = ?", (user_id,))
+                self.conn.execute(
+                    "UPDATE users SET token_hash = ?, login_code_hash = '', login_code_version = '' WHERE id = ?",
+                    (_token_hash(secrets.token_urlsafe(32)), user_id),
+                )
             updated = self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return self._public_user(updated)
 
@@ -388,19 +494,54 @@ class HubDB(MemberAccounts):
         return user, token
 
     # ------------------------------------------------------------------ Spaces
-    def create_space(self, name: str, description: str = "", *, created_by: str = "") -> dict:
+    def create_space(
+        self,
+        name: str,
+        description: str = "",
+        *,
+        created_by: str = "",
+        reimbursement_stage: str = "organizing",
+        reimbursement_date: str = "",
+        reimbursement_note: str = "",
+    ) -> dict:
         clean = str(name or "").strip()
         if not clean:
             raise HubDbError("空间名称不能为空。", status=400, code="invalid_space")
+        stage = str(reimbursement_stage or "organizing").strip() or "organizing"
+        if stage not in VALID_REIMBURSEMENT_STAGES:
+            raise HubDbError("无效的报销阶段。", status=400, code="invalid_reimbursement_stage")
+        stage_date = _validate_stage_date(reimbursement_date)
+        stage_note = str(reimbursement_note or "").strip()[:500]
+        has_initial_stage = stage != "organizing" or bool(stage_date) or bool(stage_note)
+        rev = 1 if has_initial_stage else 0
         sid = uuid.uuid4().hex
         now = _now_iso()
-        with self._lock:
+        with self._lock, self.conn:
+            actor_row = self.conn.execute("SELECT name FROM users WHERE id = ?", (created_by,)).fetchone() if created_by else None
+            actor_name = str(actor_row["name"] or "") if actor_row else ""
             self.conn.execute(
-                """INSERT INTO spaces(id, name, description, status, created_by, created_at, updated_at)
-                   VALUES(?,?,?,'active',?,?,?)""",
-                (sid, clean[:120], str(description or "").strip()[:500], created_by, now, now),
+                """INSERT INTO spaces(
+                       id, name, description, status, created_by, created_at, updated_at,
+                       reimbursement_stage, reimbursement_date, reimbursement_note,
+                       reimbursement_revision, reimbursement_updated_at,
+                       reimbursement_updated_by_user_id, reimbursement_updated_by_name
+                   ) VALUES(?,?,?,'active',?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    sid, clean[:120], str(description or "").strip()[:500], created_by, now, now,
+                    stage, stage_date, stage_note, rev,
+                    now if has_initial_stage else "",
+                    created_by if has_initial_stage else "",
+                    actor_name if has_initial_stage else "",
+                ),
             )
-            self.conn.commit()
+            if has_initial_stage:
+                self.conn.execute(
+                    """INSERT INTO space_reimbursement_history(
+                           space_id, revision, from_stage, to_stage, stage_date, note,
+                           actor_user_id, actor_name, created_at
+                       ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (sid, rev, "", stage, stage_date, stage_note, created_by, actor_name, now),
+                )
             row = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (sid,)).fetchone()
             return self._space_dict(row, None)
 
@@ -464,6 +605,7 @@ class HubDB(MemberAccounts):
     def _space_dict(row, counts: dict[str, int] | None) -> dict:
         c = counts or {}
         total = sum(c.values())
+        keys = row.keys()
         return {
             "id": row["id"],
             "name": row["name"],
@@ -473,10 +615,114 @@ class HubDB(MemberAccounts):
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "entry_count": total,
+            "submitted_count": c.get("submitted", 0),
             "needs_fix_count": c.get("needs_fix", 0),
             "updated_count": c.get("updated", 0),
             "locked_count": c.get("locked", 0),
+            "reimbursement_stage": (row["reimbursement_stage"] or "organizing") if "reimbursement_stage" in keys else "organizing",
+            "reimbursement_date": (row["reimbursement_date"] or "") if "reimbursement_date" in keys else "",
+            "reimbursement_note": (row["reimbursement_note"] or "") if "reimbursement_note" in keys else "",
+            "reimbursement_revision": int(row["reimbursement_revision"] or 0) if "reimbursement_revision" in keys else 0,
+            "reimbursement_updated_at": (row["reimbursement_updated_at"] or "") if "reimbursement_updated_at" in keys else "",
+            "reimbursement_updated_by_name": (row["reimbursement_updated_by_name"] or "") if "reimbursement_updated_by_name" in keys else "",
         }
+
+    def update_space_reimbursement(
+        self,
+        actor: dict,
+        space_id: str,
+        *,
+        stage: str,
+        stage_date: str = "",
+        note: str = "",
+        expected_revision: int | None,
+    ) -> dict:
+        if actor["role"] != "admin":
+            raise HubDbError("仅管理员可以更新共享批次报销进度。", status=403, code="forbidden")
+        next_stage = str(stage or "").strip()
+        if next_stage not in VALID_REIMBURSEMENT_STAGES:
+            raise HubDbError("无效的报销阶段。", status=400, code="invalid_reimbursement_stage")
+        next_date = _validate_stage_date(stage_date)
+        next_note = str(note or "").strip()[:500]
+        if expected_revision is None:
+            raise HubDbError("缺少报销进度并发版本号。", status=400, code="missing_revision")
+        try:
+            exp_rev = int(expected_revision)
+        except (TypeError, ValueError) as exc:
+            raise HubDbError("报销进度版本号无效。", status=400, code="invalid_revision") from exc
+        now = _now_iso()
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
+            if not row:
+                raise HubDbError("共享空间不存在。", status=404, code="space_not_found")
+            if row["status"] == "archived":
+                raise HubDbError("已归档的共享批次默认只读，请先重新开放后再更正报销进度。", status=423, code="space_archived")
+            cur_rev = int(row["reimbursement_revision"] or 0)
+            if exp_rev != cur_rev:
+                raise HubDbError(
+                    "报销进度已被其他管理员更新，请先同步最新状态后再试。",
+                    status=409,
+                    code="reimbursement_conflict",
+                    extra={"server_space": self._space_dict(row, None)},
+                )
+            from_stage = str(row["reimbursement_stage"] or "organizing")
+            cur_date = str(row["reimbursement_date"] or "")
+            cur_note = str(row["reimbursement_note"] or "")
+            if next_stage == from_stage and next_date == cur_date and next_note == cur_note:
+                return self._space_dict(row, None)
+            next_rev = cur_rev + 1
+            self.conn.execute(
+                """UPDATE spaces
+                      SET reimbursement_stage = ?,
+                          reimbursement_date = ?,
+                          reimbursement_note = ?,
+                          reimbursement_revision = ?,
+                          reimbursement_updated_at = ?,
+                          reimbursement_updated_by_user_id = ?,
+                          reimbursement_updated_by_name = ?,
+                          updated_at = ?
+                    WHERE id = ?""",
+                (next_stage, next_date, next_note, next_rev, now, actor["id"], actor["name"], now, space_id),
+            )
+            self.conn.execute(
+                """INSERT INTO space_reimbursement_history(
+                       space_id, revision, from_stage, to_stage, stage_date, note,
+                       actor_user_id, actor_name, created_at
+                   ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                (space_id, next_rev, from_stage, next_stage, next_date, next_note, actor["id"], actor["name"], now),
+            )
+            updated = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
+            return self._space_dict(updated, None)
+
+    def list_space_reimbursement_history(self, user: dict, space_id: str) -> tuple[dict, list[dict]]:
+        with self._lock:
+            space = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
+            if not space:
+                raise HubDbError("共享空间不存在。", status=404, code="not_found")
+            rows = self.conn.execute(
+                """SELECT id, space_id, revision, from_stage, to_stage, stage_date, note,
+                          actor_user_id, actor_name, created_at
+                     FROM space_reimbursement_history
+                    WHERE space_id = ?
+                    ORDER BY id DESC""",
+                (space_id,),
+            ).fetchall()
+            return self._space_dict(space, None), [
+                {
+                    "id": int(r["id"]),
+                    "revision": int(r["revision"]),
+                    "from_stage": r["from_stage"] or "",
+                    "to_stage": r["to_stage"] or "organizing",
+                    "stage_date": r["stage_date"] or "",
+                    "note": r["note"] or "",
+                    "actor_user_id": r["actor_user_id"] or "",
+                    "actor_name": r["actor_name"] or "",
+                    "changed_at": r["created_at"] or "",
+                    "source": "hub",
+                }
+                for r in rows
+            ]
 
     # ------------------------------------------------------------------ Blobs
     def get_blob(self, owner_user_id: str, sha256: str) -> dict | None:
@@ -672,6 +918,10 @@ class HubDB(MemberAccounts):
                 "space_status": space_dict["status"],
                 "space_name": space_dict["name"],
                 "space_updated_at": space_dict["updated_at"],
+                "reimbursement_revision": space_dict["reimbursement_revision"],
+                "reimbursement_stage": space_dict["reimbursement_stage"],
+                "reimbursement_date": space_dict["reimbursement_date"],
+                "reimbursement_note": space_dict["reimbursement_note"],
                 "entries": [
                     [
                         e["id"],
@@ -709,7 +959,8 @@ class HubDB(MemberAccounts):
             if not admin:
                 params.append(user["id"])
             rows = self.conn.execute(
-                f"""SELECT id, revision, review_state, profile_json, payload_json, blob_shas_json
+                f"""SELECT id, revision, owner_user_id, review_state, snapshot_digest, invoice_no, invoice_sha256,
+                           profile_json, payload_json, blob_shas_json
                       FROM space_entries WHERE space_id = ? AND id IN ({order}){owner}""",
                 params,
             ).fetchall()
@@ -717,8 +968,36 @@ class HubDB(MemberAccounts):
         for row in rows:
             payload = json.loads(row["payload_json"])
             shas = json.loads(row["blob_shas_json"])
+            att_meta = [
+                [
+                    str(att.get("sha256") or ""),
+                    str(att.get("type") or ""),
+                    str(att.get("role_id") or ""),
+                    str(att.get("recognition_version") or ""),
+                    str(att.get("recognition_status") or ""),
+                    str(att.get("recognized_value") or ""),
+                    str(att.get("recognition_message") or ""),
+                ]
+                for att in (payload.get("attachments") or [])
+            ]
+            profile = json.loads(row["profile_json"] or "{}")
+            meta_material = {
+                "snapshot_digest": row["snapshot_digest"],
+                "profile": {"name": str(profile.get("name") or ""),
+                            "reviewer": str(profile.get("reviewer") or ""),
+                            "hub_user_id": str(profile.get("hub_user_id") or row["owner_user_id"] or "")},
+                "invoice_no": row["invoice_no"] or "",
+                "invoice_sha256": row["invoice_sha256"] or "",
+                "att_meta": att_meta,
+                "check_message": str(payload.get("check_message") or ""),
+            }
+            att_meta_digest = hashlib.sha256(
+                json.dumps(meta_material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
             states[row["id"]] = {
                 "revision": row["revision"], "review_state": row["review_state"],
+                "snapshot_digest": row["snapshot_digest"],
+                "att_meta_digest": att_meta_digest,
                 "fingerprint": _content_fingerprint(json.loads(row["profile_json"]), payload, shas),
                 "blob_shas": shas,
             }
@@ -1034,21 +1313,53 @@ class HubDB(MemberAccounts):
         review_state: str,
         review_note: str = "",
         base_revision: int = 0,
+        submission_id: str = "",
     ) -> dict:
         if review_state not in ("submitted", "needs_fix", "updated", "locked"):
             raise HubDbError("无效的审核状态。", status=400, code="invalid_review_state")
+        note = str(review_note or "").strip()[:1000]
+        base_rev = int(base_revision or 0)
+        sub_id = str(submission_id or "").strip()[:128]
         now = _now_iso()
-        with self._lock:
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT * FROM space_entries WHERE id = ? AND space_id = ?",
                 (entry_id, space_id),
             ).fetchone()
             if not row:
                 raise HubDbError("条目不存在。", status=404, code="not_found")
+            if sub_id:
+                receipt = self.conn.execute(
+                    """SELECT review_state, review_note, base_revision, result_json
+                         FROM review_receipts
+                        WHERE actor_user_id = ? AND space_id = ? AND entry_id = ? AND submission_id = ?""",
+                    (actor["id"], space_id, entry_id, sub_id),
+                ).fetchone()
+                if receipt:
+                    if (
+                        receipt["review_state"] != review_state
+                        or receipt["review_note"] != note
+                        or int(receipt["base_revision"]) != base_rev
+                    ):
+                        raise HubDbError("提交标识与审核内容不匹配。", status=400, code="invalid_submission")
+                    saved = json.loads(receipt["result_json"])
+                    if (
+                        int(row["revision"]) != int(saved["revision"])
+                        or row["review_state"] != saved["review_state"]
+                        or (row["review_note"] or "") != (saved["review_note"] or "")
+                    ):
+                        raise HubDbError(
+                            f"条目版本已更新至 v{int(row['revision'])}，请先刷新后再提交审核。",
+                            status=409,
+                            code="revision_conflict",
+                            extra={"server_revision": int(row["revision"]), "server_entry": self._entry_dict(row)},
+                        )
+                    return saved
             if row["review_state"] == "withdrawn":
                 raise HubDbError("该条目已被撤回，无法修改审核状态。", status=409, code="entry_withdrawn")
             cur_rev = int(row["revision"])
-            if base_revision and base_revision != cur_rev:
+            if base_rev and base_rev != cur_rev:
                 raise HubDbError(
                     f"条目版本已更新至 v{cur_rev}，请先刷新后再提交审核。",
                     status=409,
@@ -1056,7 +1367,6 @@ class HubDB(MemberAccounts):
                     extra={"server_revision": cur_rev, "server_entry": self._entry_dict(row)},
                 )
             next_rev = cur_rev + 1
-            note = str(review_note or "").strip()[:1000]
             self.conn.execute(
                 """UPDATE space_entries
                       SET revision = ?, review_state = ?, review_note = ?,
@@ -1072,9 +1382,21 @@ class HubDB(MemberAccounts):
                  review_state, note, now),
             )
             self.conn.execute("UPDATE spaces SET updated_at = ? WHERE id = ?", (now, space_id))
-            self.conn.commit()
             updated = self.conn.execute("SELECT * FROM space_entries WHERE id = ?", (entry_id,)).fetchone()
-            return self._entry_dict(updated)
+            entry_out = self._entry_dict(updated)
+            if sub_id:
+                self.conn.execute(
+                    """INSERT INTO review_receipts(
+                           actor_user_id, space_id, entry_id, submission_id,
+                           review_state, review_note, base_revision, result_json, created_at
+                       ) VALUES(?,?,?,?,?,?,?,?,?)""",
+                    (
+                        actor["id"], space_id, entry_id, sub_id,
+                        review_state, note, base_rev,
+                        json.dumps(entry_out, ensure_ascii=False), now,
+                    ),
+                )
+            return entry_out
 
     def withdraw_entry(self, actor: dict, space_id: str, entry_id: str, *, base_revision: int = 0) -> dict:
         now = _now_iso()

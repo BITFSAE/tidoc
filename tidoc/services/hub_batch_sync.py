@@ -346,6 +346,7 @@ def _bundle_sync_digest(
             "id": str(profile_dict.get("id") or ""),
             "name": str(profile_dict.get("name") or ""),
             "reviewer": str(profile_dict.get("reviewer") or ""),
+            "hub_user_id": str(profile_dict.get("hub_user_id") or ""),
         },
         "invoice_no": str(invoice_no or ""),
         "invoice_sha256": str(invoice_sha256 or ""),
@@ -482,6 +483,110 @@ def _build_report_payload(
     }
 
 
+def _empty_review_counts() -> dict[str, int]:
+    return {
+        "submitted_count": 0,
+        "needs_fix_count": 0,
+        "updated_count": 0,
+        "locked_count": 0,
+    }
+
+
+def _compute_batch_review_counts(
+    conn: sqlite3.Connection,
+    batch_id: str,
+    server_url: str,
+    space_id: str,
+    *,
+    user_id: str = "",
+    user_role: str = "member",
+) -> dict[str, int]:
+    counts = _empty_review_counts()
+    if not batch_id or not server_url or not space_id or not _has_hub_entry_links_table(conn):
+        return counts
+    owner_clause = ""
+    params: list[Any] = [batch_id, server_url, space_id]
+    if user_role != "admin" and user_id:
+        owner_clause = " AND (h.owner_user_id = '' OR h.owner_user_id = ?)"
+        params.append(user_id)
+    rows = conn.execute(
+        f"""SELECT h.review_state, COUNT(*) AS c
+              FROM batch_entries b
+              JOIN hub_entry_links h ON h.entry_id = b.entry_id
+             WHERE b.batch_id = ?
+               AND h.server_url = ?
+               AND h.space_id = ?
+               AND h.review_state IN ('submitted', 'needs_fix', 'updated', 'locked'){owner_clause}
+             GROUP BY h.review_state""",
+        params,
+    ).fetchall()
+    mapping = {
+        "submitted": "submitted_count",
+        "needs_fix": "needs_fix_count",
+        "updated": "updated_count",
+        "locked": "locked_count",
+    }
+    for row in rows:
+        key = mapping.get(str(row["review_state"] or ""))
+        if key:
+            counts[key] = int(row["c"] or 0)
+    return counts
+
+
+def _compute_all_batch_review_counts(
+    conn: sqlite3.Connection,
+    links: dict[str, dict],
+    *,
+    cur_server_url: str,
+    cur_user_id: str,
+    cur_role: str,
+) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    if not links or not cur_server_url or not cur_user_id or not _has_hub_entry_links_table(conn):
+        return out
+    active_bids = [
+        bid
+        for bid, rec in links.items()
+        if rec.get("server_url") == cur_server_url
+        and rec.get("user_id") == cur_user_id
+        and rec.get("space_id")
+    ]
+    if not active_bids:
+        return out
+    placeholders = ",".join("?" for _ in active_bids)
+    owner_clause = ""
+    params: list[Any] = [cur_server_url, *active_bids]
+    if cur_role != "admin":
+        owner_clause = " AND (h.owner_user_id = '' OR h.owner_user_id = ?)"
+        params.append(cur_user_id)
+    rows = conn.execute(
+        f"""SELECT b.batch_id, h.space_id, h.review_state, COUNT(*) AS c
+              FROM batch_entries b
+              JOIN hub_entry_links h ON h.entry_id = b.entry_id
+             WHERE h.server_url = ?
+               AND b.batch_id IN ({placeholders})
+               AND h.review_state IN ('submitted', 'needs_fix', 'updated', 'locked'){owner_clause}
+             GROUP BY b.batch_id, h.space_id, h.review_state""",
+        params,
+    ).fetchall()
+    mapping = {
+        "submitted": "submitted_count",
+        "needs_fix": "needs_fix_count",
+        "updated": "updated_count",
+        "locked": "locked_count",
+    }
+    for row in rows:
+        bid = str(row["batch_id"] or "")
+        rec = links.get(bid)
+        if not rec or str(row["space_id"] or "") != str(rec.get("space_id") or ""):
+            continue
+        key = mapping.get(str(row["review_state"] or ""))
+        if key:
+            bucket = out.setdefault(bid, _empty_review_counts())
+            bucket[key] = int(row["c"] or 0)
+    return out
+
+
 def _build_shared_info(
     record: dict,
     *,
@@ -490,6 +595,7 @@ def _build_shared_info(
     cur_server_url: str,
     cur_user_id: str,
     runtime: dict | None = None,
+    live_counts: dict[str, int] | None = None,
 ) -> dict:
     rt = runtime or {}
     rec_url = str(record.get("server_url") or "")
@@ -543,6 +649,11 @@ def _build_shared_info(
         and (state == "stopped" or rt.get("user_stopped") or (state == "error" and report_counts.get("pending", 0) > 0))
     )
 
+    count_src = (
+        live_counts
+        if (connected and account_active and live_counts is not None)
+        else (record if (connected and account_active) else {})
+    )
     return {
         "space_id": str(record.get("space_id") or ""),
         "space_name": str(record.get("space_name") or ""),
@@ -563,7 +674,12 @@ def _build_shared_info(
         "progress": copy.deepcopy(rt.get("progress")) if (checking and rt.get("visible_syncing") and rt.get("progress")) else None,
         "issue_count": issue_count,
         "report_counts": report_counts,
-        "needs_fix_count": int(record.get("needs_fix_count") or 0),
+        "submitted_count": int(count_src.get("submitted_count") or 0),
+        "needs_fix_count": int(count_src.get("needs_fix_count") or 0),
+        "updated_count": int(count_src.get("updated_count") or 0),
+        "locked_count": int(count_src.get("locked_count") or 0),
+        "reimbursement_revision": int(record.get("reimbursement_revision") or 0),
+        "reimbursement_needs_upgrade": bool(record.get("reimbursement_needs_upgrade")),
     }
 
 
@@ -588,16 +704,26 @@ def _server_supports_sync_state(client: hub_sync.HubClient) -> bool | None:
         return None
 
 
+def _server_supports_reimbursement(client: hub_sync.HubClient) -> bool | None:
+    try:
+        info = client.info()
+        return "batch_reimbursement" in (info.get("features") or [])
+    except hub_sync.HubError:
+        return None
+
+
 def _compute_entry_sync_state(
     entries_repo: EntryRepo,
     attachments_repo: AttachmentRepo,
     adapter_service,
     entry_id: str,
     remote_revision: int,
+    *,
+    server_url: str = "",
 ) -> dict | None:
     try:
         payload, snap, _blobs, profile_dict, _anc, invoice_sha256 = hub_sync._build_hub_entry_bundle(
-            entries_repo, attachments_repo, entry_id, adapter_service=adapter_service
+            entries_repo, attachments_repo, entry_id, adapter_service=adapter_service, server_url=server_url
         )
     except hub_sync.HubError:
         return None
@@ -838,6 +964,7 @@ class HubBatchSyncManager:
             eid: hub_sync.get_hub_link(conn, eid)
             for eid in affected_ids
         }
+        _conn_ok, _c_url, _c_uid, _c_tok, cur_role = _read_hub_credentials(conn)
         now = _now_iso()
         for bid, rec in links.items():
             if rec.get("server_url") != server_url or rec.get("user_id") != user_id or rec.get("space_id") != space_id:
@@ -855,7 +982,7 @@ class HubBatchSyncManager:
                     deleted_remote.pop(rid, None)
                 suppressed.pop(eid, None)
                 if eid in imported_set:
-                    st = _compute_entry_sync_state(entries_repo, attachments_repo, adapter_service, eid, rev)
+                    st = _compute_entry_sync_state(entries_repo, attachments_repo, adapter_service, eid, rev, server_url=server_url)
                     if st is not None:
                         entry_states[eid] = {
                             "bundle_digest": st["bundle_digest"],
@@ -863,7 +990,7 @@ class HubBatchSyncManager:
                             "imported_only": True,
                         }
                 elif eid in updated_set:
-                    st = _compute_entry_sync_state(entries_repo, attachments_repo, adapter_service, eid, rev)
+                    st = _compute_entry_sync_state(entries_repo, attachments_repo, adapter_service, eid, rev, server_url=server_url)
                     r_snap = str(remote_snap_digests.get(eid) or "")
                     if st is not None and r_snap and st["snapshot_digest"] == r_snap:
                         entry_states[eid] = {
@@ -873,6 +1000,11 @@ class HubBatchSyncManager:
                     else:
                         # Merged entry still holds local-only edits not yet on remote; allow push.
                         entry_states.pop(eid, None)
+                elif eid in entry_states and rev:
+                    entry_states[eid] = {
+                        **entry_states[eid],
+                        "remote_revision": rev,
+                    }
             for w in result.get("withdrawn_local") or []:
                 rid = str(w.get("remote_entry_id") or "")
                 lid = str(w.get("local_entry_id") or "")
@@ -896,6 +1028,9 @@ class HubBatchSyncManager:
             rec["conflict_count"] = remaining
             rec["other_space_count"] = other_cnt
             rec["other_space_names"] = other_names
+            rec.update(_compute_batch_review_counts(
+                conn, bid, server_url, space_id, user_id=user_id, user_role=cur_role
+            ))
             if remaining == 0:
                 if other_cnt > 0:
                     rec["last_state"] = "partial"
@@ -926,10 +1061,13 @@ class HubBatchSyncManager:
         user_id: str,
         space_id: str,
         pushed_items: list[dict],
+        *,
+        precomputed_sync_states: dict[str, dict] | None = None,
     ) -> None:
         if not pushed_items:
             return
         conn = entries_repo.db.conn
+        _c_ok, _c_url, _c_uid, _c_tok, cur_role = _read_hub_credentials(conn)
         links, pruned = _read_batch_links(conn)
         updated_meta = pruned
         for bid, rec in links.items():
@@ -947,9 +1085,16 @@ class HubBatchSyncManager:
                 if rid:
                     pull_conflicts.pop(rid, None)
                 suppressed.pop(eid, None)
-                st = _compute_entry_sync_state(entries_repo, attachments_repo, adapter_service, eid, rev)
-                if st is not None:
-                    entry_states[eid] = st
+                if precomputed_sync_states is not None:
+                    st = precomputed_sync_states.get(eid)
+                    if st is not None:
+                        entry_states[eid] = st
+                    elif eid in entry_states and rev:
+                        entry_states[eid] = {**entry_states[eid], "remote_revision": rev}
+                else:
+                    st = _compute_entry_sync_state(entries_repo, attachments_repo, adapter_service, eid, rev, server_url=server_url)
+                    if st is not None:
+                        entry_states[eid] = st
             rec["entry_sync_states"] = entry_states
             rec["pull_conflicts"] = pull_conflicts
             rec["suppressed_conflicts"] = suppressed
@@ -963,6 +1108,9 @@ class HubBatchSyncManager:
             rec["conflict_count"] = remaining
             rec["other_space_count"] = other_cnt
             rec["other_space_names"] = other_names
+            rec.update(_compute_batch_review_counts(
+                conn, bid, server_url, space_id, user_id=user_id, user_role=cur_role
+            ))
             if remaining == 0 and rec.get("last_state") == "conflict":
                 rec["last_state"] = "partial" if other_cnt > 0 else "synced"
                 rec["last_message"] = _format_other_space_message(other_cnt, other_names) if other_cnt > 0 else "已同步"
@@ -982,17 +1130,29 @@ class HubBatchSyncManager:
 
     # ------------------------------------------------------------------ Public / Bridge operations
     def batch_links(self, conn: sqlite3.Connection) -> dict:
-        connected, cur_url, cur_uid, _tok, _role = _read_hub_credentials(conn)
+        connected, cur_url, cur_uid, _tok, cur_role = _read_hub_credentials(conn)
         existing = _existing_batches_map(conn)
         links, pruned = _read_batch_links(conn)
         if pruned:
             _write_batch_links(conn, links, commit=True)
+        live_counts_by_bid = (
+            _compute_all_batch_review_counts(
+                conn, links, cur_server_url=cur_url, cur_user_id=cur_uid, cur_role=cur_role
+            )
+            if connected
+            else {}
+        )
         with self._lock:
             out: dict[str, dict] = {}
             for bid, rec in links.items():
                 batch_info = existing.get(bid)
                 if not batch_info:
                     continue
+                is_active = (
+                    connected
+                    and rec.get("server_url") == cur_url
+                    and rec.get("user_id") == cur_uid
+                )
                 out[bid] = _build_shared_info(
                     rec,
                     archived=batch_info["archived"],
@@ -1000,6 +1160,7 @@ class HubBatchSyncManager:
                     cur_server_url=cur_url,
                     cur_user_id=cur_uid,
                     runtime=self._runtime.get(bid),
+                    live_counts=live_counts_by_bid.get(bid, _empty_review_counts()) if is_active else None,
                 )
         return {"batches": out}
 
@@ -1415,11 +1576,18 @@ class HubBatchSyncManager:
         return {"batch_id": bid, "detached": len(detached_ids), "shared": info}
 
     def tick(self, conn: sqlite3.Connection) -> dict:
-        connected, cur_url, cur_uid, _tok, _role = _read_hub_credentials(conn)
+        connected, cur_url, cur_uid, _tok, cur_role = _read_hub_credentials(conn)
         existing = _existing_batches_map(conn)
         links, pruned = _read_batch_links(conn)
         if pruned:
             _write_batch_links(conn, links, commit=True)
+        live_counts_by_bid = (
+            _compute_all_batch_review_counts(
+                conn, links, cur_server_url=cur_url, cur_user_id=cur_uid, cur_role=cur_role
+            )
+            if connected
+            else {}
+        )
 
         now_mono = time.monotonic()
         with self._lock:
@@ -1453,6 +1621,11 @@ class HubBatchSyncManager:
                 batch_info = existing.get(bid)
                 if not batch_info:
                     continue
+                is_active = (
+                    connected
+                    and rec.get("server_url") == cur_url
+                    and rec.get("user_id") == cur_uid
+                )
                 batches_out[bid] = _build_shared_info(
                     rec,
                     archived=batch_info["archived"],
@@ -1460,6 +1633,7 @@ class HubBatchSyncManager:
                     cur_server_url=cur_url,
                     cur_user_id=cur_uid,
                     runtime=self._runtime.get(bid),
+                    live_counts=live_counts_by_bid.get(bid, _empty_review_counts()) if is_active else None,
                 )
             gen = self._generation
         result = {"batches": batches_out, "generation": gen}
@@ -1488,10 +1662,21 @@ class HubBatchSyncManager:
             existing = _existing_batches_map(conn)
             links, _ = _read_batch_links(conn)
             local_batch = None
+            local_reimb = {"stage": "organizing", "date": "", "note": ""}
             if bid:
                 local_batch = existing.get(bid)
                 if not local_batch:
                     raise ValueError("所选本地批次不存在。")
+                reimb_row = conn.execute(
+                    "SELECT reimbursement_stage, reimbursement_date, reimbursement_note FROM batches WHERE id = ?",
+                    (bid,),
+                ).fetchone()
+                if reimb_row:
+                    local_reimb = {
+                        "stage": str(reimb_row["reimbursement_stage"] or "organizing"),
+                        "date": str(reimb_row["reimbursement_date"] or ""),
+                        "note": str(reimb_row["reimbursement_note"] or ""),
+                    }
                 cur_link = links.get(bid)
                 if (
                     cur_link
@@ -1527,7 +1712,12 @@ class HubBatchSyncManager:
         client = hub_sync.HubClient(cur_url, token)
         try:
             if bid and not sid:
-                space = client.create_space(local_batch["name"])
+                space = client.create_space(
+                    local_batch["name"],
+                    reimbursement_stage=local_reimb["stage"],
+                    reimbursement_date=local_reimb["date"],
+                    reimbursement_note=local_reimb["note"],
+                )
             else:
                 spaces = client.list_spaces(include_archived=True)
                 space = next((s for s in spaces if str(s.get("id") or "") == sid), None)
@@ -1615,6 +1805,20 @@ class HubBatchSyncManager:
             record["auto_sync"] = enable_auto
             record["other_space_count"] = other_cnt
             record["other_space_names"] = other_names
+            if "reimbursement_stage" in space:
+                api.batches.sync_reimbursement_from_hub(
+                    target_bid,
+                    stage=str(space.get("reimbursement_stage") or "organizing"),
+                    stage_date=str(space.get("reimbursement_date") or ""),
+                    note=str(space.get("reimbursement_note") or ""),
+                    updated_at=str(space.get("reimbursement_updated_at") or ""),
+                    updated_by=str(space.get("reimbursement_updated_by_name") or ""),
+                    commit=False,
+                )
+                record["reimbursement_revision"] = int(space.get("reimbursement_revision") or 0)
+                record["reimbursement_needs_upgrade"] = False
+            else:
+                record["reimbursement_needs_upgrade"] = True
             links[target_bid] = record
             ignored = _receive_ignored(conn)
             ignored.discard(_receive_key(cur_url, cur_uid, resolved_sid))
@@ -1731,12 +1935,30 @@ class HubBatchSyncManager:
                         except ValueError:
                             scheme_id = revision_id = None
                         conn.execute(
-                            "INSERT INTO batches(id,name,note,archived,created_at,updated_at,default_scheme_id,default_revision_id) VALUES(?,?,'',0,?,?,?,?)",
-                            (bid, space["name"], now, now, scheme_id, revision_id),
+                            """INSERT INTO batches(
+                                   id,name,note,archived,reimbursement_stage,reimbursement_date,
+                                   reimbursement_note,reimbursement_updated_at,reimbursement_updated_by,
+                                   created_at,updated_at,default_scheme_id,default_revision_id
+                               ) VALUES(?,?,'',0,?,?,?,?,?,?,?,?,?)""",
+                            (
+                                bid,
+                                space["name"],
+                                str(space.get("reimbursement_stage") or "organizing"),
+                                str(space.get("reimbursement_date") or ""),
+                                str(space.get("reimbursement_note") or ""),
+                                str(space.get("reimbursement_updated_at") or ""),
+                                str(space.get("reimbursement_updated_by_name") or ""),
+                                now,
+                                now,
+                                scheme_id,
+                                revision_id,
+                            ),
                         )
                         links[bid] = {"space_id": space["id"], "space_name": space["name"],
                                       "server_url": url, "user_id": uid, "auto_sync": True,
-                                      "auto_received": True, "last_state": "manual", "last_message": "等待接收材料"}
+                                      "auto_received": True, "last_state": "manual", "last_message": "等待接收材料",
+                                      "reimbursement_revision": int(space.get("reimbursement_revision") or 0),
+                                      "reimbursement_needs_upgrade": "reimbursement_stage" not in space}
                         known[space["id"]] = bid
                         new_batches.append(bid)
                     if new_batches:
@@ -1934,6 +2156,38 @@ class HubBatchSyncManager:
         remote_entries_meta = list(remote_state.get("entries") or [])
         remote_meta_by_id = {str(r["id"]): r for r in remote_entries_meta if r.get("id")}
 
+        has_remote_reimb = "reimbursement_stage" in remote_space
+        remote_reimb_rev = int(remote_space.get("reimbursement_revision") or 0) if has_remote_reimb else int(rec.get("reimbursement_revision") or 0)
+        reimb_needs_upgrade = False
+        reimb_changed = False
+        if has_remote_reimb:
+            worker_db, _adapters, _entries, _att, batches_repo = self._open_worker_repos()
+            try:
+                conn = worker_db.conn
+                conn.execute("BEGIN IMMEDIATE")
+                make_commit_guard(require_auto_sync=not force_manual)(conn)
+                reimb_changed = batches_repo.sync_reimbursement_from_hub(
+                    batch_id,
+                    stage=str(remote_space.get("reimbursement_stage") or "organizing"),
+                    stage_date=str(remote_space.get("reimbursement_date") or ""),
+                    note=str(remote_space.get("reimbursement_note") or ""),
+                    updated_at=str(remote_space.get("reimbursement_updated_at") or ""),
+                    updated_by=str(remote_space.get("reimbursement_updated_by_name") or ""),
+                    commit=False,
+                )
+                conn.commit()
+            except hub_sync.HubError as exc:
+                worker_db.conn.rollback()
+                if exc.code == "cancelled" or cancel_check():
+                    return
+                raise
+            finally:
+                worker_db.close()
+            if reimb_changed:
+                self.bump_generation()
+        else:
+            reimb_needs_upgrade = True
+
         if remote_space_status == "archived":
             msg = "该共享批次已归档，同步已暂停。"
             self._commit_batch_meta(
@@ -1946,6 +2200,8 @@ class HubBatchSyncManager:
                     "last_state": "paused",
                     "last_message": msg,
                     "space_archived": True,
+                    "reimbursement_revision": remote_reimb_rev,
+                    "reimbursement_needs_upgrade": reimb_needs_upgrade,
                 },
             )
             with self._lock:
@@ -1977,7 +2233,7 @@ class HubBatchSyncManager:
                     target_rev = lnk["remote_revision"] if lnk else int(cached_pc.get("remote_revision") or 0)
                     if target_eid:
                         st = _compute_entry_sync_state(
-                            entries_repo, attachments_repo, adapters, target_eid, target_rev
+                            entries_repo, attachments_repo, adapters, target_eid, target_rev, server_url=server_url
                         )
                         if st:
                             local_digests_for_links[rid] = st["bundle_digest"]
@@ -2099,7 +2355,7 @@ class HubBatchSyncManager:
                     if action == "conflict":
                         ldigest = ""
                         if matched_id:
-                            st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, matched_id, r_rev)
+                            st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, matched_id, r_rev, server_url=server_url)
                             ldigest = st["bundle_digest"] if st else ""
                         new_pull_conflicts[rid] = {
                             "remote_revision": r_rev,
@@ -2116,7 +2372,7 @@ class HubBatchSyncManager:
                             and existing_link["space_id"] != space_id
                             and existing_link["review_state"] != "withdrawn"
                         ):
-                            st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, matched_id, r_rev)
+                            st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, matched_id, r_rev, server_url=server_url)
                             new_pull_conflicts[rid] = {
                                 "remote_revision": r_rev,
                                 "local_digest": st["bundle_digest"] if st else "",
@@ -2257,7 +2513,7 @@ class HubBatchSyncManager:
             # local-only edits (e.g. unpushed notes) must NOT be marked synced so Phase 4 pushes them.
             for eid in applied_imported_entry_ids:
                 rev = applied_pull_revisions.get(eid, 0)
-                st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, eid, rev)
+                st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, eid, rev, server_url=server_url)
                 if st is not None:
                     entry_sync_states[eid] = {
                         "bundle_digest": st["bundle_digest"],
@@ -2267,7 +2523,7 @@ class HubBatchSyncManager:
                 suppressed_conflicts.pop(eid, None)
             for eid in applied_updated_entry_ids:
                 rev = applied_pull_revisions.get(eid, 0)
-                st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, eid, rev)
+                st = _compute_entry_sync_state(entries_repo, attachments_repo, adapters, eid, rev, server_url=server_url)
                 lnk_now = hub_sync.get_hub_link(conn, eid)
                 rid_now = str(lnk_now["remote_entry_id"]) if lnk_now else ""
                 rmeta_now = remote_meta_by_id.get(rid_now) if rid_now else None
@@ -2285,6 +2541,11 @@ class HubBatchSyncManager:
                     entry_sync_states.pop(eid, None)
                 suppressed_conflicts.pop(eid, None)
             for eid in applied_status_entry_ids:
+                if eid in entry_states and applied_pull_revisions.get(eid):
+                    entry_states[eid] = {
+                        **entry_states[eid],
+                        "remote_revision": applied_pull_revisions[eid],
+                    }
                 suppressed_conflicts.pop(eid, None)
 
             links_by_remote_now = hub_sync._hub_link_by_remote(conn, server_url, space_id)
@@ -2326,7 +2587,7 @@ class HubBatchSyncManager:
                     continue
                 try:
                     payload, snap, blob_files, profile_dict, ancestors, invoice_sha256 = hub_sync._build_hub_entry_bundle(
-                        entries_repo, attachments_repo, eid, adapter_service=adapters
+                        entries_repo, attachments_repo, eid, adapter_service=adapters, server_url=server_url
                     )
                 except hub_sync.HubError as exc:
                     disp_map = _load_entry_meta_map(conn, [eid])
@@ -2789,6 +3050,8 @@ class HubBatchSyncManager:
             parts.append(f"审核状态 {pulled_summary['status_updated']} 条")
         if pulled_summary["withdrawn_updated"]:
             parts.append(f"撤回状态 {pulled_summary['withdrawn_updated']} 条")
+        if reimb_changed and not parts:
+            parts.append("报销进度已同步")
 
         if stopped_early:
             final_state = "stopped"
@@ -2854,6 +3117,8 @@ class HubBatchSyncManager:
                 "suppressed_conflicts": next_suppressed,
                 "last_report": report_payload,
                 "needs_fix_count": 0,  # Recomputed from committed local links below.
+                "reimbursement_revision": remote_reimb_rev,
+                "reimbursement_needs_upgrade": reimb_needs_upgrade,
             },
         )
         with self._lock:
@@ -2899,7 +3164,7 @@ class HubBatchSyncManager:
             if self._is_cancelled(batch_id, account_epoch, batch_epoch, force_manual=force_manual):
                 conn.rollback()
                 return False
-            c_ok, c_url, c_uid, _c_tok, _c_role = _read_hub_credentials(conn)
+            c_ok, c_url, c_uid, _c_tok, c_role = _read_hub_credentials(conn)
             if not c_ok or c_url != server_url or c_uid != user_id:
                 conn.rollback()
                 return False
@@ -2936,10 +3201,11 @@ class HubBatchSyncManager:
                     (new_name, _now_iso(), batch_id, cur.get("space_name")),
                 ).rowcount
             if "needs_fix_count" in updates:
-                updates["needs_fix_count"] = conn.execute(
-                    "SELECT COUNT(*) FROM batch_entries b JOIN hub_entry_links h ON h.entry_id=b.entry_id WHERE b.batch_id=? AND h.server_url=? AND h.space_id=? AND h.review_state='needs_fix'",
-                    (batch_id, server_url, space_id),
-                ).fetchone()[0]
+                updates.update(
+                    _compute_batch_review_counts(
+                        conn, batch_id, server_url, space_id, user_id=user_id, user_role=c_role
+                    )
+                )
             cur.update(updates)
             if "auto_sync" not in updates:
                 cur["auto_sync"] = preserved_auto

@@ -19,6 +19,25 @@ def is_prerelease(version: str) -> bool:
     return "-" in version
 
 
+def version_key(version: str) -> tuple:
+    """SemVer sort key matching tidoc.services.updater.version_key."""
+    text = str(version).strip().lstrip("v").split("+", 1)[0]
+    core_text, _, pre_text = text.partition("-")
+    core = tuple(int(part) for part in core_text.split("."))
+    while len(core) > 1 and core[-1] == 0:
+        core = core[:-1]
+    if not pre_text:
+        return (core, 1, ())
+    identifiers = []
+    for part in pre_text.split("."):
+        identifiers.append((0, int(part), "") if part.isascii() and part.isdigit() else (1, 0, part))
+    return (core, 0, tuple(identifiers))
+
+
+def version_lt(left: str, right: str) -> bool:
+    return version_key(left) < version_key(right)
+
+
 def validate_version(version: str) -> str:
     if not VERSION_RE.match(version):
         raise ValueError(

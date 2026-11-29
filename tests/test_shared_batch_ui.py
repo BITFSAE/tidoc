@@ -36,13 +36,14 @@ const barEl = Object.assign(el(), {
 });
 const context = vm.createContext({
   assert, console, el, esc: value => String(value), uiIcon: () => '<svg></svg>',
+  window: {},
   $: (selector) => (selector === '#hubBatchBar' ? barEl : null), document: {querySelectorAll: () => []},
-  State: {batches: [{id: 'batch', name: '采购'}], batchFilter: 'batch'},
+  State: {batches: [{id: 'batch', name: '采购'}], profiles: [], batchFilter: 'batch'},
   setTimeout(fn) { const id = ++nextId; timers.set(id, fn); return id; },
   clearTimeout(id) {timers.delete(id);},
   toast: (message) => notices.push(message), confirm: () => true,
   taskProgress: () => ({close() {}}),
-  refreshEntries: async () => {refreshed++;}, loadBatches: async () => {},
+  refreshEntries: async () => {refreshed++;}, loadBatches: async () => {}, loadProfiles: async () => {},
   mkBtn: (textContent, _style, onclick) => ({...el(), textContent, onclick}),
   modal(options) {dialog = {...options, close() {this.closed = true;}}; return dialog;},
   Api: {
@@ -364,4 +365,218 @@ assert.equal(btn.getAttribute('aria-label'), '上传到共享区');
 const linked = { id: 'e-hub', hub: { remote_entry_id: 'r1', server_url: 'http://local.test', space_name: '十一月', review_state: 'submitted' } };
 assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(linked)}, () => {})`), null);
 assert.match(run(`HubUI.detailBannerHtml(${JSON.stringify(linked)})`), /hub-detail-bar/);
+""")
+
+
+def test_roster_sync_edit_user_conflict_setup_and_batch_bar_upgrade_ui():
+    run_hub(r"""
+settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', role: 'admin'};
+links = {
+  batch: {
+    space_id: 'nov', space_name: '十一月', auto_sync: true, state: 'synced',
+    reimbursement_needs_upgrade: true, message: '已是最新',
+  },
+};
+await run('HubUI.refreshState()');
+assert.match(barEl.innerHTML, /共享进度需升级服务端/);
+
+// 1. openRosterSync blocks unresolved conflicts and applies explicit choices.
+const selA = Object.assign(el(), {dataset: {rosterUser: 'u1'}, value: ''});
+const selB = Object.assign(el(), {dataset: {rosterUser: 'u2'}, value: 'create'});
+context.Api.hubPreviewRosterSync = async () => ({
+  preview_id: 'pv-1',
+  local_profiles: [{id: 'p1', name: '王伟', reviewer: '甲'}],
+  rows: [
+    {user: {id: 'u1', name: '王伟', role: 'member'}, action: 'conflict', choice: '', conflict_reason: '映射冲突', local_candidates: [{id: 'p1', name: '王伟'}]},
+    {user: {id: 'u2', name: '赵敏', role: 'member'}, action: 'create', choice: 'create', local_candidates: []},
+  ],
+});
+context.Api.hubApplyRosterSync = async (choices, pid) => {
+  calls.push(['rosterApply', choices, pid]);
+  return {created: 1, updated: 0, bound: 1, unbound: 0};
+};
+const origModal = context.modal;
+context.modal = (opts) => {
+  opts.body.querySelectorAll = (sel) => {
+    if (sel === '[data-roster-user]') return [selA, selB];
+    if (sel === '[data-member-profile]') return context.__mpSels || [];
+    return [];
+  };
+  return origModal(opts);
+};
+await run('HubUI.openRosterSync()');
+assert.match(dialog.body.innerHTML, /映射冲突/);
+await dialog.footer[1].onclick();
+assert.equal(calls.some(c => c[0] === 'rosterApply'), false);
+assert.match(notices.at(-1), /请先处理/);
+
+selA.value = 'bind:p1';
+await dialog.footer[1].onclick();
+assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['rosterApply', {u1: 'bind:p1', u2: 'create'}, 'pv-1']));
+assert.equal(dialog.closed, true);
+
+// 2. openMemberSetup shows conflict hint and unbind option for already-bound profiles.
+const mpSel = Object.assign(el(), {dataset: {memberProfile: 'p1'}, value: ''});
+context.__mpSels = [mpSel];
+context.Api.hubInitializeMembers = async (apply, choices) => {
+  if (!apply) {
+    return {
+      profiles: [{
+        id: 'p1', name: '王伟', reviewer: '甲', user_id: '', bound_user_id: 'u1',
+        binding_conflict: true, conflict_reason: '存在多管理员历史关联冲突',
+        entry_count: 2, candidates: [{id: 'u1', name: '王伟', role: 'member', created_at: '2026-01-01T00:00:00Z'}],
+      }],
+    };
+  }
+  calls.push(['initMembers', choices]);
+  return {assigned_count: 0};
+};
+await run('HubUI.openMemberSetup()');
+assert.match(dialog.body.innerHTML, /hub-conflict-hint/);
+assert.match(dialog.body.innerHTML, /value="unbind"/);
+mpSel.value = 'unbind';
+await dialog.footer[1].onclick();
+assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['initMembers', {p1: 'unbind'}]));
+
+// 3. Edit user role reveals revocation warning and calls hubUpdateUser.
+context.Api.hubUpdateUser = async (uid, fields) => {
+  calls.push(['updateUser', uid, fields]);
+  return {user: {id: uid, name: fields.name, role: fields.role}, credentials_revoked: true};
+};
+run(`HubUI.openEditUserDialog({id: 'u2', name: '赵敏', reviewer: '队长', role: 'member'})`);
+const roleSel = dialog.body.querySelector('#hubEditUserRole');
+const warnEl = dialog.body.querySelector('#hubRoleChangeWarn');
+const toggleCalls = [];
+warnEl.classList = {toggle(name, force) { toggleCalls.push([name, force]); }};
+roleSel.value = 'admin';
+roleSel.onchange();
+assert.deepEqual(toggleCalls.at(-1), ['hidden', false]);
+dialog.body.querySelector('#hubEditUserName').value = '赵敏改';
+dialog.body.querySelector('#hubEditUserReviewer').value = '新队长';
+await dialog.footer[1].onclick();
+assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['updateUser', 'u2', {name: '赵敏改', reviewer: '新队长', role: 'admin'}]));
+assert.match(notices.at(-1), /撤销原登录码与会话/);
+""")
+
+
+def test_updated_review_counts_filters_and_safe_retry_in_ui():
+    run_hub(r"""
+settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', role: 'admin'};
+links = {
+  batch: {
+    space_id: 'nov', space_name: '十一月', auto_sync: true, state: 'synced',
+    submitted_count: 1, needs_fix_count: 2, updated_count: 3, locked_count: 4, message: '已是最新',
+  },
+};
+await run('HubUI.refreshState()');
+const indicator = run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})");
+assert.doesNotMatch(indicator, /<span>.*待修改|<span>.*待复核/);
+assert.match(indicator, /title="[^"]*待修改 2 · 待复核 3/);
+assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 2</);
+assert.match(barEl.innerHTML, /data-hub-updated[^>]*>待复核 3</);
+assert.doesNotMatch(barEl.innerHTML, /hub-batch-bar-meta[^<]*(待修改|待复核)/);
+assert.match(barEl.innerHTML, /待审核 1/);
+assert.match(barEl.innerHTML, /已锁定 4/);
+
+// Toggle 待复核 via setHubReviewFilter when available, preserving other filters.
+let activeFilter = '';
+context.setHubReviewFilter = (val) => {
+  calls.push(['setHubFilter', val]);
+  activeFilter = val;
+};
+context.$ = (selector) => {
+  if (selector === '#hubBatchBar') return barEl;
+  if (selector === '#filterHubReview') return {value: activeFilter};
+  return null;
+};
+let updatedClick = null;
+const origQsa = barEl.querySelector.bind(barEl);
+barEl.querySelector = (sel) => {
+  const node = origQsa(sel);
+  if (sel === '[data-hub-updated]') {
+    return {addEventListener(_ev, fn) { updatedClick = fn; }};
+  }
+  return node;
+};
+links.batch = { ...links.batch, updated_count: 3 };
+barEl.dataset.renderKey = '';
+await run('HubUI.renderBatchBar()');
+updatedClick();
+assert.deepEqual(calls.at(-1), ['setHubFilter', 'updated']);
+barEl.dataset.renderKey = '';
+await run('HubUI.renderBatchBar()');
+assert.match(barEl.innerHTML, /data-hub-updated aria-pressed="true">显示全部条目/);
+updatedClick();
+assert.deepEqual(calls.at(-1), ['setHubFilter', '']);
+
+// openReviewDialog handles review_unconfirmed with same submissionId and avoids double refresh.
+const origModal = context.modal;
+context.modal = (opts) => origModal(opts);
+let reviewAttempts = 0;
+const seenSubIds = [];
+context.Api.hubReviewEntry = async (_eid, _st, _note, _push, subId) => {
+  reviewAttempts++;
+  seenSubIds.push(subId);
+  if (reviewAttempts === 1) {
+    const err = new Error('审核提交结果未确认，请重试');
+    err.code = 'review_unconfirmed';
+    throw err;
+  }
+  return {message: '已更新审核状态', link: {space_id: 'nov', review_state: 'locked'}};
+};
+context.__onDoneCalls = 0;
+await run(`HubUI.openReviewDialog({id:'e1', hub:{remote_entry_id:'r1', server_url:'http://local.test', review_state:'updated', review_note:''}}, {onDone: async () => { globalThis.__onDoneCalls++; }})`);
+const statusEl = dialog.body.querySelector('#hubReviewStatusMsg');
+await dialog.footer[1].onclick();
+assert.notEqual(dialog.closed, true);
+assert.equal(dialog.footer[1].textContent, '重试确认');
+assert.match(statusEl.textContent, /未确认/);
+await dialog.footer[1].onclick();
+assert.equal(dialog.closed, true);
+assert.equal(seenSubIds.length, 2);
+assert.ok(seenSubIds[0]);
+assert.equal(seenSubIds[0], seenSubIds[1]);
+assert.equal(context.__onDoneCalls, 1);
+assert.equal(refreshed, 0);
+""")
+
+    run_selection(r"""
+const origQS = document.querySelector.bind(document);
+document.querySelector = (sel) => {
+  const n = origQS(sel);
+  if (n && !n.closest) n.closest = () => n;
+  return n;
+};
+if (!document.querySelectorAll) document.querySelectorAll = () => [];
+globalThis.refreshEntries = async () => {};
+globalThis.renderBatchFolders = () => {};
+globalThis.HubUI = {
+  isConnected: () => true,
+  renderBatchBar() {},
+};
+$('#filterProfile').value = 'prof-1';
+$('#filterKeyword').value = '餐费';
+State.quickView = 'incomplete';
+setHubReviewFilter('updated');
+assert.equal($('#filterHubReview').value, 'updated');
+let filters = currentFilters();
+assert.equal(filters.hub_review_state, 'updated');
+assert.equal(filters.profile_id, 'prof-1');
+assert.equal(filters.keyword, '餐费');
+assert.equal(State.quickView, 'incomplete');
+assert.equal(hasAnyFilter(), true);
+
+// Clearing review filter keeps other filters.
+setHubReviewFilter('');
+filters = currentFilters();
+assert.equal(filters.hub_review_state, undefined);
+assert.equal(filters.profile_id, 'prof-1');
+assert.equal(filters.keyword, '餐费');
+
+// Direct submitted / locked filter & clearAllFilters reset.
+setHubReviewFilter('locked');
+assert.equal(currentFilters().hub_review_state, 'locked');
+clearAllFilters();
+assert.equal($('#filterHubReview').value, '');
+assert.equal(currentFilters().hub_review_state, undefined);
 """)

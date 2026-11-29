@@ -761,3 +761,37 @@ def test_scoped_filter_options_keep_global_titles_available_for_entry_creation()
   assert.deepEqual(State.allTags, ['全库标签']);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)
+
+
+def test_detail_close_restores_last_card_without_changing_selection_or_stealing_modal_focus():
+    run_selection(r"""
+const root = document.querySelector('#modalRoot');
+const first = entryCardNodes.get('entry-0'), last = entryCardNodes.get('entry-3');
+for (const card of [first, last]) {
+  card.isConnected = true;
+  card.focus = () => { document.activeElement = card; };
+  card.scrollIntoView = () => {};
+}
+State.selected.add('entry-0');
+restoreEntryDetailFocus('entry-3');
+assert.equal(document.activeElement, last);
+assert.equal(State.focusedEntryId, 'entry-3');
+assert.equal(last.classList.contains('detail-return-focus'), true);
+assert.deepEqual([...State.selected], ['entry-0']);
+
+// 有上层或来源弹窗时不把焦点抢回背景列表。
+root.lastChild = {};
+restoreEntryDetailFocus('entry-0');
+assert.equal(document.activeElement, last);
+assert.equal(first.classList.contains('detail-return-focus'), false);
+root.lastChild = null;
+entrySelectionGroups.set('entry-0', { collapsed: true });
+restoreEntryDetailFocus('entry-0');
+assert.equal(document.activeElement, last);
+entrySelectionGroups.clear();
+first.isConnected = false;
+restoreEntryDetailFocus('entry-0');
+assert.equal(document.activeElement, last);
+restoreEntryDetailFocus('deleted-entry');
+assert.equal(document.activeElement, last);
+""")

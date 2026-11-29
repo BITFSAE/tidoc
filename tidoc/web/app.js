@@ -1494,6 +1494,7 @@ function renderEntries() {
   const list = $('#entryList');
   const activeCard = document.activeElement?.closest?.('.entry-card');
   const restoreFocusId = activeCard?.dataset.entryId || null;
+  const restoreDetailFocus = activeCard?.classList.contains('detail-return-focus');
   list.dataset.density = State.density;
   entryCardNodes.clear();
   entryCardOrder.length = 0;
@@ -1523,7 +1524,10 @@ function renderEntries() {
     State.focusedEntryId = visibleCards[0]?.dataset.entryId || null;
   }
   syncEntryCardFocus(entryCardNodes.get(State.focusedEntryId));
-  if (restoreFocusId) focusEntryCard(restoreFocusId, false);
+  if (restoreFocusId) {
+    if (restoreDetailFocus) restoreEntryDetailFocus(restoreFocusId, false);
+    else focusEntryCard(restoreFocusId, false);
+  }
 }
 
 function updateSelectionBar() {
@@ -1694,12 +1698,14 @@ async function refreshEntryCard(entryId, currentDetail = null) {
   const current = entryCardNodes.get(entryId);
   if (!current) return;
   const hadFocus = current.contains(document.activeElement);
+  const hadDetailFocus = hadFocus && current.classList.contains('detail-return-focus');
   const replacement = entryCard(entry);
   replacement.tabIndex = entryId === State.focusedEntryId ? 0 : -1;
   current.replaceWith(replacement);
   if (focusedEntryCard === current) syncEntryCardFocus(replacement);
   updateListSummary();
-  if (hadFocus) focusEntryCard(entryId, false);
+  if (hadDetailFocus) restoreEntryDetailFocus(entryId, false);
+  else if (hadFocus) focusEntryCard(entryId, false);
 }
 
 async function syncEntryAfterChange(entryId, { searchable = false, notes = false, affectsStatus = false, relist = false } = {}, detail = null) {
@@ -1949,6 +1955,7 @@ function entryCard(e) {
     selectEntryFromCard(e.id, ev.shiftKey);
   };
   card.onfocus = () => syncEntryCardFocus(card);
+  card.onblur = () => card.classList.remove('detail-return-focus');
   card.onkeydown = (ev) => handleEntryCardKeydown(ev, e);
   card.oncontextmenu = (ev) => {
     ev.preventDefault();
@@ -2020,6 +2027,14 @@ function focusEntryCard(entryId, scroll = true) {
   syncEntryCardFocus(card);
   card.focus({ preventScroll: true });
   if (scroll) card.scrollIntoView({ block: 'nearest' });
+}
+
+function restoreEntryDetailFocus(entryId, scroll = true) {
+  const card = entryCardNodes.get(entryId);
+  if (!card?.isConnected || $('#modalRoot')?.lastChild || entrySelectionGroups.get(entryId)?.collapsed) return;
+  // 鼠标关闭弹窗时 :focus-visible 不一定生效，明确标记最后查看的卡片。
+  card.classList.add('detail-return-focus');
+  focusEntryCard(entryId, scroll);
 }
 
 function moveEntryFocus(currentId, targetIndex, extendSelection) {
@@ -6693,6 +6708,7 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
       if (State.activeDetailModal === mm) {
         State.activeDetailEntryId = null;
         State.activeDetailModal = null;
+        restoreEntryDetailFocus(entryId);
       }
     },
     footer: [

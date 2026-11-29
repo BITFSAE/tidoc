@@ -141,7 +141,46 @@ SHIM = """<script>(function () {
     });
   }
 
+  function detailReturnScene(mode) {
+    until(function () { return State.entries.length > 1 && cards().length > 1; }, async function () {
+      var ids = detailEntryIds(), expected = ids[mode === "next" ? 1 : 0];
+      await openEntryDetail(ids[0]);
+      if (mode === "next") {
+        document.querySelector('[data-detail-nav="next"]').click();
+        until(function () { return State.activeDetailEntryId === expected; }, closeDetail);
+      } else closeDetail();
+      function closeDetail() {
+        var mask = State.activeDetailModal.mask;
+        if (mode === "escape") mask.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+        else if (mode === "mask") {
+          mask.dispatchEvent(new MouseEvent("mousedown", {bubbles: true}));
+          mask.click();
+        } else if (mode === "x") mask.querySelector(".modal-close").click();
+        else mask.querySelector(".modal-foot .ghost").click();
+        until(function () {
+          var card = document.activeElement;
+          return !document.getElementById("modalRoot").lastChild && card &&
+            card.dataset.entryId === expected && card.classList.contains("detail-return-focus");
+        }, async function () {
+          if (mode === "refresh" || mode === "relist") {
+            if (mode === "refresh") await refreshEntryCard(expected);
+            else await refreshEntries();
+          }
+          var card = document.activeElement;
+          if (card.dataset.entryId === expected && card.classList.contains("detail-return-focus")) settle();
+        });
+      }
+    });
+  }
+
   var scenes = {
+    "detail-return-close": function () { detailReturnScene("close"); },
+    "detail-return-next": function () { detailReturnScene("next"); },
+    "detail-return-escape": function () { detailReturnScene("escape"); },
+    "detail-return-mask": function () { detailReturnScene("mask"); },
+    "detail-return-x": function () { detailReturnScene("x"); },
+    "detail-return-refresh": function () { detailReturnScene("refresh"); },
+    "detail-return-relist": function () { detailReturnScene("relist"); },
     "hub-batch-settings": function () {
       hubReady(async function () {
         await HubUI.refreshState();

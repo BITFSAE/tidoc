@@ -145,6 +145,8 @@ SHOTS = [
 
 # 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
 INSPECT_SHOTS = [
+    *(Shot(f"detail-return-{mode}", scene=f"detail-return-{mode}", lossless=True)
+      for mode in ("close", "next", "escape", "mask", "x", "refresh", "relist")),
     Shot("railway-routes-narrow", scene="railway-routes", size=(740, 1100), lossless=True),
     Shot("railway-routes-dark", "dark", scene="railway-routes", size=(1200, 1000), lossless=True),
 ]

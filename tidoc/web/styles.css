@@ -919,7 +919,7 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
   .entry-card:hover { box-shadow: var(--shadow-sm); border-color: var(--line-hover); }
 }
 .entry-card:focus { outline: none; }
-.entry-card:focus-visible {
+.entry-card:focus-visible, .entry-card.detail-return-focus:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow);
 }
@@ -930,7 +930,7 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
   border-color: var(--primary-line);
   background-image: linear-gradient(var(--card-selected-wash), var(--card-selected-wash));
 }
-.entry-card.selected:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow); }
+.entry-card.selected:focus-visible, .entry-card.selected.detail-return-focus:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow); }
 .entry-card.selected::before {
   content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 3px;
   border-radius: 0 3px 3px 0; background: var(--primary);

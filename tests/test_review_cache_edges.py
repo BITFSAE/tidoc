@@ -82,3 +82,17 @@ def test_review_upload_state_detects_changed_member_identity(review_env):
     remote = admin._hub_client().get_space_entry(env["space_id"], admin.entries.get(eid)["hub"]["remote_entry_id"])
     assert remote["profile"]["name"] == "另一位报账人"
     assert remote["owner_user_id"] == other["id"]
+
+
+def test_background_sync_receives_review_only_changes_after_manual_pull(review_env):
+    env = review_env
+    admin, eid, bid = _linked_entry(env)
+    link = admin.entries.get(eid)["hub"]
+    db = env["hub"].db
+    db.review_entry(db.authenticate(env["admin_token"]), env["space_id"], link["remote_entry_id"],
+                    review_state="needs_fix", review_note="仅审核意见变化", base_revision=link["remote_revision"])
+    state = _settle_batch(admin, bid)
+    assert state["state"] != "error", state
+    updated = admin.entries.get(eid)["hub"]
+    assert updated["review_state"] == "needs_fix"
+    assert updated["review_note"] == "仅审核意见变化"

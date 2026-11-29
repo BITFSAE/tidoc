@@ -2541,9 +2541,9 @@ class HubBatchSyncManager:
                     entry_sync_states.pop(eid, None)
                 suppressed_conflicts.pop(eid, None)
             for eid in applied_status_entry_ids:
-                if eid in entry_states and applied_pull_revisions.get(eid):
-                    entry_states[eid] = {
-                        **entry_states[eid],
+                if eid in entry_sync_states and applied_pull_revisions.get(eid):
+                    entry_sync_states[eid] = {
+                        **entry_sync_states[eid],
                         "remote_revision": applied_pull_revisions[eid],
                     }
                 suppressed_conflicts.pop(eid, None)

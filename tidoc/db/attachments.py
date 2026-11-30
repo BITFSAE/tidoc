@@ -118,31 +118,100 @@ class AttachmentRepo:
     def _touch_entry(self,entry_id):
         self.db.conn.execute("UPDATE entries SET updated_at=?,status_engine_version='' WHERE id=?",(_now(),entry_id))
 
-    def reclassify(self,att_id,role_id,actor_id=""):
+    def _prepare_reclassification(
+        self,
+        att: dict,
+        role_id: str,
+        *,
+        target_type: str | None = None,
+        path: str | Path | None = None,
+        require_scheme: bool = True,
+    ) -> tuple[str, str, dict | None]:
+        """校验角色调整权限（含发票不可重分类、方案 reclassifiable 限制与扩展名/数量上限），返回目标类型、角色与审计信息。"""
+        old_natural = "invoice" if att["type"] in (TYPE_INVOICE_PDF, TYPE_INVOICE_XML) else att["type"]
+        old_role = att.get("role_id") or old_natural
+        if old_natural == "invoice" or role_id == "invoice":
+            raise ValueError("发票材料不能改为其他角色。")
+        entry = self.db.conn.execute(
+            "SELECT scheme_id, scheme_revision_id FROM entries WHERE id = ?",
+            (att["entry_id"],),
+        ).fetchone()
+        if entry is None:
+            raise ValueError("条目不存在。")
+        audit_info = None
+        if entry["scheme_id"]:
+            definition = json.loads(
+                self.db.conn.execute(
+                    "SELECT definition_json FROM scheme_revisions WHERE revision_id = ?",
+                    (entry["scheme_revision_id"],),
+                ).fetchone()[0]
+            )
+            roles = {r["id"]: r for r in definition.get("materials", [])}
+            for candidate in (old_role, role_id):
+                if candidate in roles and not roles[candidate].get("reclassifiable", True):
+                    raise ValueError("方案不允许调整此材料的角色。")
+            audit_info = {
+                "scheme_id": entry["scheme_id"],
+                "revision_id": entry["scheme_revision_id"],
+                "package_id": definition["manifest"]["package_id"],
+                "old_role": old_role,
+                "new_role": role_id,
+            }
+        elif require_scheme:
+            raise ValueError("请先选择报账方案。")
+        new_type = target_type or (TYPE_OTHER if role_id.startswith("custom:") else role_id)
+        validated_role = self.validate_role(
+            att["entry_id"], role_id, new_type, path or att["abs_path"], ignore_id=att["id"]
+        )
+        return new_type, validated_role, audit_info
+
+    def _record_material_history(
+        self,
+        entry_id: str,
+        att_id: str,
+        audit_info: dict,
+        *,
+        source_revision: str | None,
+        actor_id: str = "",
+    ) -> None:
+        from .extensions import ExtensionRepo
+
+        ExtensionRepo(self.db).record_history(
+            "entry",
+            entry_id,
+            audit_info["scheme_id"],
+            att_id,
+            {"role_id": audit_info["old_role"], "source_revision": source_revision},
+            {"role_id": audit_info["new_role"]},
+            audit_info["revision_id"],
+            audit_info["package_id"],
+            kind="material",
+            actor_id=actor_id,
+        )
+
+    def reclassify(self, att_id, role_id, actor_id=""):
         att = self.get(att_id)
         if not att:
             raise ValueError("附件不存在。")
-        entry = self.db.conn.execute("SELECT scheme_id,scheme_revision_id FROM entries WHERE id=?",(att["entry_id"],)).fetchone()
-        if not entry["scheme_id"]:
-            raise ValueError("请先选择报账方案。")
-        definition = json.loads(self.db.conn.execute("SELECT definition_json FROM scheme_revisions WHERE revision_id=?",(entry["scheme_revision_id"],)).fetchone()[0])
-        roles = {r["id"]:r for r in definition.get("materials",[])}
-        natural = "invoice" if att["type"] in (TYPE_INVOICE_PDF,TYPE_INVOICE_XML) else att["type"]
-        old_role = att.get("role_id") or natural
-        if natural=="invoice" or role_id=="invoice":
-            raise ValueError("发票材料不能改为其他角色。")
-        for candidate in (old_role,role_id):
-            if candidate in roles and not roles[candidate].get("reclassifiable",True):
-                raise ValueError("方案不允许调整此材料的角色。")
-        new_type = TYPE_OTHER if role_id.startswith("custom:") else role_id
-        self.validate_role(att["entry_id"],role_id,new_type,att["abs_path"],ignore_id=att_id)
-        from .extensions import ExtensionRepo
+        new_type, validated_role, audit_info = self._prepare_reclassification(
+            att, role_id, require_scheme=True
+        )
         with self.db.transaction():
-            self.db.conn.execute("UPDATE attachments SET type=?,role_id=?,role_definition_revision_id=NULL,recognition_version='',recognition_status='',recognized_value='',recognition_message='' WHERE id=?",(new_type,role_id,att_id))
-            ExtensionRepo(self.db).record_history("entry",att["entry_id"],entry["scheme_id"],att_id,{"role_id":old_role,"source_revision":att.get("role_definition_revision_id")},{"role_id":role_id},entry["scheme_revision_id"],definition["manifest"]["package_id"],kind="material",actor_id=actor_id)
+            self.db.conn.execute(
+                "UPDATE attachments SET type=?,role_id=?,role_definition_revision_id=NULL,"
+                "recognition_version='',recognition_status='',recognized_value='',recognition_message='' WHERE id=?",
+                (new_type, validated_role, att_id),
+            )
+            self._record_material_history(
+                att["entry_id"],
+                att_id,
+                audit_info,
+                source_revision=att.get("role_definition_revision_id"),
+                actor_id=actor_id,
+            )
             self._touch_entry(att["entry_id"])
             from .entries import EntryRepo
-            EntryRepo(self.db).recompute_status(att["entry_id"],commit=False)
+            EntryRepo(self.db).recompute_status(att["entry_id"], commit=False)
         return self.get(att_id)
 
     def _unique_name(self, dest_dir: Path, entry_id: str, att_type: str, suffix: str) -> str:
@@ -230,15 +299,31 @@ class AttachmentRepo:
         return self.get(att_id)
 
     def update(self, att_id: str, att_type: str | None = None,
-               src_path: str | Path | None = None, note: str | None = None) -> dict:
+               src_path: str | Path | None = None, note: str | None = None,
+               *, actor_id: str = "") -> dict:
         att = self.get(att_id)
         if not att:
             raise FileNotFoundError(f"附件不存在：{att_id}")
 
         new_type = att_type or att["type"]
-        new_role = att.get("role_id") if new_type == att["type"] else None
-        if src_path or att_type:
-            new_role = self.validate_role(att["entry_id"],new_role,new_type,src_path or att["abs_path"],ignore_id=att_id)
+        type_changed = bool(att_type and att_type != att["type"])
+        audit_info = None
+        if type_changed:
+            target_role = "invoice" if new_type in (TYPE_INVOICE_PDF, TYPE_INVOICE_XML) else new_type
+            new_type, new_role, audit_info = self._prepare_reclassification(
+                att,
+                target_role,
+                target_type=new_type,
+                path=src_path or att["abs_path"],
+                require_scheme=False,
+            )
+        else:
+            new_role = att.get("role_id")
+            if src_path:
+                new_role = self.validate_role(
+                    att["entry_id"], new_role, new_type, src_path, ignore_id=att_id
+                )
+
         original_name = att["original_name"]
         stored_path = att["stored_path"]
         sha = att["sha256"]
@@ -271,7 +356,7 @@ class AttachmentRepo:
             original_name = src.name
             stored_path = f"{att['entry_id']}/{stored_name}"
             sha = new_sha
-        elif att_type and att_type != att["type"]:
+        elif type_changed:
             if old_abs.exists():
                 dest_dir = self.data_root.entry_dir(att["entry_id"])
                 stored_name = self._unique_name(dest_dir, att["entry_id"], new_type, old_abs.suffix)
@@ -281,27 +366,40 @@ class AttachmentRepo:
                 rollback_rename = True
                 stored_path = f"{att['entry_id']}/{stored_name}"
 
-        recognition_changed = bool(src_path or (att_type and att_type != att["type"]))
+        recognition_changed = bool(src_path or type_changed)
+        role_definition_revision_id = None if type_changed else att.get("role_definition_revision_id")
         try:
-            self.db.conn.execute(
-                """UPDATE attachments
-                   SET type = ?, role_id = ?, original_name = ?, stored_path = ?, sha256 = ?,
-                       note = COALESCE(?, note),
-                       recognition_version = CASE WHEN ? THEN '' ELSE recognition_version END,
-                       recognition_status = CASE WHEN ? THEN '' ELSE recognition_status END,
-                       recognized_value = CASE WHEN ? THEN '' ELSE recognized_value END,
-                       recognition_message = CASE WHEN ? THEN '' ELSE recognition_message END
-                   WHERE id = ?""",
-                (
-                    new_type, new_role, original_name, stored_path, sha, note,
-                    recognition_changed, recognition_changed,
-                    recognition_changed, recognition_changed, att_id,
-                ),
-            )
-            self._touch_entry(att["entry_id"])
-            self.db.conn.commit()
+            with self.db.transaction():
+                self.db.conn.execute(
+                    """UPDATE attachments
+                       SET type = ?, role_id = ?, role_definition_revision_id = ?,
+                           original_name = ?, stored_path = ?, sha256 = ?,
+                           note = COALESCE(?, note),
+                           recognition_version = CASE WHEN ? THEN '' ELSE recognition_version END,
+                           recognition_status = CASE WHEN ? THEN '' ELSE recognition_status END,
+                           recognized_value = CASE WHEN ? THEN '' ELSE recognized_value END,
+                           recognition_message = CASE WHEN ? THEN '' ELSE recognition_message END
+                       WHERE id = ?""",
+                    (
+                        new_type, new_role, role_definition_revision_id,
+                        original_name, stored_path, sha, note,
+                        recognition_changed, recognition_changed,
+                        recognition_changed, recognition_changed, att_id,
+                    ),
+                )
+                if audit_info is not None:
+                    self._record_material_history(
+                        att["entry_id"],
+                        att_id,
+                        audit_info,
+                        source_revision=att.get("role_definition_revision_id"),
+                        actor_id=actor_id,
+                    )
+                self._touch_entry(att["entry_id"])
+                if type_changed:
+                    from .entries import EntryRepo
+                    EntryRepo(self.db).recompute_status(att["entry_id"], commit=False)
         except BaseException:  # Restore the transaction on cancellation as well.
-            self.db.conn.rollback()
             if rollback_rename and new_abs and new_abs.exists():
                 new_abs.rename(old_abs)
             elif new_abs and new_abs.exists():

@@ -155,15 +155,22 @@ def make_server(work_dir, scene, sprite_titles, sprite_heights, sprite_width):
             ids = [e["id"] for e in reviewer_api.entries.list()]
 
         batch_id = ""
+        if scene == "hub-workspace":
+            ids = [e["id"] for e in reviewer_api.entries.list()]
         if scene in {"hub-batch-settings", "hub-shared-batch", "hub-batch-menu", "hub-account-mismatch", "hub-member-returned"}:
             batch_id = member.create_batch(SPACE_NAME, "", ids)["id"]
             member.hub_link_batch(batch_id, space_id, False)
-        elif scene in {"hub-admin-review", "hub-batch-review"}:
+        elif scene in {"hub-admin-review", "hub-batch-review", "hub-batch-move", "hub-new-batch"}:
+            ids = [e["id"] for e in reviewer_api.entries.list()]
             batch_id = reviewer.create_batch(SPACE_NAME, "", ids)["id"]
             reviewer.hub_link_batch(batch_id, space_id, False)
+            if scene == "hub-batch-move":
+                reviewer.create_batch("本地待整理", "")
+                target = reviewer.create_batch("12 月报账", "")["id"]
+                reviewer.hub_link_batch(target, "", False)
 
         web = bridge.make_server(
-            reviewer_api if scene in {"hub-member-setup", "hub-roster-sync", "hub-member-management", "hub-admin-review", "hub-batch-review"} else member_api, sprite_titles, sprite_heights, sprite_width,
+            reviewer_api if scene in {"hub-member-setup", "hub-roster-sync", "hub-member-management", "hub-admin-review", "hub-batch-review", "hub-batch-move", "hub-new-batch", "hub-workspace"} else member_api, sprite_titles, sprite_heights, sprite_width,
             hub_shot={"spaceId": space_id, "entryIds": ids, "batchId": batch_id},
         )
         yield web

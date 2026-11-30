@@ -19,6 +19,7 @@ class MemberAccounts:
         for table, column, definition in (
             ("users", "login_code_hash", "TEXT NOT NULL DEFAULT ''"),
             ("users", "login_code_version", "TEXT NOT NULL DEFAULT ''"),
+            ("users", "login_code", "TEXT NOT NULL DEFAULT ''"),
             ("users", "prev_names_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("space_entries", "uploaded_by_user_id", "TEXT NOT NULL DEFAULT ''"),
         ):
@@ -110,11 +111,38 @@ class MemberAccounts:
         chars = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
         raw = "".join(secrets.choice(chars) for _ in range(16))
         code = "TD-" + "-".join(raw[i:i + 4] for i in range(0, 16, 4))
-        self.conn.execute("UPDATE users SET login_code_hash = ?, login_code_version = ? WHERE id = ?", (_code_hash(code), uuid.uuid4().hex, user_id))
+        self.conn.execute("UPDATE users SET login_code_hash = ?, login_code_version = ?, login_code = ? WHERE id = ?", (_code_hash(code), uuid.uuid4().hex, code, user_id))
         if revoke:
             self.conn.execute("DELETE FROM member_sessions WHERE user_id = ?", (user_id,))
             self.conn.execute("UPDATE users SET token_hash = ? WHERE id = ?", (_token_hash(secrets.token_urlsafe(32)), user_id))
         return code
+
+    def store_member_codes(self, actor, codes):
+        """Backfill valid legacy codes without resetting credentials or sessions."""
+        from .db import HubDbError
+
+        if actor["role"] != "admin":
+            raise HubDbError("仅管理员可以保存登录码。", status=403, code="forbidden")
+        if not isinstance(codes, list) or len(codes) > 1000 or any(not isinstance(c, dict) for c in codes):
+            raise HubDbError("登录码数据格式无效。", code="invalid_codes")
+        stored = 0
+        with self._lock, self.conn:
+            for item in codes:
+                uid = str(item.get("user_id") or "")
+                code = str(item.get("login_code") or "")
+                version = str(item.get("login_code_version") or "")
+                row = self.conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+                if (row is None or row["login_code"] or not version or not code or len(code) > 100
+                        or version != row["login_code_version"]
+                        or not hmac.compare_digest(_code_hash(code), row["login_code_hash"])):
+                    continue
+                changed = self.conn.execute(
+                    """UPDATE users SET login_code = ?
+                         WHERE id = ? AND login_code_version = ? AND login_code_hash = ? AND login_code = ''""",
+                    (code, uid, version, row["login_code_hash"]),
+                )
+                stored += changed.rowcount
+        return {"stored": stored}
 
     def reset_member_code(self, actor, user_id):
         from .db import HubDbError, _now_iso, _token_hash

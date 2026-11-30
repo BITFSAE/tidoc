@@ -1535,6 +1535,25 @@ class EntryRepo:
                 out[row["entry_id"]].append(_row_to_dict(row))
         return out
 
+    def _apply_profile_change(
+        self,
+        entry_id: str,
+        new_profile_id: str,
+        old_profile_id: str,
+        old_name: str | None,
+        old_reviewer: str | None,
+        new_value: str,
+        operator_profile_id: str,
+    ) -> None:
+        old_value = " → ".join([x for x in (old_name, old_reviewer) if x]) or old_profile_id
+        self.db.conn.execute(
+            "UPDATE entries SET profile_id = ? WHERE id = ?",
+            (new_profile_id, entry_id),
+        )
+        self._log_history(entry_id, "报账人", old_value, new_value, operator_profile_id)
+        self._touch(entry_id)
+        self.recompute_status(entry_id, commit=False)
+
     def set_profile(self, entry_id: str, new_profile_id: str, operator_profile_id: str = "") -> dict:
         """修改条目归属的报账人。"""
         row = self.db.conn.execute(
@@ -1554,12 +1573,12 @@ class EntryRepo:
         old_profile_id = row["profile_id"] or ""
         if new_profile_id == old_profile_id:
             return self.get(entry_id)
-        old_value = " → ".join([x for x in (row["old_name"], row["old_reviewer"]) if x]) or old_profile_id
         new_value = " → ".join([x for x in (prof["name"], prof["reviewer"]) if x]) or new_profile_id
-        self.db.conn.execute("UPDATE entries SET profile_id = ? WHERE id = ?", (new_profile_id, entry_id))
-        self._log_history(entry_id, "报账人", old_value, new_value, operator_profile_id)
-        self._touch(entry_id)
-        self.db.conn.commit()
+        with self.db.transaction():
+            self._apply_profile_change(
+                entry_id, new_profile_id, old_profile_id,
+                row["old_name"], row["old_reviewer"], new_value, operator_profile_id,
+            )
         return self.get(entry_id)
 
     def set_profiles(
@@ -1578,30 +1597,25 @@ class EntryRepo:
         changed = 0
         seen: set[str] = set()
         new_value = " → ".join([x for x in (prof["name"], prof["reviewer"]) if x]) or new_profile_id
-        for entry_id in (entry_ids or []):
-            if not entry_id or entry_id in seen:
-                continue
-            seen.add(entry_id)
-            row = self.db.conn.execute(
-                """SELECT e.profile_id, old_p.name AS old_name, old_p.reviewer AS old_reviewer
-                     FROM entries e
-                     LEFT JOIN profiles old_p ON old_p.id = e.profile_id
-                    WHERE e.id = ?""",
-                (entry_id,),
-            ).fetchone()
-            if row is None or row["profile_id"] == new_profile_id:
-                continue
-            old_value = " → ".join(
-                [x for x in (row["old_name"], row["old_reviewer"]) if x]
-            ) or (row["profile_id"] or "")
-            self.db.conn.execute(
-                "UPDATE entries SET profile_id = ? WHERE id = ?",
-                (new_profile_id, entry_id),
-            )
-            self._log_history(entry_id, "报账人", old_value, new_value, operator_profile_id)
-            self._touch(entry_id)
-            changed += 1
-        self.db.conn.commit()
+        with self.db.transaction():
+            for entry_id in (entry_ids or []):
+                if not entry_id or entry_id in seen:
+                    continue
+                seen.add(entry_id)
+                row = self.db.conn.execute(
+                    """SELECT e.profile_id, old_p.name AS old_name, old_p.reviewer AS old_reviewer
+                         FROM entries e
+                         LEFT JOIN profiles old_p ON old_p.id = e.profile_id
+                        WHERE e.id = ?""",
+                    (entry_id,),
+                ).fetchone()
+                if row is None or row["profile_id"] == new_profile_id:
+                    continue
+                self._apply_profile_change(
+                    entry_id, new_profile_id, row["profile_id"] or "",
+                    row["old_name"], row["old_reviewer"], new_value, operator_profile_id,
+                )
+                changed += 1
         return changed
 
     def _log_history(self, entry_id, field, old_value, new_value, profile_id) -> None:

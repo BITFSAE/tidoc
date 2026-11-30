@@ -45,7 +45,7 @@ const context = vm.createContext({
   taskProgress: () => ({close() {}}),
   refreshEntries: async () => {refreshed++;}, loadBatches: async () => {}, loadProfiles: async () => {},
   mkBtn: (textContent, _style, onclick) => ({...el(), textContent, onclick}),
-  modal(options) {dialog = {...options, close() {this.closed = true;}}; return dialog;},
+  modal(options) {dialog = {...options, close() {if (this.closed) return; this.closed = true; options.onClose?.();}}; return dialog;},
   Api: {
     hubSettings: async () => settings,
     hubBatchLinks: async () => ({batches: links}),
@@ -125,6 +125,135 @@ assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /共�
 links.batch.state = 'conflict';
 await run('HubUI.refreshState()');
 assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /待核对/);
+""")
+
+
+def test_batch_leave_retry_keeps_completed_withdrawals_and_reports_partial_failure():
+    run_hub(r"""
+context.State.entries = ['a', 'b'].map(id => ({id, seller: id, batches: [{id: 'source'}],
+  hub: {remote_entry_id: 'remote-' + id, space_id: 'old', server_url: 'http://local.test', review_state: 'submitted'}}));
+context.State.batches.push({id: 'target', name: '下一批'});
+links = {target: {space_id: 'next', server_url: 'http://local.test', user_id: 'member'}};
+await run('HubUI.refreshState()');
+let fail = true;
+context.Api.hubWithdrawEntry = async (id) => {
+  calls.push(['withdraw', id]);
+  if (id === 'b' && fail) { fail = false; throw new Error('连接中断'); }
+};
+const pending = run("HubUI.confirmAndWithdrawBeforeBatchLeave(['a', 'b'], 'target')");
+await flush();
+assert.match(dialog.body.innerHTML, /移到「下一批」/);
+assert.match(dialog.body.innerHTML, /需同步目标批次/);
+await dialog.footer[1].onclick();
+assert.equal(dialog.closed, undefined);
+assert.match(dialog.body.querySelector('#hubLeaveWithdrawStatus').textContent, /已撤回 1\/2 条，本地条目尚未移动/);
+await dialog.footer[1].onclick();
+assert.equal(await pending, true);
+assert.deepEqual(calls.filter(c => Array.isArray(c) && c[0] === 'withdraw'),
+  [['withdraw', 'a'], ['withdraw', 'b'], ['withdraw', 'b']]);
+""")
+
+
+def test_sync_destination_must_match_current_server_and_account():
+    run_hub(r"""
+await run('HubUI.refreshState()');
+assert.equal(run("HubUI.canSyncBatch({id:'batch',shared_batch:{space_id:'s',server_url:'http://other',user_id:'member'}})"), false);
+assert.equal(run("HubUI.canSyncBatch({id:'batch',shared_batch:{space_id:'s',server_url:'http://local.test',user_id:'other'}})"), false);
+assert.equal(run("HubUI.canSyncBatch({id:'batch',shared_batch:{space_id:'s',server_url:'http://local.test',user_id:'member'}})"), true);
+""")
+
+
+def test_destination_preflight_rejects_closed_archived_and_unreachable_targets():
+    run_hub(r"""
+links = {batch: {space_id:'nov', server_url:'http://local.test', user_id:'member'}};
+await run('HubUI.refreshState()');
+context.Api.hubListSpaces = async () => ({spaces:[{id:'nov',status:'closed'}]});
+assert.equal(await run("HubUI.validateBatchDestination('batch')"), false);
+assert.match(notices.at(-1), /已截止/);
+settings.role = 'admin';
+await run('HubUI.refreshState()');
+assert.equal(await run("HubUI.validateBatchDestination('batch')"), true);
+context.Api.hubListSpaces = async () => ({spaces:[{id:'nov',status:'archived'}]});
+assert.equal(await run("HubUI.validateBatchDestination('batch')"), false);
+context.Api.hubListSpaces = async () => { throw new Error('网络中断'); };
+assert.equal(await run("HubUI.validateBatchDestination('batch')"), false);
+assert.match(notices.at(-1), /条目尚未移动/);
+""")
+
+
+def test_moving_to_shared_destination_syncs_only_after_move_and_honors_opt_out():
+    run_selection(r"""
+(async () => {
+  const calls = [];
+  let currentDialog, destinationBody;
+  const options = ['', 'local', 'shared'].map(id => {
+    const node = makeNode(); node.dataset.batchDestination = id; return node;
+  });
+  const nodes = new Map();
+  document.createElement = () => {
+    const body = makeNode();
+    body.querySelectorAll = () => options;
+    body.querySelector = selector => {
+      if (selector === '[data-batch-destination].is-selected') return options.find(o => o.classList.contains('is-selected'));
+      if (!nodes.has(selector)) nodes.set(selector, {...makeNode(), checked: true});
+      return nodes.get(selector);
+    };
+    destinationBody = body;
+    return body;
+  };
+  mkBtn = (text, _style, onclick) => ({...makeNode(), textContent: text, onclick});
+  modal = opts => (currentDialog = {...opts, close() {}});
+  toast = () => {};
+  loadBatches = async () => {};
+  refreshEntries = async () => {};
+  State.batchFilter = 'local';
+  focusBatch = async () => {};
+  State.batches = [{id:'local', name:'本地待办'}, {id:'shared', name:'团队待办', shared_batch:{space_id:'s'}}];
+  HubUI = {
+    batchInfo: b => b?.shared_batch,
+    canSyncBatch: b => b?.id === 'shared',
+    confirmAndWithdrawBeforeBatchLeave: async () => {calls.push('withdraw'); return true;},
+    syncBatch: async b => {calls.push(['sync', b.id]);},
+  };
+  globalThis.Api = {
+    batchesOfEntry: async () => [{id:'local'}],
+    setEntriesBatch: async (ids, target) => calls.push(['move', ...ids, target]),
+  };
+  await addSelectionToBatch(['e1']);
+  assert.match(destinationBody.innerHTML, /共享批次/);
+  assert.match(destinationBody.innerHTML, /本地批次/);
+  options[2].onclick();
+  assert.equal(nodes.get('#batchDestinationSync').hidden, false);
+  await currentDialog.footer[2].onclick();
+  assert.deepEqual(calls, ['withdraw', ['move','e1','shared'], ['sync','shared']]);
+  calls.length = 0;
+  await addSelectionToBatch(['e2']);
+  options[2].onclick();
+  nodes.get('#batchSyncAfterMove').checked = false;
+  await currentDialog.footer[2].onclick();
+  assert.deepEqual(calls, ['withdraw', ['move','e2','shared']]);
+  calls.length = 0;
+  HubUI.confirmAndWithdrawBeforeBatchLeave = async () => false;
+  await addSelectionToBatch(['e3']);
+  options[2].onclick();
+  await currentDialog.footer[2].onclick();
+  assert.deepEqual(calls, []);
+  // Changing options while the destination check is pending must not start another move.
+  let release;
+  HubUI.validateBatchDestination = () => new Promise(resolve => {release = resolve;});
+  HubUI.confirmAndWithdrawBeforeBatchLeave = async () => true;
+  await addSelectionToBatch(['e4']);
+  options[2].onclick();
+  const pending = currentDialog.footer[2].onclick();
+  assert.equal(currentDialog.guard(), false);
+  options[1].onclick();
+  await currentDialog.footer[2].onclick();
+  assert.deepEqual(calls, []);
+  release(true);
+  await pending;
+  assert.deepEqual(calls, [['move', 'e4', 'shared']]);
+  assert.equal(currentDialog.guard(), true);
+})().catch(error => {console.error(error); process.exitCode = 1;});
 """)
 
 
@@ -445,10 +574,10 @@ mpSel.value = 'unbind';
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['initMembers', {p1: 'unbind'}]));
 
-// 3. Edit user role reveals revocation warning and calls hubUpdateUser.
+// 3. Edit user role keeps revocation warning hidden on promotion and shows it only on demotion.
 context.Api.hubUpdateUser = async (uid, fields) => {
   calls.push(['updateUser', uid, fields]);
-  return {user: {id: uid, name: fields.name, role: fields.role}, credentials_revoked: true};
+  return {user: {id: uid, name: fields.name, role: fields.role}, credentials_revoked: fields.role === 'member'};
 };
 run(`HubUI.openEditUserDialog({id: 'u2', name: '赵敏', reviewer: '队长', role: 'member'})`);
 const roleSel = dialog.body.querySelector('#hubEditUserRole');
@@ -457,12 +586,40 @@ const toggleCalls = [];
 warnEl.classList = {toggle(name, force) { toggleCalls.push([name, force]); }};
 roleSel.value = 'admin';
 roleSel.onchange();
-assert.deepEqual(toggleCalls.at(-1), ['hidden', false]);
+assert.deepEqual(toggleCalls.at(-1), ['hidden', true]);
 dialog.body.querySelector('#hubEditUserName').value = '赵敏改';
 dialog.body.querySelector('#hubEditUserReviewer').value = '新队长';
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['updateUser', 'u2', {name: '赵敏改', reviewer: '新队长', role: 'admin'}]));
+assert.match(notices.at(-1), /已保存「赵敏改」/);
+
+run(`HubUI.openEditUserDialog({id: 'u3', name: '张无忌', reviewer: '', role: 'admin'})`);
+const demoteSel = dialog.body.querySelector('#hubEditUserRole');
+const demoteWarn = dialog.body.querySelector('#hubRoleChangeWarn');
+const demoteToggles = [];
+demoteWarn.classList = {toggle(name, force) { demoteToggles.push([name, force]); }};
+demoteSel.value = 'member';
+demoteSel.onchange();
+assert.deepEqual(demoteToggles.at(-1), ['hidden', false]);
+dialog.body.querySelector('#hubEditUserName').value = '张无忌';
+await dialog.footer[1].onclick();
 assert.match(notices.at(-1), /撤销原登录码与会话/);
+
+// 4. Opening Hub settings as a recently promoted member auto-refreshes role to admin.
+settings = {connected: true, server_url: 'http://local.test', user_id: 'u2', name: '赵敏', role: 'member'};
+await run('HubUI.refreshState()');
+assert.equal(run('HubUI.isAdmin()'), false);
+context.Api.hubListInvites = async () => ({invites: []});
+context.Api.hubListUsers = async () => ({users: []});
+context.Api.hubRefreshMe = async () => {
+  settings = {...settings, role: 'admin'};
+  // Background synchronization already updated SQLite, so the API sees no role delta.
+  return {hub: settings, role_changed: false, name_changed: false};
+};
+await run('HubUI.openSettings()');
+await flush();
+assert.equal(run('HubUI.isAdmin()'), true);
+assert.match(dialog.body.innerHTML, /id="hubAdminPanel"/);
 """)
 
 
@@ -1027,6 +1184,21 @@ assert.equal(context.__onDoneCount, 1);
 assert.equal(context.__pushBtn.textContent, '上传更新');
 assert.equal(context.__pushBtn.disabled, false);
 assert.match(notices.at(-1), /已上传更新/);
+
+// A withdrawn entry uses its current shared batch; local-only entries stay withdrawn.
+links.next = {space_id: 'dec', space_name: '十二月', server_url:'http://local.test', user_id:'m1'};
+await run('HubUI.refreshState()');
+context.__movedEntry = {id:'moved', batches:[{id:'next'}],
+  hub:{remote_entry_id:'old',server_url:'http://local.test',space_id:'nov',review_state:'withdrawn'}};
+pushedCalls.length = 0;
+assert.equal(await run('HubUI.pushEntryUpdate(__movedEntry)'), true);
+assert.equal(pushedCalls[0][1], 'dec');
+assert.equal(pushedCalls[1][1], 'dec');
+assert.doesNotMatch(run('HubUI.detailBannerHtml(__movedEntry)'), /data-hub-detail-push/);
+context.__movedEntry.batches = [];
+pushedCalls.length = 0;
+assert.equal(await run('HubUI.pushEntryUpdate(__movedEntry)'), false);
+assert.equal(pushedCalls.length, 0);
 
 // Conflict during direct push opens conflict merge prompt instead of silently failing.
 context.Api.hubPushEntries = async () => ({conflicts: [{entry_id: 'e1', error: '远端有新版本'}]});

@@ -301,3 +301,165 @@ def test_entry_material_roles_hide_injected_roles_the_package_does_not_declare(t
     details=api.scheme_details(scheme['id'])['data']
     assert details['definition']['declared_materials']==['invoice']
     api.db.close()
+
+
+def test_set_profile_and_set_profiles_recompute_status_and_batch_stats(tmp_path, monkeypatch):
+    api = setup_api(tmp_path / 'data')
+    scheme = api.scheme_details()['data']
+    updated = api.update_scheme(
+        scheme['id'],
+        scheme['current_revision_id'],
+        {
+            'material_requirements': {
+                'payment_screenshot': False,
+                'physical_image': False,
+                'inspection_pdf': False,
+                'paid_amount': False,
+            },
+            'settings': {'profile.reviewer_required': True},
+        },
+    )
+    assert updated['ok'], updated
+    with_rev = api.create_profile('有审核人', '王老师')['data']
+    no_rev = api.profiles.create('无审核人', '')
+    xml = tmp_path / 'inv.xml'
+    xml.write_text('<root><EIid>INV-1</EIid><TotalTax-includedAmount>10.00</TotalTax-includedAmount></root>', 'utf-8')
+    e1 = api.create_entry(with_rev['id'], xml_path=str(xml))['data']['id']
+    xml2 = tmp_path / 'inv2.xml'
+    xml2.write_text('<root><EIid>INV-2</EIid><TotalTax-includedAmount>20.00</TotalTax-includedAmount></root>', 'utf-8')
+    e2 = api.create_entry(with_rev['id'], xml_path=str(xml2))['data']['id']
+    batch = api.batches.create('审核人统计测试', entry_ids=[e1, e2])
+
+    assert {row['id'] for row in api.entries.list(status='complete')} == {e1, e2}
+    assert api.batches.get(batch['id'])['stats']['incomplete'] == 0
+
+    switched = api.entries.set_profile(e1, no_rev['id'])
+    assert switched['status'] == 'partial'
+    assert {row['id'] for row in api.entries.list(status='partial')} == {e1}
+    assert {row['id'] for row in api.entries.list(status='complete')} == {e2}
+    assert api.batches.get(batch['id'])['stats']['incomplete'] == 1
+
+    restored = api.entries.set_profile(e1, with_rev['id'])
+    assert restored['status'] == 'complete'
+    assert api.batches.get(batch['id'])['stats']['incomplete'] == 0
+
+    assert api.entries.set_profiles([e1, e2], no_rev['id']) == 2
+    assert {row['id'] for row in api.entries.list(status='partial')} == {e1, e2}
+    assert api.batches.get(batch['id'])['stats']['incomplete'] == 2
+
+    # 事务失败时必须整体回滚，不能只改一部分条目的归属或状态。
+    original_recompute = api.entries.recompute_status
+    calls = 0
+
+    def fail_on_second(entry_id, *, commit=True):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError('重算失败')
+        return original_recompute(entry_id, commit=commit)
+
+    monkeypatch.setattr(api.entries, 'recompute_status', fail_on_second)
+    with pytest.raises(RuntimeError, match='重算失败'):
+        api.entries.set_profiles([e1, e2], with_rev['id'])
+    assert api.entries.get(e1)['profile_id'] == no_rev['id']
+    assert api.entries.get(e1)['status'] == 'partial'
+    assert api.batches.get(batch['id'])['stats']['incomplete'] == 2
+
+    monkeypatch.setattr(api.entries, 'recompute_status', original_recompute)
+    assert api.entries.set_profiles([e1, e2], with_rev['id']) == 2
+    assert {row['id'] for row in api.entries.list(status='complete')} == {e1, e2}
+    assert api.batches.get(batch['id'])['stats']['incomplete'] == 0
+    api.db.close()
+
+
+def test_attachment_update_enforces_reclassify_rules_audit_and_rollback(tmp_path, monkeypatch):
+    import shutil
+    from PIL import Image
+    from pypdf import PdfWriter
+
+    source = tmp_path / 'lab-lock'
+    shutil.copytree(Path(__file__).resolve().parents[1] / 'examples/adapters/lab', source)
+    materials_path = source / 'materials.json'
+    materials = json.loads(materials_path.read_text('utf-8'))
+    for role in materials['roles']:
+        if role['id'] == 'physical_image':
+            role['reclassifiable'] = False
+    materials_path.write_text(json.dumps(materials, ensure_ascii=False), 'utf-8')
+
+    api = setup_api(tmp_path / 'data')
+    preview = api.inspect_adapter(str(source))
+    assert preview['ok'], preview
+    scheme = api.install_adapter((preview.get('data') or preview)['preview_id'])['data']
+    api.set_default_scheme(scheme['id'])
+    claimant = api.create_profile('虚构人员', '审核人')['data']
+    inv_pdf = tmp_path / 'invoice.pdf'
+    writer = PdfWriter()
+    writer.add_blank_page(300, 300)
+    writer.write(inv_pdf)
+    eid = api.entries.create(
+        claimant['id'],
+        parsed=ParsedInvoice(total=Decimal('100.00'), source='pdf', invoice_no='UPD-1'),
+        scheme_id=scheme['id'],
+        scheme_revision_id=scheme['current_revision_id'],
+    )
+    inv_att = api.attachments.add(eid, inv_pdf, 'invoice_pdf')
+
+    # 1) invoice 角色不可通过 update 修改 type
+    res = api.update_attachment(inv_att['id'], {'type': 'other'})
+    assert res['ok'] is False and '发票材料不能改为其他角色' in res['error']
+    assert api.attachments.get(inv_att['id'])['type'] == 'invoice_pdf'
+    assert api.entries.get(eid)['extension_history'] == []
+
+    # 2) reclassifiable=False 的材料不可通过 update 修改 type
+    img1 = tmp_path / 'phys.png'
+    Image.new('RGB', (40, 40), 'white').save(img1)
+    locked_att = api.attachments.add(eid, img1, 'physical_image')
+    with pytest.raises(ValueError, match='方案不允许调整此材料的角色'):
+        api.attachments.update(locked_att['id'], att_type='other')
+    assert api.attachments.get(locked_att['id'])['type'] == 'physical_image'
+    assert api.entries.get(eid)['extension_history'] == []
+
+    # 3) 允许重分类的材料通过 update 修改 type：只写一条 material 审计历史
+    img2 = tmp_path / 'misc.png'
+    Image.new('RGB', (40, 40), 'blue').save(img2)
+    other_att = api.attachments.add(eid, img2, 'other')
+    old_file = Path(other_att['abs_path'])
+    updated = api.update_attachment(other_att['id'], {'type': 'payment_screenshot'})
+    assert updated['ok'], updated
+    assert updated['data']['type'] == 'payment_screenshot'
+    assert updated['data']['role_id'] == 'payment_screenshot'
+    history = [h for h in api.entries.get(eid)['extension_history'] if h['kind'] == 'material']
+    assert len(history) == 1
+    assert history[0]['field_id'] == other_att['id']
+    assert json.loads(history[0]['old_value_json'])['role_id'] == 'other'
+    assert json.loads(history[0]['new_value_json']) == {'role_id': 'payment_screenshot'}
+
+    # 4) 同时换文件与类型时若审计/写库失败，文件与数据库和历史全部回滚
+    img3 = tmp_path / 'replace.png'
+    Image.new('RGB', (40, 40), 'green').save(img3)
+    before_att = api.attachments.get(other_att['id'])
+    before_bytes = Path(before_att['abs_path']).read_bytes()
+
+    from tidoc.db.extensions import ExtensionRepo
+    monkeypatch.setattr(
+        ExtensionRepo,
+        'record_history',
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError('审计写入失败')),
+    )
+    with pytest.raises(RuntimeError, match='审计写入失败'):
+        api.attachments.update(other_att['id'], att_type='other', src_path=img3)
+    after_fail = api.attachments.get(other_att['id'])
+    assert after_fail['type'] == 'payment_screenshot'
+    assert after_fail['stored_path'] == before_att['stored_path']
+    assert Path(after_fail['abs_path']).read_bytes() == before_bytes
+    assert [p for p in Path(after_fail['abs_path']).parent.iterdir() if p.is_file() and '附件_' in p.name] == []
+    assert len([h for h in api.entries.get(eid)['extension_history'] if h['kind'] == 'material']) == 1
+
+    # 恢复后正常同时换文件与类型：只多写一条审计历史，旧文件清理
+    monkeypatch.undo()
+    replaced = api.attachments.update(other_att['id'], att_type='other', src_path=img3)
+    assert replaced['type'] == 'other' and replaced['role_id'] == 'other'
+    assert not Path(before_att['abs_path']).exists()
+    assert Path(replaced['abs_path']).read_bytes() == img3.read_bytes()
+    assert len([h for h in api.entries.get(eid)['extension_history'] if h['kind'] == 'material']) == 2
+    api.db.close()

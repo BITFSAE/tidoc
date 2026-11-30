@@ -233,7 +233,7 @@ class PaymentAiApi:
         message = vision.result_message(result) if result else vision.current_message(value.get('message', ''))
         self.attachments.set_recognition(att['id'], version or self._payment_ai_version(), status, amount,
                                          value.get('error') or message)
-        self.entries.refresh_payment_check(entry_id)
+        self._refresh_payment_ai_check(entry_id)
         return amount
 
     def _settle_paid_from_payment_ai(self, entry_id) -> str:
@@ -253,7 +253,7 @@ class PaymentAiApi:
         if paid and _same_money(paid, amount):
             return ""
         self.entries.update_field(entry_id, "paid_amount", amount, "", value_source=VALUE_SOURCE_PAYMENT_AI)
-        self.entries.refresh_payment_check(entry_id)
+        self._refresh_payment_ai_check(entry_id)
         return amount
 
     def _payment_ai_entry_summary(self, entry_id, applied=""):
@@ -288,7 +288,6 @@ class PaymentAiApi:
             raise ValueError("还有付款截图没有识别出金额，无法采用合计。")
         self.entries.update_field(entry_id, "paid_amount", overview["recognized_total"], "",
                                   value_source=VALUE_SOURCE_PAYMENT_AI)
-        self.entries.recompute_status(entry_id)
         self._refresh_payment_ai_check(entry_id)
         return self.entries.get(entry_id)
 

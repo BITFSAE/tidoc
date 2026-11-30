@@ -155,6 +155,30 @@ const HubUI = (() => {
     return batchLinks[batch.id] || batch.shared_batch || null;
   }
 
+  function canSyncBatch(batch) {
+    const shared = batchInfo(batch);
+    return !!(state.connected && shared
+      && (!shared.server_url || shared.server_url === state.server_url)
+      && (!shared.user_id || shared.user_id === state.user_id));
+  }
+
+  async function validateBatchDestination(batchId) {
+    const batch = State.batches?.find((item) => item.id === batchId);
+    if (!batch || !canSyncBatch(batch)) return true;
+    const shared = batchInfo(batch);
+    const epoch = sessionEpoch;
+    try {
+      const spaces = (await Api.hubListSpaces(true)).spaces || [];
+      if (epoch !== sessionEpoch) { toast('共享区账号已切换，请重新选择目标批次', 'err'); return false; }
+      const space = spaces.find((item) => item.id === shared.space_id);
+      if (!space || space.status === 'archived' || (space.status === 'closed' && !isAdmin())) {
+        toast(!space ? '目标共享批次已不可用，请重新选择' : `目标共享批次${space.status === 'archived' ? '已归档' : '已截止'}，请选择其他批次`, 'err');
+        return false;
+      }
+      return true;
+    } catch (e) { toast(`无法核对目标共享批次，条目尚未移动：${e.message}`, 'err'); return false; }
+  }
+
   function batchIndicatorHtml(batch) {
     const shared = batchInfo(batch);
     if (!shared) return '';
@@ -510,6 +534,11 @@ const HubUI = (() => {
       const prevExpanded = expandedReportBatchId ? batchLinks[expandedReportBatchId] : null;
       const result = await Api.hubSyncTick();
       if (epoch !== sessionEpoch || !state.connected) return;
+      if (result.role && result.role !== state.role) {
+        state.role = result.role;
+        applyVisibility();
+        renderBatchBar();
+      }
       batchLinks = result.batches || {};
       const receiveStatus = typeof $ === 'function' ? $('#hubReceiveStatus') : null;
       if (receiveStatus) receiveStatus.textContent = result.discovery_error || '';
@@ -612,6 +641,7 @@ const HubUI = (() => {
         <p class="hub-inline-note">打开软件时自动同步；冲突需核对。</p>
         ${otherCount > 0 ? `<div class="hub-batch-other-space">
           <span class="hub-inline-note">有 ${otherCount} 条仍关联其他共享批次${esc(otherNames)}，不会自动上传到当前批次。</span>
+          <span class="hub-inline-note">已上传的条目请先在条目菜单中撤回，再解除旧关联。</span>
           <button type="button" class="btn small ghost" id="hubDetachOtherSpaceBtn">解除旧关联并同步</button>
         </div>` : ''}`;
       const toggle = body.querySelector('#hubBatchAutoSync');
@@ -740,7 +770,7 @@ const HubUI = (() => {
     const label = REVIEW_LABELS[hub.review_state] || hub.review_state || '已同步';
     const canApprove = canQuickApprove(entry);
     const canRevert = canRevertReview(entry);
-    const canPush = state.connected && (hub.review_state !== 'locked' || isAdmin());
+    const canPush = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
     const canReview = isAdmin() && hub.review_state !== 'withdrawn';
     const canWithdraw = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
     const localName = entry.profile_name || State.profiles?.find(p => p.id === entry.profile_id)?.name || '';
@@ -774,20 +804,20 @@ const HubUI = (() => {
       for (const b of entry.batches) {
         if (!b?.id) continue;
         const shared = batchInfo(b);
-        if (shared && shared.space_id) return { batch: b, shared };
+        if (shared && shared.space_id && canSyncBatch(b)) return { batch: b, shared };
       }
       return null;
     }
     const active = activeBatchObject();
     if (active) {
       const shared = batchInfo(active);
-      if (shared && shared.space_id) return { batch: active, shared };
+      if (shared && shared.space_id && canSyncBatch(active)) return { batch: active, shared };
     }
     return null;
   }
 
   function detailHeaderAction(entry, onChanged) {
-    if (!state.connected || matchesCurrentHub(entry?.hub) || typeof document === 'undefined' || !document.createElement) return null;
+    if (!state.connected || (matchesCurrentHub(entry?.hub) && entry.hub.review_state !== 'withdrawn') || typeof document === 'undefined' || !document.createElement) return null;
     const target = entrySharedBatch(entry);
     if (!target) return null;
     const button = document.createElement('button');
@@ -1040,7 +1070,7 @@ const HubUI = (() => {
           <input id="hubNewSpaceName" aria-label="共享批次名称" placeholder="共享批次名称"/>
           <input id="hubNewSpaceDesc" aria-label="共享批次说明" placeholder="说明（可选）"/>
           <button type="button" class="btn small" id="hubCreateSpaceBtn">新建批次</button>
-        </div>` : ''}`;
+        </div><label class="hub-inline-check"><input id="hubCreateJoinLocal" type="checkbox" checked/>创建后加入本机批次栏</label>` : ''}`;
 
       body.querySelector('#hubShowArchived').onchange = (ev) => {
         includeArchived = ev.target.checked;
@@ -1071,18 +1101,27 @@ const HubUI = (() => {
           const desc = body.querySelector('#hubNewSpaceDesc').value.trim();
           if (!name) { toast('请填写共享批次名称', 'err'); return; }
           createBtn.disabled = true;
+          let created;
           try {
-            await Api.hubCreateSpace(name, desc);
+            created = (await Api.hubCreateSpace(name, desc)).space;
+            if (body.querySelector('#hubCreateJoinLocal').checked && created?.id) {
+              await Api.hubLinkBatch('', created.id, false);
+              await refreshState();
+              await loadBatches();
+            }
             toast(`已创建共享批次「${name}」`, 'ok');
             await loadSpaces();
-          } catch (e) { toast(e.message, 'err'); }
+          } catch (e) {
+            toast(created ? `共享批次已创建，加入本机未完成：${e.message}。可点击「加入本机」继续。` : e.message, 'err');
+            if (created) await loadSpaces();
+          }
           finally { createBtn.disabled = false; }
         };
       }
     };
 
     const loadSpaces = async () => {
-      body.innerHTML = '<div class="hint">正在读取共享批次…</div>';
+      body.innerHTML = '<p class="hub-inline-note">正在读取共享批次…</p>';
       try {
         const res = await Api.hubListSpaces(includeArchived);
         spaces = res.spaces || [];
@@ -1195,10 +1234,10 @@ const HubUI = (() => {
   async function pushEntryUpdate(entry, opts = {}) {
     if (!entry?.id) return false;
     const hub = entry.hub;
-    if (matchesCurrentHub(hub) && hub?.space_id) {
+    if (matchesCurrentHub(hub) && hub?.space_id && hub.review_state !== 'withdrawn') {
       return pushSingleEntryToSpace(entry.id, hub.space_id, hub.space_name || '', {
         ...opts,
-        isUpdate: hub.review_state !== 'withdrawn',
+        isUpdate: true,
       });
     }
     const target = entrySharedBatch(entry);
@@ -1212,7 +1251,7 @@ const HubUI = (() => {
     return false;
   }
 
-  async function confirmAndWithdrawBeforeBatchLeave(entryIds, targetBatchId = '') {
+  async function confirmAndWithdrawBeforeBatchLeave(entryIds, targetBatchId = '', options = {}) {
     const ids = [...new Set((entryIds || []).filter(Boolean))];
     if (!ids.length) return true;
     const entryMap = new Map((typeof State !== 'undefined' && Array.isArray(State.entries) ? State.entries : []).map((e) => [e.id, e]));
@@ -1247,13 +1286,18 @@ const HubUI = (() => {
       toast('部分条目关联了其他共享服务器，请切换到对应账号后再移出', 'err');
       return false;
     }
-    if (!isAdmin() && leavingShared.some(({ entry }) => entry.hub.review_state === 'locked')) {
-      toast('包含「已审核」锁定的条目，不能移出共享批次；请先联系管理员恢复待审核', 'err');
+    const locked = leavingShared.filter(({ entry }) => entry.hub.review_state === 'locked');
+    if (!isAdmin() && locked.length) {
+      const names = locked.slice(0, 2).map(({ entry }) => entry.invoice_no || entry.seller || '未命名条目').join('、');
+      toast(`有 ${locked.length} 条已审核锁定（${names}），不能移出共享批次；请先联系管理员恢复待审核`, 'err');
       return false;
     }
 
     const hasLockedAdmin = isAdmin() && leavingShared.some(({ entry }) => entry.hub.review_state === 'locked');
-    const actionLabel = nextBatchId ? '移到其他批次' : '移出当前批次';
+    const targetBatch = State.batches?.find((batch) => batch.id === nextBatchId);
+    const targetShared = targetBatch && batchInfo(targetBatch);
+    const actionLabel = options.actionLabel || (targetBatch ? `移到「${targetBatch.name}」` : '移出当前批次');
+    const confirmLabel = options.confirmLabel || (nextBatchId ? '撤回并移动' : '撤回并移出');
     const previewNames = leavingShared.slice(0, 5).map(({ entry }) => {
       const title = [entry.seller, entry.invoice_no].filter(Boolean).join(' · ') || '未命名条目';
       const space = entry.hub?.space_name ? `（${entry.hub.space_name}）` : '';
@@ -1264,6 +1308,7 @@ const HubUI = (() => {
     return await new Promise((resolve) => {
       let settled = false;
       let busy = false;
+      const withdrawnIds = new Set();
       const done = (val) => {
         if (settled) return;
         settled = true;
@@ -1271,7 +1316,8 @@ const HubUI = (() => {
       };
       const body = el('div', 'hub-push-dialog');
       body.innerHTML = `
-        <p>以下 <b>${leavingShared.length}</b> 条已上传到共享区，${actionLabel}后将同时从原共享批次撤回（其他人将不再看到）。</p>
+        <p>以下 <b>${leavingShared.length}</b> 条已上传到共享区，${esc(actionLabel)}后将同时从原共享批次撤回（其他人将不再看到）。</p>
+        ${targetShared ? '<p class="hub-inline-note">移入目标批次后，需同步目标批次才会向团队提供这些条目。</p>' : ''}
         ${hasLockedAdmin ? '<p class="hub-inline-note">其中包含「已审核」条目，管理员撤回后将一并解除锁定。</p>' : ''}
         <ul class="diagnostic-list">${previewNames}${extraCount}</ul>
         <div id="hubLeaveWithdrawStatus" role="status"></div>`;
@@ -1281,31 +1327,29 @@ const HubUI = (() => {
         m.close();
         done(false);
       });
-      const confirmBtn = mkBtn(nextBatchId ? '撤回并移动' : '撤回并移出', 'primary', async () => {
+      const confirmBtn = mkBtn(confirmLabel, 'primary', async () => {
         if (busy) return;
         busy = true;
         cancelBtn.disabled = true;
         confirmBtn.disabled = true;
         confirmBtn.textContent = '撤回中…';
-        let withdrawnAny = false;
         try {
           for (const [index, { entry }] of leavingShared.entries()) {
+            if (withdrawnIds.has(entry.id)) continue;
             statusEl.textContent = `正在从共享区撤回第 ${index + 1} / ${leavingShared.length} 条…`;
             await Api.hubWithdrawEntry(entry.id);
-            withdrawnAny = true;
+            withdrawnIds.add(entry.id);
           }
           await refreshState();
-          m.close();
           done(true);
+          m.close();
         } catch (e) {
-          if (withdrawnAny) {
-            try { await refreshState(); } catch (_) {}
-          }
+          try { await refreshState(); await refreshEntries(); } catch (_) {}
           busy = false;
           cancelBtn.disabled = false;
           confirmBtn.disabled = false;
-          confirmBtn.textContent = nextBatchId ? '撤回并移动' : '撤回并移出';
-          statusEl.textContent = e?.message || '从共享区撤回失败，未移动条目';
+          confirmBtn.textContent = withdrawnIds.size ? '继续撤回并移动' : confirmLabel;
+          statusEl.textContent = `已撤回 ${withdrawnIds.size}/${leavingShared.length} 条，本地条目尚未移动。${e?.message || '撤回失败'}；可重试继续。`;
           toast(statusEl.textContent, 'err');
         }
       });
@@ -1969,6 +2013,9 @@ const HubUI = (() => {
       else await refreshEntries();
       toast(res.message || '已撤回', 'ok');
     } catch (e) {
+      if (['revision_conflict', 'entry_locked'].includes(e.code)) {
+        try { await refreshState(); await refreshEntries(); } catch (_) {}
+      }
       toast(e.message, 'err');
     }
   }
@@ -1976,21 +2023,12 @@ const HubUI = (() => {
   async function exportMemberAccounts() {
     try {
       const result = await Api.hubExportMemberAccounts();
-      const body = el('div', '', `<p>已导出 ${Number(result.count)} 个团队账号。表格含个人登录码、人员编号、姓名、角色与状态（仅本机保存了明文码时才能导出，不会自动重置）。</p>
-        ${result.missing_codes ? `<p class="hub-inline-note">有 ${Number(result.missing_codes)} 个启用账号的登录码未保存在本机。请从生成或重置登录码的电脑导出，或在成员管理中重置。</p>` : ''}`);
+      const body = el('div', '', `<p>已导出 ${Number(result.count)} 个团队账号。表格含个人登录码、人员编号、姓名、角色与状态。管理员换电脑也可查看或导出。</p>
+        ${result.missing_codes ? `<p class="hub-inline-note">有 ${Number(result.missing_codes)} 个账号尚未生成登录码，或旧码尚未补存。具体原因见表格「说明」列。</p>` : ''}`);
       let dialog;
       dialog = modal({title: '账号表格已导出', body,
         footer: [mkBtn('关闭', 'ghost', () => dialog.close()), mkBtn('打开表格', 'primary', () => Api.openPath(result.path))]});
     } catch (e) { toast(e.message, 'err'); }
-  }
-
-  function showMemberCode(name, code, role = 'member') {
-    const isAdminCode = role === 'admin';
-    const body = el('div', '', `<p>${esc(name)}的${isAdminCode ? '管理员' : '个人'}登录码</p><p class="mono hub-member-code">${esc(code)}</p>
-      <p class="hub-inline-note">换电脑和新增批次继续使用此码；明文仅保存在当前管理员本机。</p>`);
-    let dialog;
-    dialog = modal({title: isAdminCode ? '管理员登录码' : '个人登录码', body,
-      footer: [mkBtn('关闭', 'ghost', () => dialog.close()), mkBtn('导出账号表格', 'primary', () => exportMemberAccounts())]});
   }
 
   async function copySecretText(text, label = '个人登录码') {
@@ -2172,11 +2210,12 @@ const HubUI = (() => {
         </select>
         ${isSelf ? '<p class="hub-inline-note">当前正在使用的管理员账号不能自行降级。</p>' : ''}
       </div>
-      <p class="hub-inline-note hidden" id="hubRoleChangeWarn">变更角色后，该账号原有的登录码和旧设备会话会立即失效；升级为管理员后请为其重新生成管理员登录码。</p>`;
+      <p class="hub-inline-note hidden" id="hubRoleChangeWarn">降级为队员后，该账号原有的登录码、访问令牌和旧设备会话会立即失效，请为其重新生成登录码。</p>`;
     const roleSelect = body.querySelector('#hubEditUserRole');
     const warnEl = body.querySelector('#hubRoleChangeWarn');
     roleSelect.onchange = () => {
-      warnEl.classList.toggle('hidden', roleSelect.value === user.role);
+      const isDemotion = user.role === 'admin' && roleSelect.value !== 'admin';
+      warnEl.classList.toggle('hidden', !isDemotion);
     };
     let busy = false;
     let d;
@@ -2543,7 +2582,7 @@ const HubUI = (() => {
             return `<span class="hub-inline-note">本机旧码已失效（已在其他电脑重置）</span>
               <button type="button" class="link-btn" data-reset-member-code="${esc(u.id)}">重置登录码</button>`;
           }
-          return `<span class="hub-inline-note">已在其他电脑生成，当前电脑未保存明文</span>
+          return `<span class="hub-inline-note">旧版登录码尚未补存，可在原电脑打开成员列表补存，或在此重置</span>
             <button type="button" class="link-btn" data-reset-member-code="${esc(u.id)}">重置登录码</button>`;
         };
 
@@ -2561,7 +2600,7 @@ const HubUI = (() => {
             <div class="hub-member-code-row">${renderUserCodeHtml(u)}</div>
           </div>
           <div class="hub-inline-btns hub-member-actions">
-            <button type="button" class="btn small ghost hub-member-more-btn" data-user-more="${esc(u.id)}" title="编辑、重置登录码、停用或删除" aria-label="更多操作（${esc(u.name)}）">${uiIcon('moreHorizontal', 14) || '⋯'}</button>
+            <button type="button" class="btn small ghost hub-member-more-btn" data-user-more="${esc(u.id)}" title="编辑、重置登录码、停用或删除" aria-label="管理${esc(u.name)}的账号" aria-haspopup="menu">管理 ${uiIcon('chevronDown', 12)}</button>
           </div>`;
         };
 
@@ -2573,7 +2612,9 @@ const HubUI = (() => {
               <button type="button" class="btn small ghost" id="hubSyncRoster">同步团队成员到本机</button>
               <button type="button" class="btn small ghost" id="hubExportMembers">导出账号表格</button>
             </div>
-            <p class="hub-inline-note">每人一个长期账号；仅本机保存了明文码时才能直接复制或导出，换电脑不会静默重置或找回旧码。</p>
+            <p class="hub-inline-note">${usrRes.supports_shared_login_codes === false
+              ? '当前服务器为旧版，登录码仍从本机读取；升级团队服务器后可跨电脑查看和导出。'
+              : '每人一个长期账号；管理员在任意电脑均可查看、复制或导出登录码，换电脑无需重置。'}</p>
           </details>
           <details class="detail-section minor-section" data-hub-section="spaces" ${uiPrefs.openSections.has('spaces') ? 'open' : ''}>
             <summary>共享批次（${spaces.length}）</summary>
@@ -2855,13 +2896,32 @@ const HubUI = (() => {
       body,
       footer: [mkBtn('关闭', 'ghost', () => m.close())],
     });
-    if (state.connected) await renderConnected();
+    if (state.connected) {
+      await renderConnected();
+      if (typeof Api.hubRefreshMe === 'function') {
+        const reqEpoch = sessionEpoch;
+        const reqIdentity = syncIdentity;
+        Api.hubRefreshMe().then(async (res) => {
+          const modalOpen = m.mask ? m.mask.isConnected : !m.closed;
+          if (reqEpoch !== sessionEpoch || reqIdentity !== syncIdentity || !modalOpen || !state.connected) return;
+          const prevRole = state.role, prevName = state.name;
+          if (res?.hub) state = { ...state, ...res.hub };
+          if (res?.role_changed || res?.name_changed || state.role !== prevRole || state.name !== prevName) {
+            applyVisibility();
+            renderBatchBar();
+            await renderConnected();
+          }
+        }).catch(() => {});
+      }
+    }
     else renderDisconnected();
   }
 
   return {
     isConnected,
     batchInfo,
+    canSyncBatch,
+    validateBatchDestination,
     batchIndicatorHtml,
     renderBatchBar,
     syncFromBatches,

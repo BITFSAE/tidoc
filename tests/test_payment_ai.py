@@ -547,3 +547,32 @@ def test_balance_is_only_for_official_deepseek_and_parses_amounts(api, monkeypat
     assert api.payment_ai_settings()['data']['balance_supported']
     api.save_payment_ai_settings({'provider': 'qwen', **ai.PRESETS['qwen']})
     assert not api.payment_ai_balance()['ok'] and len(sent) == 1
+
+
+def test_save_payment_ai_result_respects_disabled_auto_switch_and_preserves_manual_paid(api, monkeypatch, tmp_path):
+    enable_payment_ai(api)
+    assert api.save_payment_ai_settings({'enabled': False})['ok']
+    person = api.create_profile('测试人员', '测试审核人')['data']
+    eid = api.entries.create(person['id'], parsed=ParsedInvoice(total=Decimal('43.20')))
+    img_a = image(tmp_path, 'a.png', 'white')
+    img_b = image(tmp_path, 'b.png', 'blue')
+    att_a = api.add_attachment(eid, str(img_a), 'payment_screenshot')['data']
+    api.add_attachment(eid, str(img_b), 'payment_screenshot')
+    assert '尚未按当前规则识别' not in api.entries.get(eid)['check_message']
+
+    # 关闭自动识别后直接保存一张截图结果，不应把另一张未识别截图当成自动识别提醒。
+    api._save_payment_ai_result(eid, att_a, payment_result('43.20'))
+    assert '尚未按当前规则识别' not in api.entries.get(eid)['check_message']
+    assert api.attachments.get(att_a['id'])['recognition_status'] == 'recognized'
+
+    # 重新开启自动识别时，人工修改过的实付不被自动识别覆盖，但识别结论和差额提醒仍保留。
+    assert api.save_payment_ai_settings({'enabled': True})['ok']
+    api.update_field(eid, 'paid_amount', '30.00', person['id'])
+    img_c = image(tmp_path, 'c.png', 'red')
+    monkeypatch.setattr(api, '_payment_ai_cached', lambda _p: payment_result('43.20'))
+    att_c = api.add_attachment(eid, str(img_c), 'payment_screenshot')['data']
+    entry = api.entries.get(eid)
+    assert att_c['recognition_status'] == 'recognized'
+    assert entry['fields']['paid_amount']['current'] == '30.00'
+    assert entry['fields']['paid_amount']['value_source'] == 'manual'
+    assert '尚未按当前规则识别' in entry['check_message']

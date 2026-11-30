@@ -189,11 +189,12 @@ def test_personal_code_survives_new_batches_renames_and_two_computers(env):
         assert reset["data"]["login_code"] in z.read("xl/worksheets/sheet1.xml").decode()
     # Codes reset elsewhere must not be exported from a stale local cache.
     db = env["hub"].server.db
-    db.reset_member_code(db.authenticate(env["admin_token"]), uid)
+    latest_code = db.reset_member_code(db.authenticate(env["admin_token"]), uid)["login_code"]
     stale_export = admin.hub_export_member_accounts()
-    assert stale_export["ok"] and stale_export["data"]["missing_codes"] == 1
+    assert stale_export["ok"] and stale_export["data"]["missing_codes"] == 0
     with zipfile.ZipFile(stale_export["data"]["path"]) as z:
         assert reset["data"]["login_code"] not in z.read("xl/worksheets/sheet1.xml").decode()
+        assert latest_code in z.read("xl/worksheets/sheet1.xml").decode()
 
 
 def test_auto_receive_preserves_existing_archived_local_entries(env):
@@ -243,7 +244,8 @@ def test_member_account_ambiguity_permissions_atomicity_and_migration(tmp_path):
     with pytest.raises(HubDbError):
         db.login_member("同名队员", "wrong")
     assert "login_code_hash" not in json.dumps(db.list_users())
-    assert code not in path.read_bytes().decode("latin1")
+    assert code not in json.dumps(db.list_users())
+    assert next(u for u in db.list_users(admin) if u["id"] == first["id"])["login_code"] == code
     retry_profiles = [{"id": "retry", "name": "重试成员", "user_id": "new"}]
     first_try = db.initialize_members(admin, retry_profiles, apply=True, operation_id="same-request")
     again = db.initialize_members(admin, retry_profiles, apply=True, operation_id="same-request")
@@ -270,6 +272,7 @@ def test_member_account_ambiguity_permissions_atomicity_and_migration(tmp_path):
     db = HubDB(path)
     assert db.authenticate(token)["id"] == admin["id"]
     assert db.login_member("同名队员", code)[0]["id"] == first["id"]
+    assert next(u for u in db.list_users(admin) if u["id"] == first["id"])["login_code"] == code
     db.update_user(admin, first["id"], disabled=True)
     with pytest.raises(HubDbError):
         db.login_member("同名队员", code)
@@ -473,26 +476,49 @@ def test_admin_login_code_handover_role_promotion_guards_and_account_export(tmp_
     admin2_api = Api(data_root=tmp_path / "admin2")
     try:
         assert admin_api.hub_connect_token(base, hub.admin_token)["ok"]
+        team_space = hub.server.db.create_space("全队共享批次", created_by=hub.admin["id"])
+        hub.server.db.push_entry(
+            hub.admin,
+            team_space["id"],
+            {
+                "client_entry_id": "other-entry-1",
+                "owner_user_id": admin2["id"],
+                "owner_name": admin2["name"],
+                "invoice_no": "INV-OTHER-01",
+                "total": "88.00",
+                "title": "他人发票",
+                "payload": {"invoice_no": "INV-OTHER-01", "total": "88.00", "title": "他人发票"},
+                "snapshot_digest": "d" * 64,
+                "attachments": [],
+                "base_revision": 0,
+            },
+        )
 
-        # Promoting a member revokes previously issued member code & sessions so leaked member code cannot gain admin access.
+        # Member connects beforehand with auto-receive enabled, then gets promoted.
+        assert admin2_api.hub_login(base, "普通队员", member_code, True)["ok"]
+        assert admin2_api.hub_settings()["data"]["role"] == "member"
+
+        # Promoting a member preserves their existing login code and active sessions.
         promo = admin_api.hub_update_user(member_u["id"], {"role": "admin"})
-        assert promo["ok"] and promo["data"]["credentials_revoked"] is True
-        assert _http_json(base + "/api/v1/me", token=member_tok)[0] == 401
-        assert _http_json(base + "/api/v1/me", token=member_login_tok)[0] == 401
-        assert _http_json(base + "/api/v1/login", "POST", {"name": "普通队员", "login_code": member_code})[0] == 401
+        assert promo["ok"] and promo["data"]["credentials_revoked"] is False
+        me_status, me_payload = _http_json(base + "/api/v1/me", token=member_login_tok)
+        assert me_status == 200 and me_payload["user"]["role"] == "admin"
+        relogin_st, relogin_body = _http_json(base + "/api/v1/login", "POST", {"name": "普通队员", "login_code": member_code})
+        assert relogin_st == 200 and relogin_body["user"]["role"] == "admin"
 
-        # Existing admin generates fresh admin code; new admin logs in via name + login_code.
-        new_code_res = admin_api.hub_reset_member_code(member_u["id"])
-        assert new_code_res["ok"] and new_code_res["data"]["user"]["has_login_code"] is True
-        admin_code = new_code_res["data"]["login_code"]
-        assert admin2_api.hub_login(base, "普通队员", admin_code, False)["ok"]
+        # Running member discovery on the promoted client refreshes role to admin and skips auto-creating team spaces.
+        admin2_api._hub_sync_manager()._run_member_discovery()
         assert admin2_api.hub_settings()["data"]["role"] == "admin"
+        assert admin2_api.hub_sync_tick()["data"]["role"] == "admin"
+        assert admin2_api.list_batches()["data"]["batches"] == []
 
-        # Resetting own admin code updates current session token while revoking old token.
+        # Existing session can still list spaces / reset own code; resetting revokes old token while keeping window alive.
+        assert admin2_api.hub_list_spaces()["ok"]
         old_admin2_tok = admin2_api._hub_token()
         self_reset = admin2_api.hub_reset_member_code(member_u["id"])
         assert self_reset["ok"] and admin2_api._hub_token() != old_admin2_tok
         assert _http_json(base + "/api/v1/me", token=old_admin2_tok)[0] == 401
+        assert _http_json(base + "/api/v1/login", "POST", {"name": "普通队员", "login_code": member_code})[0] == 401
         assert admin2_api.hub_refresh_me()["ok"]
 
         # Self-disable and self-demote guards + last-admin guard.
@@ -502,17 +528,25 @@ def test_admin_login_code_handover_role_promotion_guards_and_account_export(tmp_
         # Export while member_u still has admin2_api's login code (not saved on admin1) + admin2 lacks login code.
         exported = admin_api.hub_export_member_accounts()
         assert exported["ok"] and exported["data"]["count"] == 3
-        assert exported["data"]["missing_codes"] == 1  # member_u reset on admin2_api so admin_api lacks plaintext
+        assert exported["data"]["missing_codes"] == 0
         with zipfile.ZipFile(exported["data"]["path"]) as zf:
             xml_blob = "\n".join(
                 "".join(ET.fromstring(zf.read(name)).itertext())
                 for name in zf.namelist()
                 if name.endswith(".xml")
             )
-        assert "仅本机保存了明文码时才能导出" in xml_blob
+        assert self_reset["data"]["login_code"] in xml_blob
+        assert member_code not in xml_blob
         assert "管理员" in xml_blob and hub.admin["id"] in xml_blob
 
-        assert admin_api.hub_update_user(member_u["id"], {"role": "member"})["ok"]
+        # Demotion still revokes prior tokens, sessions and login codes.
+        demote_token = admin2_api._hub_token()
+        demote = admin_api.hub_update_user(member_u["id"], {"role": "member"})
+        assert demote["ok"] and demote["data"]["credentials_revoked"] is True
+        assert _http_json(base + "/api/v1/me", token=demote_token)[0] == 401
+        assert _http_json(base + "/api/v1/me", token=member_tok)[0] == 401
+        assert _http_json(base + "/api/v1/login", "POST", {"name": "普通队员", "login_code": self_reset["data"]["login_code"]})[0] == 401
+
         assert admin_api.hub_update_user(admin2["id"], {"role": "member"})["ok"]
         assert not admin_api.hub_update_user(hub.admin["id"], {"disabled": True})["ok"]
     finally:

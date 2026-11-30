@@ -1511,6 +1511,42 @@ class HubBatchSyncManager:
         if updated_meta:
             _write_batch_links(conn, links, commit=True)
 
+    def on_entry_withdrawn(self, conn, server_url: str, user_id: str, entry_id: str) -> None:
+        """Invalidate other-batch warnings after the original shared record is withdrawn."""
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            links, pruned = _read_batch_links(conn)
+            changed = pruned
+            for bid, rec in links.items():
+                if rec.get("server_url") != server_url or rec.get("user_id") != user_id:
+                    continue
+                suppressed = dict(rec.get("suppressed_conflicts") or {})
+                has_warning = (suppressed.get(entry_id) or {}).get("reason") == "other_space"
+                if not has_warning and not rec.get("other_space_count"):
+                    continue
+                if has_warning:
+                    suppressed.pop(entry_id)
+                rec["suppressed_conflicts"] = suppressed
+                rec.pop("last_report", None)
+                count, names = _count_other_space_entries(conn, bid, server_url, str(rec.get("space_id") or ""))
+                rec.update(other_space_count=count, other_space_names=names, last_remote_version="")
+                if rec.get("last_state") == "partial":
+                    rec["last_state"] = "partial" if count else "manual"
+                    rec["last_message"] = _format_other_space_message(count, names) if count else "原共享条目已撤回，请同步上传"
+                changed = True
+                with self._lock:
+                    # A worker that read the old link must not restore its stale warnings.
+                    self._bump_batch_epoch_locked(bid)
+                    self._cache_invalidate_batch_locked(bid)
+                    rt = self._runtime.setdefault(bid, {})
+                    rt.pop("report", None)
+                    rt.update(state=rec.get("last_state"), message=rec.get("last_message"),
+                              other_space_count=count, other_space_names=names)
+            if changed:
+                _write_batch_links(conn, links, commit=False)
+        if changed:
+            self.bump_generation()
+
     # ------------------------------------------------------------------ Public / Bridge operations
     def batch_links(self, conn: sqlite3.Connection) -> dict:
         connected, cur_url, cur_uid, _tok, cur_role = _read_hub_credentials(conn)
@@ -1902,7 +1938,7 @@ class HubBatchSyncManager:
         detached_ids: list[str] = []
         if _has_hub_entry_links_table(conn):
             rows = conn.execute(
-                """SELECT h.entry_id
+                """SELECT h.entry_id, h.space_name, h.review_state
                      FROM batch_entries be
                      JOIN hub_entry_links h ON h.entry_id = be.entry_id
                     WHERE be.batch_id = ?
@@ -1911,6 +1947,17 @@ class HubBatchSyncManager:
                       AND h.space_id <> ?""",
                 (bid, cur_url, space_id),
             ).fetchall()
+            active_rows = [r for r in rows if str(r["review_state"] or "") != "withdrawn"]
+            if active_rows:
+                # Dropping the only local handle to a still-active shared record makes the
+                # entry impossible to withdraw later (and its invoice stays claimed on the
+                # server, so it can never be uploaded to the current shared batch either).
+                names = sorted({str(r["space_name"] or "").strip() for r in active_rows if str(r["space_name"] or "").strip()})
+                shown = "、".join(names[:2]) + ("等" if len(names) > 2 else "")
+                where = f"「{shown}」" if shown else "其他共享批次"
+                raise ValueError(
+                    f"有 {len(active_rows)} 条仍关联{where}且尚未撤回；请先在条目上撤回，再解除旧关联。"
+                )
             detached_ids = [str(r["entry_id"]) for r in rows]
             if detached_ids:
                 placeholders = ",".join("?" for _ in detached_ids)
@@ -2025,6 +2072,8 @@ class HubBatchSyncManager:
                 )
             gen = self._generation
         result = {"batches": batches_out, "generation": gen}
+        if connected:
+            result["role"] = cur_role
         if connected and cfg.get("auto_receive_batches"):
             result["discovery_error"] = self._discovery_error
         return result
@@ -2296,6 +2345,7 @@ class HubBatchSyncManager:
             client = self._get_worker_client(url, token)
             spaces = client.list_spaces(include_archived=False)
             new_batches = []
+            profile_sync_changed = False
             with worker_db.transaction():
                 live_cfg = json.loads(_meta_get(conn, HUB_CONFIG_META_KEY) or "{}")
                 with self._lock:
@@ -2303,6 +2353,17 @@ class HubBatchSyncManager:
                         return
                     if _read_hub_credentials(conn)[1:4] != (url, uid, token) or not live_cfg.get("auto_receive_batches"):
                         return
+                    sync_res = hub_sync.apply_remote_user_to_hub_config(
+                        conn,
+                        client.last_current_user,
+                        expected_url=url,
+                        expected_uid=uid,
+                        commit=False,
+                    )
+                    profile_sync_changed = bool(sync_res["changed"])
+                    effective_role = sync_res["role"] or role
+                    if effective_role != "member":
+                        spaces = []
                     links, _ = _read_batch_links(conn)
                     ignored = _receive_ignored(conn)
                     known = {rec.get("space_id"): bid for bid, rec in links.items() if rec.get("server_url") == url and rec.get("user_id") == uid}
@@ -2356,10 +2417,10 @@ class HubBatchSyncManager:
                 if epoch == self._account_epoch:
                     self._discovery_due_at = time.monotonic() + MEMBER_DISCOVERY_INTERVAL_SECONDS
                     self._discovery_error = ""
-                    if new_batches:
+                    if profile_sync_changed or new_batches:
                         self.bump_generation()
-                        for bid in new_batches:
-                            self._enqueue_locked(bid, manual=False)
+                    for bid in new_batches:
+                        self._enqueue_locked(bid, manual=False)
         finally:
             worker_db.close()
 
@@ -2537,6 +2598,36 @@ class HubBatchSyncManager:
 
         if cancel_check():
             return
+
+        remote_user = remote_state.get("current_user") or client.last_current_user
+        if (
+            isinstance(remote_user, dict)
+            and str(remote_user.get("id") or "") == user_id
+            and str(remote_user.get("role") or "") not in {"", user_role}
+        ):
+            role_sync_changed = False
+            worker_db, _adapters, _entries, _att, _batches_repo = self._open_worker_repos()
+            try:
+                conn = worker_db.conn
+                conn.execute("BEGIN IMMEDIATE")
+                if not cancel_check() and _read_hub_credentials(conn)[1:4] == (server_url, user_id, token):
+                    sync_res = hub_sync.apply_remote_user_to_hub_config(
+                        conn,
+                        remote_user,
+                        expected_url=server_url,
+                        expected_uid=user_id,
+                        commit=False,
+                    )
+                    if sync_res["role"]:
+                        user_role = sync_res["role"]
+                    role_sync_changed = bool(sync_res["changed"])
+                    conn.commit()
+                else:
+                    conn.rollback()
+            finally:
+                worker_db.close()
+            if role_sync_changed:
+                self.bump_generation()
 
         remote_space = remote_state.get("space") or {"id": space_id, "name": rec.get("space_name") or ""}
         remote_space_name = str(remote_space.get("name") or rec.get("space_name") or "")

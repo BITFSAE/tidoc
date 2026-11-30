@@ -645,3 +645,72 @@ def test_legacy_ocr_value_is_conservatively_restored(api, tmp_path):
     deleted = api.delete_attachment(attachment["id"])["data"]
 
     assert deleted["paid_amount_reset"] == {"reset": True, "value": "100.00"}
+
+
+def test_single_create_rejects_invalid_inspection_without_residual_data(api, tmp_path, monkeypatch):
+    import tidoc.engine
+    from pypdf import PdfWriter
+    from tidoc.services import folder_import
+
+    profile = api.create_profile("张三", "李老师")["data"]
+    batch = api.batches.create("导入回滚测试")
+    inv_pdf = tmp_path / "invoice.pdf"
+    inv_pdf.write_bytes(b"invoice")
+    monkeypatch.setattr(
+        tidoc.engine,
+        "parse_invoice_files",
+        lambda xml_path=None, pdf_path=None, **_kwargs: (
+            _parsed("26957000000168907686") if Path(pdf_path or "") == inv_pdf else ParsedInvoice()
+        ),
+    )
+    monkeypatch.setattr(tidoc.engine, "check_invoice", lambda *_args, **_kwargs: CheckResult("pass", ""))
+
+    # 1) 非 PDF 文件作为查验单
+    not_pdf = tmp_path / "note.txt"
+    not_pdf.write_text("not a pdf", encoding="utf-8")
+    res1 = api.create_entry(
+        profile["id"],
+        pdf_path=str(inv_pdf),
+        inspection_path=str(not_pdf),
+        batch_id=batch["id"],
+    )
+    assert res1["ok"] is False and "PDF" in res1["error"]
+    assert api.entries.list() == []
+    assert api.batches.get(batch["id"])["entry_ids"] == []
+    assert api.db.conn.execute("SELECT COUNT(*) FROM attachments").fetchone()[0] == 0
+    assert list(api.data_root.attachments_dir.iterdir()) == []
+
+    # 2) 空白/无法确认的 PDF 作为查验单
+    blank_pdf = tmp_path / "blank.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(300, 300)
+    writer.write(blank_pdf)
+    res2 = api.create_entry(
+        profile["id"],
+        pdf_path=str(inv_pdf),
+        inspection_path=str(blank_pdf),
+        batch_id=batch["id"],
+    )
+    assert res2["ok"] is False and "无法确认" in res2["error"]
+    assert api.entries.list() == []
+    assert api.db.conn.execute("SELECT COUNT(*) FROM attachments").fetchone()[0] == 0
+    assert list(api.data_root.attachments_dir.iterdir()) == []
+
+    # 3) 发票号码不匹配的查验单
+    mismatch_pdf = tmp_path / "other_inspection.pdf"
+    writer2 = PdfWriter()
+    writer2.add_blank_page(300, 300)
+    writer2.write(mismatch_pdf)
+    monkeypatch.setattr(folder_import, "classify_pdf_attachment_type", lambda _p: "inspection_pdf")
+    monkeypatch.setattr(folder_import, "extract_pdf_invoice_no", lambda _p: "26957000000999999999")
+    res3 = api.create_entry(
+        profile["id"],
+        pdf_path=str(inv_pdf),
+        inspection_path=str(mismatch_pdf),
+        batch_id=batch["id"],
+    )
+    assert res3["ok"] is False and "不属于当前条目" in res3["error"]
+    assert api.entries.list() == []
+    assert api.batches.get(batch["id"])["entry_ids"] == []
+    assert api.db.conn.execute("SELECT COUNT(*) FROM attachments").fetchone()[0] == 0
+    assert list(api.data_root.attachments_dir.iterdir()) == []

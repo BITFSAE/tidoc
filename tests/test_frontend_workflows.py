@@ -2,6 +2,149 @@
 from tests.test_selection_performance import run_selection
 
 
+def test_deleting_one_entry_clears_only_its_selection_and_anchor():
+    run_selection(r"""
+(async () => {
+  globalThis.confirm = () => true;
+  globalThis.Api = {deleteEntry: async () => ({})};
+  toast = () => {};
+  refreshEntries = async () => {};
+  State.selected = new Set(['entry-0', 'entry-1', 'filtered-out']);
+  State.lastSelectedId = 'entry-0';
+  await quickDelete({id:'entry-0'});
+  assert.deepEqual([...State.selected], ['entry-1', 'filtered-out']);
+  assert.equal(State.lastSelectedId, null);
+  Api.deleteEntry = async () => {throw new Error('删除失败');};
+  State.lastSelectedId = 'entry-1';
+  await quickDelete({id:'entry-1'});
+  assert.equal(State.selected.has('entry-1'), true);
+  assert.equal(State.lastSelectedId, 'entry-1');
+})().catch(e => {console.error(e); process.exitCode = 1;});
+""")
+
+
+def test_orthogonal_filters_keep_the_current_status_view_and_manual_check_resets_it():
+    run_selection(r"""
+document.querySelectorAll = () => [];
+document.addEventListener = () => {};
+setupGlobalDrop = () => {};
+setupClipboardUpload = () => {};
+syncFilterControlStates = () => {};
+updateQuickViewButtons = () => {};
+refreshEntries = async () => {};
+let hubRenders = 0;
+globalThis.HubUI = {renderBatchBar: () => {hubRenders++;}};
+bindEvents();
+State.quickView = 'warning';
+State.checkCategory = 'payment';
+for (const [id, value] of [['filterTag','待检查'], ['filterNotes','yes'], ['filterPaymentCount','none']]) {
+  document.querySelector('#' + id).value = value;
+  document.querySelector('#' + id).onchange();
+  assert.equal(State.quickView, 'warning');
+  assert.equal(State.checkCategory, 'payment');
+}
+assert.equal(State.tagFilter, '待检查');
+assert.equal(State.notesFilter, 'yes');
+assert.equal(State.paymentCountFilter, 'none');
+document.querySelector('#filterCheck').value = 'blocked';
+document.querySelector('#filterCheck').onchange();
+assert.equal(State.quickView, 'all');
+assert.equal(State.checkCategory, '');
+assert.equal(hubRenders, 1);
+""")
+
+
+def test_export_submission_is_single_and_keeps_files_reachable_after_partial_failure():
+    run_selection(r"""
+(async () => {
+  let dialog, finish;
+  const calls = [], results = [], notices = [], nodes = new Map();
+  const selected = ['bindle', 'excel'].map(id => ({dataset:{export:id},checked:true}));
+  document.createElement = () => ({...makeNode(),
+    querySelectorAll(selector) {
+      if (selector === '[data-export]:checked') return selected.filter(n => n.checked);
+      if (selector === '[data-export]') return selected;
+      return [];
+    },
+    querySelector(selector) {
+      if (selector.startsWith('[data-export="')) return selected.find(n => selector.includes(n.dataset.export));
+      if (!nodes.has(selector)) nodes.set(selector, {...makeNode(),value:'示例文件',focus(){},select(){},closest(){return {};}});
+      return nodes.get(selector);
+    },
+  });
+  exportDefaultName = () => '示例导出';
+  taskProgress = () => ({update(){}, close(){}});
+  toast = message => notices.push(message);
+  showExportResult = outputs => results.push(outputs);
+  mkBtn = (text, cls, onclick) => ({...makeNode(),textContent:text,cls,onclick});
+  modal = opts => (dialog = {...opts,closed:false,foot:{querySelector:()=>opts.footer[1]},close(){this.closed=true;}});
+  globalThis.Api = {
+    previewBindleTransfer: async () => ({}),
+    exportBindle: async () => {calls.push('bindle'); return new Promise(resolve => {finish=resolve;});},
+    exportOverviewExcel: async () => {calls.push('excel'); throw new Error('示例：总览保存失败');},
+  };
+  await buildExportDialog(['entry-0'], {mask:{isConnected:true}});
+  const first = dialog.footer[1].onclick();
+  assert.equal(dialog.guard(), false);
+  assert.equal(dialog.footer[1].disabled, true);
+  await dialog.footer[1].onclick();
+  dialog.footer[0].onclick();
+  assert.equal(dialog.closed, false);
+  assert.deepEqual(calls, ['bindle']);
+  finish({path:'示例导出.tidoc'});
+  await first;
+  assert.deepEqual(calls, ['bindle','excel']);
+  assert.equal(results[0][0].path, '示例导出.tidoc');
+  assert.equal(selected[0].checked, false);
+  assert.equal(selected[1].checked, true);
+  assert.match(notices.at(-1), /总览保存失败/);
+  assert.equal(dialog.guard(), true);
+  assert.equal(dialog.body.inert, false);
+  assert.equal(dialog.footer[1].disabled, false);
+})().catch(e => {console.error(e); process.exitCode = 1;});
+""")
+
+
+def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
+    run_selection(r"""
+(async () => {
+  let dialog, installed = false, visibilityUpdates = 0;
+  const nodes = new Map(), install = {...makeNode(), dataset:{installComponent:'ocr'}};
+  document.createElement = () => ({...makeNode(),
+    querySelectorAll(selector) {return selector === '[data-install-component]' || selector === 'button' ? [install] : [];},
+    querySelector(selector) {
+      if (selector === '[data-download-core]' || selector === '[data-open-core]') return null;
+      if (!nodes.has(selector)) nodes.set(selector, makeNode());
+      return nodes.get(selector);
+    },
+  });
+  mkBtn = (text, cls, onclick) => ({...makeNode(), textContent:text, onclick});
+  modal = opts => (dialog = {...opts,mask:{isConnected:true},close(){this.mask.isConnected=false;}});
+  morphModalHeight = (_m, update) => update();
+  setUpdateNotice = () => {};
+  renderCoreUpdateAction = () => {};
+  toast = () => {};
+  applyOcrUiVisibility = () => {visibilityUpdates++;};
+  updateOcrSuggestBar = () => {};
+  globalThis.Api = {
+    appInfo: async () => ({version:'0.0.0'}),
+    cachedUpdateStatus: async () => ({}),
+    coreUpdateStatus: async () => ({}),
+    checkUpdates: async () => ({updates:[{component:'ocr',available:!installed,current_version:installed?'1.0.0':'',latest_version:'1.0.0'}]}),
+    installOcrComponent: async () => {installed=true; return {version:'1.0.0'};},
+    ocrComponentStatus: async () => ({available:installed, credentials_configured:true}),
+  };
+  State.ocrStatus = {available:false};
+  await openUpdateDialogImpl({mask:{isConnected:true},close(){}});
+  await install.onclick();
+  assert.equal(State.ocrStatus.available, true);
+  assert.equal(visibilityUpdates, 1);
+  assert.equal(dialog.mask.isConnected, true);
+  assert.match(dialog.body.innerHTML, /OCR 识别组件已安装/);
+})().catch(e => {console.error(e); process.exitCode = 1;});
+""")
+
+
 def test_ocr_suggestion_counts_only_invoices_without_cloud_results():
     run_selection(r"""
 const bar = document.querySelector('#ocrSuggestBar');

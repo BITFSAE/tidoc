@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -916,7 +917,8 @@ def test_pull_merge_does_not_swallow_unpushed_local_edits(env):
         client.close()
 
 
-def test_relink_batch_to_another_space_separates_other_space_and_allows_detach(env):
+@pytest.mark.parametrize("sync_before_withdraw", [False, True])
+def test_relink_batch_to_another_space_separates_other_space_and_allows_detach(env, sync_before_withdraw):
     base = env["base_url"]
     admin_api: Api = env["admin_api"]
     tmp = env["tmp_path"]
@@ -942,16 +944,39 @@ def test_relink_batch_to_another_space_separates_other_space_and_allows_detach(e
     assert relink["data"]["shared"]["other_space_count"] == 1
     assert relink["data"]["shared"]["conflict_count"] == 0
 
-    assert admin_api.hub_sync_batch(local_batch)["ok"]
-    info, _ = _wait_batch_settled(admin_api, local_batch)
-    assert info["state"] == "partial"
-    assert info["conflict_count"] == 0
-    assert info["other_space_count"] == 1
-    assert "批次一" in info["message"]
-    assert "锁定或冲突" not in info["message"]
+    if sync_before_withdraw:
+        assert admin_api.hub_sync_batch(local_batch)["ok"]
+        info, _ = _wait_batch_settled(admin_api, local_batch)
+        assert info["state"] == "partial"
+        assert info["conflict_count"] == 0
+        assert info["other_space_count"] == 1
+        assert "批次一" in info["message"]
+        assert "锁定或冲突" not in info["message"]
 
-    # Withdraw from space_1 first (or detach directly) then detach old link -> uploads cleanly to space_2
+    # Detaching an active link would lose the only local withdrawal handle and strand the invoice.
+    denied = admin_api.hub_detach_other_space_entries(local_batch)
+    assert not denied["ok"] and "尚未撤回" in denied["error"]
+    assert admin_api.entries.get(eid)["hub"]["space_id"] == space_1
+    manager = admin_api._hub_sync_manager()
+    previous_epoch = manager._batch_epoch(local_batch)
+    with manager._lock:
+        manager._runtime[local_batch]["running"] = True
+    # Withdraw from space_1 first, then detach the old link and upload cleanly to space_2.
     assert admin_api.hub_withdraw_entry(eid)["ok"]
+    with manager._lock:
+        assert manager._runtime[local_batch]["other_space_count"] == 0
+        manager._runtime[local_batch]["running"] = False
+    cleared = admin_api.hub_batch_links()["data"]["batches"][local_batch]
+    assert cleared["other_space_count"] == 0 and cleared["state"] == "manual"
+    records, _ = _read_batch_links(admin_api.db.conn)
+    assert eid not in records[local_batch].get("suppressed_conflicts", {})
+    # A worker prepared before withdrawal cannot restore the old occupancy warning.
+    assert not manager._commit_batch_meta(
+        local_batch, base, admin_api._hub_config()["user_id"], space_2,
+        account_epoch=manager._account_epoch, batch_epoch=previous_epoch,
+        force_manual=True, updates={"last_state": "partial", "other_space_count": 1},
+    )
+    assert admin_api.hub_batch_links()["data"]["batches"][local_batch]["other_space_count"] == 0
     detach = admin_api.hub_detach_other_space_entries(local_batch)
     assert detach["ok"]
     assert detach["data"]["detached"] == 1
@@ -962,6 +987,125 @@ def test_relink_batch_to_another_space_separates_other_space_and_allows_detach(e
     assert info2["state"] == "synced"
     assert info2["other_space_count"] == 0
     assert admin_api.entries.get(eid)["hub"]["space_id"] == space_2
+
+
+def test_withdraw_history_failure_rolls_back_shared_state_and_invoice_claim(env):
+    api = env["admin_api"]
+    assert api.hub_connect_token(env["base_url"], env["admin_token"])["ok"]
+    batch = api.create_batch("撤回回滚")["data"]["id"]
+    sid = api.hub_link_batch(batch, "", False)["data"]["shared"]["space_id"]
+    eid = api.entries.create(env["admin_pid"], parsed=ParsedInvoice(invoice_no="26999000000000900005", total="20.00"))
+    assert api.add_entries_to_batch(batch, [eid])["ok"]
+    assert api.hub_sync_batch(batch)["ok"]
+    _wait_batch_settled(api, batch)
+    link = api.entries.get(eid)["hub"]
+    db = env["hub"].server.db
+    actor = db.authenticate(env["admin_token"])
+    db.conn.execute("""CREATE TRIGGER fail_withdraw_history BEFORE INSERT ON entry_revisions
+                         WHEN NEW.action = 'withdraw' BEGIN SELECT RAISE(ABORT, 'history write failed'); END""")
+    db.conn.commit()
+    with pytest.raises(sqlite3.IntegrityError, match="history write failed"):
+        db.withdraw_entry(actor, sid, link["remote_entry_id"], base_revision=link["remote_revision"])
+    assert not db.conn.in_transaction
+    row = db.conn.execute("SELECT review_state, revision FROM space_entries WHERE id = ?", (link["remote_entry_id"],)).fetchone()
+    assert row["review_state"] == "submitted" and row["revision"] == link["remote_revision"]
+    assert db.conn.execute("SELECT 1 FROM invoice_registry WHERE entry_id = ?", (link["remote_entry_id"],)).fetchone()
+
+
+@pytest.mark.parametrize("move_method", ["set_entries_batch", "move_entries_between_batches", "add_entries_to_batch"])
+def test_partial_moves_local_shared_shared_local_preserve_materials_and_owner(env, move_method):
+    admin, member = env["admin_api"], env["member_a_api"]
+    assert admin.hub_connect_token(env["base_url"], env["admin_token"])["ok"]
+    invite = admin.hub_create_invite("member", 1)["data"]["invite"]["code"]
+    assert member.hub_join(env["base_url"], invite, "张队员", "李汇总")["ok"]
+    uid = member.hub_settings()["data"]["user_id"]
+    local = member.create_batch("本地整理")["data"]["id"]
+    spaces = [admin.hub_create_space(name)["data"]["space"]["id"] for name in ("共享第一批", "共享第二批")]
+    batches = [member.hub_link_batch("", sid, False)["data"]["batch_id"] for sid in spaces]
+    first, second = [member.entries.create(env["member_a_pid"], parsed=ParsedInvoice(invoice_no=number, total="50.00"))
+                     for number in ("26999000000000900001", "26999000000000900002")]
+    member.set_entries_batch([first, second], local)
+    material = member.attachments.add(first, _write_file(env["tmp_path"], "move.pdf", b"%PDF-1.4 fictional move material"), "invoice_pdf")
+    member.entries.update_field(first, "notes", "移动保留的说明", env["member_a_pid"])
+
+    def move(source, target):
+        if move_method == "move_entries_between_batches":
+            result = member.move_entries_between_batches(source, target, [first])
+        elif move_method == "add_entries_to_batch":
+            result = member.add_entries_to_batch(target, [first])
+        else:
+            result = member.set_entries_batch([first], target)
+        assert result["ok"], result
+
+    def sync(batch):
+        assert member.hub_sync_batch(batch)["ok"]
+        info, _ = _wait_batch_settled(member, batch)
+        assert info["state"] == "synced", info
+
+    move(local, batches[0])
+    assert member.batches.get(local)["entry_ids"] == [second]
+    sync(batches[0])
+    original_link = member.entries.get(first)["hub"]
+    assert original_link["owner_user_id"] == uid
+    # A second shared item must stay in its batch when the first item moves out.
+    companion = member.entries.create(env["member_a_pid"], parsed=ParsedInvoice(invoice_no="26999000000000900003", total="20.00"))
+    assert member.add_entries_to_batch(batches[0], [companion])["ok"]
+    sync(batches[0])
+    assert member.hub_withdraw_entry(first)["ok"]
+    move(batches[0], batches[1])
+    sync(batches[1])
+    target_link = member.entries.get(first)["hub"]
+    assert target_link["space_id"] == spaces[1] and target_link["owner_user_id"] == uid
+    assert member.batches.get(batches[0])["entry_ids"] == [companion]
+    old = member._hub_client().get_space_entry(spaces[0], original_link["remote_entry_id"])
+    assert old["review_state"] == "withdrawn"
+    assert member.hub_withdraw_entry(first)["ok"]
+    move(batches[1], local)
+    sync(batches[1])
+    sync(batches[0])
+    entry = member.entries.get(first)
+    assert entry["hub"]["review_state"] == "withdrawn"
+    assert entry["profile_id"] == env["member_a_pid"]
+    assert entry["fields"]["notes"]["current"] == "移动保留的说明"
+    assert entry["attachments"][0]["sha256"] == material["sha256"]
+    assert (member.data_root.attachments_dir / entry["attachments"][0]["stored_path"]).read_bytes() == b"%PDF-1.4 fictional move material"
+    assert set(member.batches.get(local)["entry_ids"]) == {first, second}
+    assert member.batches.get(batches[1])["entry_ids"] == []
+    assert len(member.entries.list()) == 3
+    assert member._hub_client().list_space_entries(spaces[1], include_withdrawn=False)["entries"] == []
+    remote_rows = member._hub_client().list_space_entries(spaces[1])["entries"]
+    assert len(remote_rows) == 1 and remote_rows[0]["review_state"] == "withdrawn"
+
+
+def test_withdraw_stale_review_requires_sync_and_refreshes_new_lock(env):
+    admin, member = env["admin_api"], env["member_a_api"]
+    assert admin.hub_connect_token(env["base_url"], env["admin_token"])["ok"]
+    invite = admin.hub_create_invite("member", 1)["data"]["invite"]["code"]
+    assert member.hub_join(env["base_url"], invite, "张队员", "李汇总")["ok"]
+    admin_batch = admin.create_batch("共享审核")["data"]["id"]
+    sid = admin.hub_link_batch(admin_batch, "", False)["data"]["shared"]["space_id"]
+    batch = member.hub_link_batch("", sid, False)["data"]["batch_id"]
+    eid = member.entries.create(env["member_a_pid"], parsed=ParsedInvoice(invoice_no="26999000000000900004", total="40.00"))
+    assert member.add_entries_to_batch(batch, [eid])["ok"]
+    assert member.hub_sync_batch(batch)["ok"]
+    _wait_batch_settled(member, batch)
+    assert admin.hub_sync_batch(admin_batch)["ok"]
+    _wait_batch_settled(admin, admin_batch)
+    admin_eid = admin.batches.get(admin_batch)["entry_ids"][0]
+    assert admin.hub_review_entry(admin_eid, "needs_fix", "补充材料", False)["ok"]
+    prior_version = member.entries.get(eid)["hub"]["remote_revision"]
+    rejected = member.hub_withdraw_entry(eid)
+    assert not rejected["ok"] and rejected["code"] == "revision_conflict"
+    assert "先同步原共享批次" in rejected["error"]
+    link = member.entries.get(eid)["hub"]
+    assert link["review_state"] == "needs_fix" and link["review_note"] == "补充材料"
+    assert link["remote_revision"] == prior_version
+    assert member._hub_client().get_space_entry(sid, link["remote_entry_id"])["review_state"] == "needs_fix"
+    assert admin.hub_review_entry(admin_eid, "locked", "", False)["ok"]
+    locked = member.hub_withdraw_entry(eid)
+    assert not locked["ok"] and locked["code"] == "entry_locked"
+    assert member.entries.get(eid)["hub"]["review_state"] == "locked"
+    assert member.batches.get(batch)["entry_ids"] == [eid]
 
 
 def test_suppressed_conflict_does_not_flicker_syncing_and_exposes_report(env):

@@ -142,7 +142,6 @@ const Api = (() => {
     reviewAllCheckLines: (ids, operatorProfileId) => call('review_all_check_lines', ids || [], operatorProfileId || ''),
     updateEntryProfile: (id, profileId, operatorProfileId) => call('update_entry_profile', id, profileId, operatorProfileId || ''),
     updateEntryProfiles: (ids, profileId, operatorProfileId) => call('update_entry_profiles', ids || [], profileId, operatorProfileId || ''),
-    setStatus: (id, status) => call('set_status', id, status),
     setMeta: (id, category, tags) => call('set_meta', id, category, tags),
     deleteEntry: (id) => call('delete_entry', id),
     deleteEntries: (ids) => call('delete_entries', ids),
@@ -189,7 +188,6 @@ const Api = (() => {
     cancelInvoiceVerificationBatch: (id) => call('cancel_invoice_verification_batch', id),
 
     printComponentStatus: () => call('print_component_status'),
-    buildPrints: (ids, options, name) => call('build_prints', ids, options || null, name || null),
     ocrComponentStatus: () => call('ocr_component_status'),
     saveOcrCredentials: (keyId, keySecret) => call('save_ocr_credentials', keyId, keySecret),
     clearOcrCredentials: () => call('clear_ocr_credentials'),

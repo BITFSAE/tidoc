@@ -140,6 +140,7 @@ SHOTS = [
 
 # 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
 INSPECT_SHOTS = [
+    Shot("detail-material-delete", scene="detail-material-delete", kind="dialog", expect_width=880, size=(1200, 1800)),
     *(Shot(f"detail-return-{mode}", scene=f"detail-return-{mode}", lossless=True)
       for mode in ("close", "next", "escape", "mask", "x", "refresh", "relist")),
     Shot("railway-groups", scene="railway-groups", size=(1200, 1000), lossless=True),
@@ -160,6 +161,11 @@ HUB_SHOTS = [
     Shot("hub-roster-sync-narrow", scene="hub-roster-sync", kind="dialog", size=(740, 1100), full_width=True),
     Shot("hub-member-management", scene="hub-member-management", kind="dialog", expect_width=880, size=(1200, 1100)),
     Shot("hub-member-management-narrow", scene="hub-member-management", kind="dialog", size=(740, 1100), full_width=True),
+    Shot("hub-member-management-dark", "dark", scene="hub-member-management", size=(1200, 1100)),
+    Shot("hub-batch-move", scene="hub-batch-move", kind="dialog", expect_width=680),
+    Shot("hub-batch-move-narrow", scene="hub-batch-move", kind="dialog", size=(740, 1100), full_width=True),
+    Shot("hub-batch-move-dark", "dark", scene="hub-batch-move"),
+    Shot("hub-new-batch", scene="hub-new-batch", kind="dialog", expect_width=680),
     Shot("hub-member-returned", scene="hub-member-returned", lossless=True),
     Shot("hub-member-returned-narrow", scene="hub-member-returned", size=(740, 1100), lossless=True),
     Shot("hub-admin-review", scene="hub-admin-review", lossless=True),

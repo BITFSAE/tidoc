@@ -702,3 +702,80 @@ def test_bundle_preview_does_not_report_skipped_extension_values_for_new_entries
     # 新条目没有本机条目可对应，预览不能提示「部分附加信息无法对应」。
     assert bindle_service._extension_merge_preview(None,None,incoming,"org.example.team")=={"eligible":[],"skipped":0}
     assert bindle_service._extension_merge_preview(None,None,{},"org.example.team")=={"eligible":[],"skipped":0}
+
+
+def test_import_without_scheme_preview_uses_requested_scheme_for_annotation_and_keeps_checks(tmp_path, monkeypatch):
+    from tidoc.api import Api
+
+    source, person, eid, path = _transfer_source(tmp_path)
+    target = Api(tmp_path / 'target-unpreviewed')
+    try:
+        scheme = target.adapters.get_scheme()
+        target.adapters.complete_adapter_setup(scheme['id'])
+        other_scheme = target.adapters.copy_scheme(scheme['id'], '另一套方案')
+        claimant = target.profiles.create(person['name'], '')
+
+        seen_targets = []
+        original_annotate = bindle_service._annotate_import_actions
+
+        def spy_annotate(entries_repo, inspected, *, adapter_service=None, target_scheme_id=None, archive_path=None):
+            seen_targets.append(target_scheme_id)
+            return original_annotate(
+                entries_repo,
+                inspected,
+                adapter_service=adapter_service,
+                target_scheme_id=target_scheme_id,
+                archive_path=archive_path,
+            )
+
+        monkeypatch.setattr(bindle_service, '_annotate_import_actions', spy_annotate)
+
+        # 1. Missing preview (inspected=None) + options.scheme_id
+        res = bindle_service.import_bindle(
+            target.entries,
+            target.attachments,
+            path,
+            claimant['id'],
+            options={'scheme_id': scheme['id']},
+            adapter_service=target.adapters,
+        )
+        assert res['imported'] == 1
+        assert seen_targets == [scheme['id']]
+        imported_entry = target.entries.get(res['entry_ids'][0])
+        assert imported_entry['scheme_id'] == scheme['id']
+
+        # 2. Preview inspected without scheme_id + options.scheme_id
+        untargeted_preview = bindle_service.inspect_bindle(
+            path, target.entries, adapter_service=target.adapters
+        )
+        assert untargeted_preview['target_scheme_id'] == ''
+        seen_targets.clear()
+        res2 = bindle_service.import_bindle(
+            target.entries,
+            target.attachments,
+            path,
+            claimant['id'],
+            options={'scheme_id': scheme['id']},
+            inspected=untargeted_preview,
+            adapter_service=target.adapters,
+        )
+        assert res2['updated'] == 0
+        assert seen_targets == [scheme['id']]
+
+        # 3. Preview inspected with a different scheme_id must still reject mismatch
+        targeted_preview = bindle_service.inspect_bindle(
+            path, target.entries, adapter_service=target.adapters, target_scheme_id=other_scheme['id']
+        )
+        with pytest.raises(ValueError, match='目标方案与预览不一致'):
+            bindle_service.import_bindle(
+                target.entries,
+                target.attachments,
+                path,
+                claimant['id'],
+                options={'scheme_id': scheme['id']},
+                inspected=targeted_preview,
+                adapter_service=target.adapters,
+            )
+    finally:
+        source.db.close()
+        target.db.close()

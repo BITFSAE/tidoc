@@ -122,6 +122,7 @@ class HubClient:
         self._supports_blob_batch = True
         self._supports_download_batch: bool | None = None
         self._supports_member_delete: bool | None = None
+        self.last_current_user: dict | None = None
         self._endpoint = urlsplit(self.base_url)
         self._ssl_ctx = ssl_context() if self._endpoint.scheme == "https" else None
         self._hub_pool: list[tuple[HTTPConnection, float]] = []
@@ -445,8 +446,17 @@ class HubClient:
             auth=False,
         )
 
+    def _record_current_user(self, res: dict | None) -> None:
+        user = res.get("current_user") if isinstance(res, dict) else None
+        if not isinstance(user, dict) and isinstance(res, dict):
+            user = res.get("user")
+        if isinstance(user, dict) and user.get("id") and user.get("role"):
+            self.last_current_user = dict(user)
+
     def me(self) -> dict:
-        return self._request_json("GET", "/api/v1/me")
+        res = self._request_json("GET", "/api/v1/me")
+        self._record_current_user(res)
+        return res
 
     def list_spaces(self, include_archived: bool = False) -> list[dict]:
         res = self._request_json(
@@ -454,6 +464,7 @@ class HubClient:
             "/api/v1/spaces",
             query={"include_archived": "1"} if include_archived else None,
         )
+        self._record_current_user(res)
         features = res.get("features") or []
         self._supports_blob_batch = "batch_blob_upload" in features
         if features:
@@ -560,9 +571,13 @@ class HubClient:
     def revoke_invite(self, code: str) -> None:
         self._request_json("POST", f"/api/v1/admin/invites/{code}/revoke", {})
 
-    def list_users(self) -> list[dict]:
-        res = self._request_json("GET", "/api/v1/admin/users")
+    def list_users(self, *, include_login_codes: bool = False) -> list[dict]:
+        res = self._request_json("GET", "/api/v1/admin/users",
+                                 query={"include_login_codes": "1"} if include_login_codes else None)
         return list(res.get("users") or [])
+
+    def store_member_codes(self, codes: list[dict]) -> dict:
+        return self._request_json("POST", "/api/v1/admin/login-codes", {"codes": codes})
 
     def update_user(self, user_id: str, **fields) -> dict:
         res = self._request_json("PATCH", f"/api/v1/admin/users/{user_id}", fields)
@@ -691,7 +706,9 @@ class HubClient:
         )
 
     def sync_state(self, space_id: str) -> dict:
-        return self._request_json("GET", f"/api/v1/spaces/{space_id}/sync-state")
+        res = self._request_json("GET", f"/api/v1/spaces/{space_id}/sync-state")
+        self._record_current_user(res)
+        return res
 
     def login_member(self, name: str, login_code: str) -> dict:
         return self._request_json("POST", "/api/v1/login", {"name": name, "login_code": login_code})
@@ -838,6 +855,72 @@ def _has_hub_member_links_table(conn) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def apply_remote_user_to_hub_config(
+    conn,
+    remote_user: dict | None,
+    *,
+    expected_url: str,
+    expected_uid: str,
+    config_meta_key: str = "tidoc.hub.config",
+    commit: bool = False,
+) -> dict:
+    """Sync latest server role/name/reviewer into local hub_config when the active account matches."""
+    empty = {
+        "changed": False,
+        "role_changed": False,
+        "name_changed": False,
+        "old_name": "",
+        "new_name": "",
+        "role": "",
+    }
+    if not isinstance(remote_user, dict):
+        return empty
+    new_uid = str(remote_user.get("id") or "")
+    new_role = str(remote_user.get("role") or "")
+    if not new_uid or not new_role or (expected_uid and new_uid != expected_uid):
+        return empty
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (config_meta_key,)).fetchone()
+    try:
+        cfg = json.loads(str(row["value"] or "")) if row and row["value"] else {}
+    except ValueError:
+        cfg = {}
+    if (
+        not isinstance(cfg, dict)
+        or str(cfg.get("server_url") or "").strip() != expected_url
+        or str(cfg.get("user_id") or "").strip() != expected_uid
+    ):
+        return empty
+    prev_name = str(cfg.get("name") or "")
+    prev_reviewer = str(cfg.get("reviewer") or "")
+    prev_role = str(cfg.get("role") or "")
+    next_name = str(remote_user.get("name") or prev_name)
+    next_reviewer = str(remote_user.get("reviewer") if remote_user.get("reviewer") is not None else prev_reviewer)
+    name_changed = bool(prev_name and next_name and prev_name != next_name)
+    role_changed = bool(prev_role and new_role and prev_role != new_role)
+    changed = (next_name != prev_name) or (next_reviewer != prev_reviewer) or (new_role != prev_role)
+    if changed:
+        cfg.update({
+            "user_id": new_uid,
+            "name": next_name,
+            "reviewer": next_reviewer,
+            "role": new_role,
+        })
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (config_meta_key, json.dumps(cfg, ensure_ascii=False)),
+        )
+        if commit:
+            conn.commit()
+    return {
+        "changed": changed,
+        "role_changed": role_changed,
+        "name_changed": name_changed,
+        "old_name": prev_name if name_changed else "",
+        "new_name": next_name,
+        "role": new_role,
+    }
 
 
 def list_member_links(conn, server_url: str) -> dict[str, dict]:

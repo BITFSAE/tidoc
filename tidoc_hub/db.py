@@ -361,10 +361,12 @@ class HubDB(MemberAccounts):
             "login_code_version": row["login_code_version"] if "login_code_version" in row.keys() else "",
         }
 
-    def list_users(self) -> list[dict]:
+    def list_users(self, actor: dict | None = None) -> list[dict]:
+        if actor is not None and actor["role"] != "admin":
+            raise HubDbError("仅管理员可以查看成员登录码。", status=403, code="forbidden")
         with self._lock:
             rows = self.conn.execute("SELECT * FROM users ORDER BY created_at DESC").fetchall()
-            return [self._public_user(r) for r in rows]
+            return [{**self._public_user(r), **({"login_code": r["login_code"]} if actor is not None else {})} for r in rows]
 
     def update_user(
         self,
@@ -423,12 +425,12 @@ class HubDB(MemberAccounts):
                     "UPDATE space_entries SET owner_name = ? WHERE owner_user_id = ?",
                     (new_name, user_id),
                 )
-            # Role changes invalidate prior sessions, tokens and login codes so a member promoted
-            # to admin cannot retain a previously exported/shared member credential or lab session.
-            if new_role != row["role"]:
+            # Demotion revokes prior sessions, tokens and login codes so a former admin cannot retain
+            # elevated credentials or sessions; promotion keeps existing login code and active sessions.
+            if row["role"] == "admin" and new_role != "admin":
                 self.conn.execute("DELETE FROM member_sessions WHERE user_id = ?", (user_id,))
                 self.conn.execute(
-                    "UPDATE users SET token_hash = ?, login_code_hash = '', login_code_version = '' WHERE id = ?",
+                    "UPDATE users SET token_hash = ?, login_code_hash = '', login_code_version = '', login_code = '' WHERE id = ?",
                     (_token_hash(secrets.token_urlsafe(32)), user_id),
                 )
             updated = self.conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -1488,7 +1490,8 @@ class HubDB(MemberAccounts):
 
     def withdraw_entry(self, actor: dict, space_id: str, entry_id: str, *, base_revision: int = 0) -> dict:
         now = _now_iso()
-        with self._lock:
+        with self._lock, self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
             row = self.conn.execute(
                 "SELECT * FROM space_entries WHERE id = ? AND space_id = ?",
                 (entry_id, space_id),

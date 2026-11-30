@@ -174,6 +174,29 @@ SHIM = """<script>(function () {
         until(function () { return document.querySelector("[data-hub-batch-mark]"); }, settle);
       });
     },
+    "hub-batch-move": function () {
+      hubReady(async function () {
+        await HubUI.refreshState();
+        await focusBatch(hubShot.batchId);
+        await addSelectionToBatch(hubShot.entryIds.slice(0, 2));
+        until(function () { return document.querySelector('[data-batch-destination]'); }, function () {
+          var target = State.batches.find(function (batch) { return batch.name === '12 月报账'; });
+          document.querySelector('[data-batch-destination="' + target.id + '"]').click();
+          settle();
+        });
+      });
+    },
+    "hub-new-batch": function () {
+      hubReady(async function () {
+        await HubUI.refreshState();
+        newBatchFlow([]);
+        until(function () { return document.querySelector('#bShared'); }, function () {
+          document.querySelector('#bName').value = '12 月报账';
+          document.querySelector('#bShared').checked = true;
+          settle();
+        });
+      });
+    },
     "hub-member-login": function () {
       until(function () { return State.profiles.length; }, async function () {
         await HubUI.openSettings();
@@ -394,6 +417,22 @@ SHIM = """<script>(function () {
         var page = document.querySelector(".scheme-page");
         return page && page.querySelectorAll(".settings-block").length > 2;
       }, settle);
+    },
+    "detail-material-delete": function () {
+      until(function () { return pickCard("螺丝刀套装"); }, async function (card) {
+        var id = card.dataset.entryId;
+        await Api.setRecognizedPaidAmount(id, '66.00');
+        var entry = await Api.getEntry(id);
+        var payment = entry.attachments.find(function (attachment) { return attachment.type === 'payment_screenshot'; });
+        if (!payment) throw new Error('截图场景缺少付款截图');
+        await openEntryDetail(id);
+        var remove = document.querySelector('[data-del-att="' + payment.id + '"]');
+        await remove.onclick();
+        until(function () {
+          var amount = document.querySelector('input[data-edit="paid_amount"]');
+          return amount && Number(amount.value) === 90 && !document.querySelector('[data-del-att="' + payment.id + '"]');
+        }, settle);
+      });
     },
     "card-actions": function () {
       until(function () { return pickCard("锂电池组"); }, function () {

@@ -46,6 +46,7 @@ from .entry_merge import (
     validate_entry_decisions,
     _payment_recognition_upgrades,
 )
+from .exports import _atomic_file
 from .inspection_pdf import cached_inspection_info, inspection_summary, read_inspection_pdf
 from .signing import MANIFEST_NAME, sign_bytes, sign_file, verify, verify_stream
 from .summary import build_summary
@@ -360,12 +361,11 @@ def export_bindle(
     out_path = Path(out_path)
     if out_path.suffix != ".tidoc":
         out_path = out_path.with_suffix(".tidoc")
+    if out_path.exists():
+        raise ValueError(f"导出目录已存在「{out_path.name}」，请修改文件名后重试。")
     profile_lookup = profile_lookup or {}
     adapter_service = _adapter_service(entries_repo, adapter_service)
 
-    serialized, signatures = [], {}
-    per_entry_transfer: dict[str,dict[str,bool]] = {}
-    referenced_profile_ids: set[str] = set()
     export_snapshots: list[tuple[str, dict]] = []
     try:
         batch_note_by_entry = {
@@ -376,140 +376,149 @@ def export_bindle(
         }
     except Exception:
         batch_note_by_entry = {}
-    with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for eid in entry_ids:
-            entry = entries_repo.get(eid)
-            if not entry:
-                continue
-            prof = profile_lookup.get(entry.get("profile_id"), {})
-            entry["_profile_name"] = prof.get("name", "")
-            entry["_reviewer"] = prof.get("reviewer", "")
-            entry["_batch_note"] = batch_note_by_entry.get(eid, "")
-            entry["_ocr_results"] = [
-                dict(row) for row in entries_repo.db.conn.execute(
-                    "SELECT * FROM ocr_results WHERE entry_id = ? ORDER BY id",
-                    (eid,),
-                ).fetchall()
+
+    def write_archive(temp_path: Path) -> None:
+        serialized, signatures = [], {}
+        per_entry_transfer: dict[str, dict[str, bool]] = {}
+        referenced_profile_ids: set[str] = set()
+        pending_snapshots: list[tuple[str, dict]] = []
+        with zipfile.ZipFile(temp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for eid in entry_ids:
+                entry = entries_repo.get(eid)
+                if not entry:
+                    continue
+                prof = profile_lookup.get(entry.get("profile_id"), {})
+                entry["_profile_name"] = prof.get("name", "")
+                entry["_reviewer"] = prof.get("reviewer", "")
+                entry["_batch_note"] = batch_note_by_entry.get(eid, "")
+                entry["_ocr_results"] = [
+                    dict(row) for row in entries_repo.db.conn.execute(
+                        "SELECT * FROM ocr_results WHERE entry_id = ? ORDER BY id",
+                        (eid,),
+                    ).fetchall()
+                ]
+                revision_id = str(entry.get("scheme_revision_id") or "")
+                definition, values, extension_history = _extension_records(adapter_service, eid, revision_id)
+                entry_include_notes=_resolve_bindle_flag(definition,'transfer.include_notes',include_notes)
+                entry_include_tags=_resolve_bindle_flag(definition,'transfer.include_tags',include_tags)
+                per_entry_transfer[eid]={'include_notes':entry_include_notes,'include_tags':entry_include_tags}
+                retained=entry.get('adapter_sources') or []
+                if definition and retained:
+                    from ..adapters.transfer import public_rule_projection
+                    retained=[source for source in retained if source.get('definition')!=public_rule_projection(definition)]
+                if definition:
+                    from ..adapters.transfer import (
+                        public_rule_projection, project_extension_data, revision_digest,
+                        role_id,
+                    )
+                    public_values, public_history = project_extension_data(
+                        definition, values, extension_history,
+                        include_ask_fields=include_ask_fields,
+                    )
+                    entry["_adapter"] = {
+                        "source_revision_id": revision_id,
+                        "source_revision_digest": revision_digest(definition),
+                        "definition": public_rule_projection(
+                            definition, include_ask_fields=include_ask_fields
+                        ),
+                        "extension_values": public_values,
+                        "extension_history": public_history,
+                    }
+                else:
+                    entry["_adapter"] = None
+                if retained:
+                    from ..adapters.transfer import public_rule_projection,project_extension_data
+                    projections=[]
+                    for source in retained:
+                        values,history=project_extension_data(source['definition'],source.get('extension_values',[]),source.get('extension_history',[]),include_ask_fields=include_ask_fields)
+                        projections.append({**source,'definition':public_rule_projection(source['definition'],include_ask_fields=include_ask_fields),'extension_values':values,'extension_history':history})
+                    if entry['_adapter'] is None:
+                        entry['_adapter']=projections[0]
+                        projections=projections[1:]
+                    entry['_adapter']['sources']=projections
+                for attachment in entry.get("attachments", []):
+                    if attachment.get("role_id"):
+                        continue
+                    attachment["role_id"] = {
+                        "invoice_pdf": "invoice", "invoice_xml": "invoice",
+                        "payment_screenshot": "payment_screenshot",
+                        "physical_image": "physical_image", "inspection_pdf": "inspection_pdf",
+                    }.get(attachment.get("type"), "other")
+                if entry.get("profile_id"):
+                    referenced_profile_ids.add(entry["profile_id"])
+                referenced_profile_ids.update(
+                    h.get("profile_id", "") for h in entry.get("history", [])
+                    if h.get("profile_id")
+                )
+                serialized_entry = _serialize_entry(
+                    entry,
+                    include_notes=entry_include_notes,
+                    include_tags=entry_include_tags,
+                )
+                snap = build_entry_snapshot(serialized_entry)
+                snap_hash = snapshot_digest(snap)
+                previous_ancestors = known_ancestors(entries_repo.db.conn, eid)
+                serialized_entry["exchange_ancestors"] = list(
+                    dict.fromkeys([snap_hash, *previous_ancestors])
+                )[:20]
+                pending_snapshots.append((eid, snap))
+                serialized.append(serialized_entry)
+                # 写附件文件，并对每个文件签名
+                for att in entry.get("attachments", []):
+                    abs_path = attachments_repo.data_root.attachments_dir / att["stored_path"]
+                    if not abs_path.exists():
+                        continue
+                    arcname = f"attachments/{att['stored_path']}"
+                    zf.write(abs_path, arcname)
+                    signatures[arcname] = sign_file(abs_path)
+
+            profiles = [
+                _serialize_profile(profile_lookup[profile_id])
+                for profile_id in referenced_profile_ids
+                if profile_id in profile_lookup
             ]
-            revision_id = str(entry.get("scheme_revision_id") or "")
-            definition, values, extension_history = _extension_records(adapter_service, eid, revision_id)
-            entry_include_notes=_resolve_bindle_flag(definition,'transfer.include_notes',include_notes)
-            entry_include_tags=_resolve_bindle_flag(definition,'transfer.include_tags',include_tags)
-            per_entry_transfer[eid]={'include_notes':entry_include_notes,'include_tags':entry_include_tags}
-            retained=entry.get('adapter_sources') or []
-            if definition and retained:
-                from ..adapters.transfer import public_rule_projection
-                retained=[source for source in retained if source.get('definition')!=public_rule_projection(definition)]
-            if definition:
-                from ..adapters.transfer import (
-                    public_rule_projection, project_extension_data, revision_digest,
-                    role_id,
-                )
-                public_values, public_history = project_extension_data(
-                    definition, values, extension_history,
-                    include_ask_fields=include_ask_fields,
-                )
-                entry["_adapter"] = {
-                    "source_revision_id": revision_id,
-                    "source_revision_digest": revision_digest(definition),
-                    "definition": public_rule_projection(
-                        definition, include_ask_fields=include_ask_fields
-                    ),
-                    "extension_values": public_values,
-                    "extension_history": public_history,
-                }
-            else:
-                entry["_adapter"] = None
-            if retained:
-                from ..adapters.transfer import public_rule_projection,project_extension_data
-                projections=[]
-                for source in retained:
-                    values,history=project_extension_data(source['definition'],source.get('extension_values',[]),source.get('extension_history',[]),include_ask_fields=include_ask_fields)
-                    projections.append({**source,'definition':public_rule_projection(source['definition'],include_ask_fields=include_ask_fields),'extension_values':values,'extension_history':history})
-                if entry['_adapter'] is None:
-                    entry['_adapter']=projections[0]
-                    projections=projections[1:]
-                entry['_adapter']['sources']=projections
-            for attachment in entry.get("attachments", []):
-                if attachment.get("role_id"):
-                    continue
-                attachment["role_id"] = {
-                    "invoice_pdf": "invoice", "invoice_xml": "invoice",
-                    "payment_screenshot": "payment_screenshot",
-                    "physical_image": "physical_image", "inspection_pdf": "inspection_pdf",
-                }.get(attachment.get("type"), "other")
-            if entry.get("profile_id"):
-                referenced_profile_ids.add(entry["profile_id"])
-            referenced_profile_ids.update(
-                h.get("profile_id", "") for h in entry.get("history", [])
-                if h.get("profile_id")
-            )
-            serialized_entry = _serialize_entry(
-                entry,
-                include_notes=entry_include_notes,
-                include_tags=entry_include_tags,
-            )
-            snap = build_entry_snapshot(serialized_entry)
-            snap_hash = snapshot_digest(snap)
-            previous_ancestors = known_ancestors(entries_repo.db.conn, eid)
-            serialized_entry["exchange_ancestors"] = list(
-                dict.fromkeys([snap_hash, *previous_ancestors])
-            )[:20]
-            export_snapshots.append((eid, snap))
-            serialized.append(serialized_entry)
-            # 写附件文件，并对每个文件签名
-            for att in entry.get("attachments", []):
-                abs_path = attachments_repo.data_root.attachments_dir / att["stored_path"]
-                if not abs_path.exists():
-                    continue
-                arcname = f"attachments/{att['stored_path']}"
-                zf.write(abs_path, arcname)
-                signatures[arcname] = sign_file(abs_path)
+            profiles.sort(key=lambda p: (not p["is_default"], p["name"], p["reviewer"], p["id"]))
+            def summary_option(name,requested):
+                if requested is not None:
+                    return requested
+                values={settings[name] for settings in per_entry_transfer.values()}
+                return next(iter(values)) if len(values)==1 else True if not values else None
 
-        profiles = [
-            _serialize_profile(profile_lookup[profile_id])
-            for profile_id in referenced_profile_ids
-            if profile_id in profile_lookup
-        ]
-        profiles.sort(key=lambda p: (not p["is_default"], p["name"], p["reviewer"], p["id"]))
-        def summary_option(name,requested):
-            if requested is not None:
-                return requested
-            values={settings[name] for settings in per_entry_transfer.values()}
-            return next(iter(values)) if len(values)==1 else True if not values else None
+            exported_notes=summary_option('include_notes',include_notes)
+            exported_tags=summary_option('include_tags',include_tags)
+            entries_payload = {
+                "bindle_version": BINDLE_VERSION,
+                "profiles": profiles,
+                "options": {
+                    "include_notes": exported_notes,
+                    "include_tags": exported_tags,
+                },
+                "entries": serialized,
+            }
+            entries_bytes = json.dumps(entries_payload, ensure_ascii=False, indent=2).encode("utf-8")
+            summary_payload = build_summary(entries_repo, entry_ids)
+            summary_entry_ids=[record['id'] for record in serialized]
+            for eid,record in zip(summary_entry_ids,summary_payload.get('entries',[])):
+                if not per_entry_transfer.get(eid,{}).get('include_notes',True):
+                    record.pop('notes',None)
+            summary_bytes = json.dumps(summary_payload, ensure_ascii=False, indent=2).encode("utf-8")
 
-        exported_notes=summary_option('include_notes',include_notes)
-        exported_tags=summary_option('include_tags',include_tags)
-        entries_payload = {
-            "bindle_version": BINDLE_VERSION,
-            "profiles": profiles,
-            "options": {
-                "include_notes": exported_notes,
-                "include_tags": exported_tags,
-            },
-            "entries": serialized,
-        }
-        entries_bytes = json.dumps(entries_payload, ensure_ascii=False, indent=2).encode("utf-8")
-        summary_payload = build_summary(entries_repo, entry_ids)
-        summary_entry_ids=[record['id'] for record in serialized]
-        for eid,record in zip(summary_entry_ids,summary_payload.get('entries',[])):
-            if not per_entry_transfer.get(eid,{}).get('include_notes',True):
-                record.pop('notes',None)
-        summary_bytes = json.dumps(summary_payload, ensure_ascii=False, indent=2).encode("utf-8")
+            zf.writestr(ENTRIES_NAME, entries_bytes)
+            zf.writestr(SUMMARY_NAME, summary_bytes)
+            signatures[ENTRIES_NAME] = sign_bytes(entries_bytes)
+            signatures[SUMMARY_NAME] = sign_bytes(summary_bytes)
 
-        zf.writestr(ENTRIES_NAME, entries_bytes)
-        zf.writestr(SUMMARY_NAME, summary_bytes)
-        signatures[ENTRIES_NAME] = sign_bytes(entries_bytes)
-        signatures[SUMMARY_NAME] = sign_bytes(summary_bytes)
+            manifest = {
+                "bindle_version": BINDLE_VERSION,
+                "minimum_receiver_capability": "bindle.v5",
+                "created_at": datetime.now().isoformat(timespec="seconds"),
+                "algorithm": "HMAC-SHA256",
+                "signatures": signatures,
+            }
+            zf.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
+        export_snapshots.extend(pending_snapshots)
 
-        manifest = {
-            "bindle_version": BINDLE_VERSION,
-            "minimum_receiver_capability": "bindle.v5",
-            "created_at": datetime.now().isoformat(timespec="seconds"),
-            "algorithm": "HMAC-SHA256",
-            "signatures": signatures,
-        }
-        zf.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
+    _atomic_file(out_path, write_archive)
 
     if export_snapshots:
         now = datetime.now().isoformat(timespec="seconds")

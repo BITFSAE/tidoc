@@ -516,7 +516,7 @@ async function handleSecondaryLaunch() {
 window.handleSecondaryLaunch = handleSecondaryLaunch;
 
 function refreshOcrStatus() {
-  Api.ocrComponentStatus()
+  return Api.ocrComponentStatus()
     .then((status) => { State.ocrStatus = status; applyOcrUiVisibility(); updateOcrSuggestBar(); })
     .catch(() => { State.ocrStatus = null; applyOcrUiVisibility(); updateOcrSuggestBar(); });
 }
@@ -3078,6 +3078,7 @@ async function deleteBatchFlow(batchSummary) {
     <div class="batch-delete-copy">
       <b>${esc(batch.name)}</b>
       <p>${count ? `${count} 个条目会移到「未进批次」，条目及其材料会保留。` : '这个批次中没有条目。'}</p>
+      ${batch.shared_batch ? '<p class="hub-inline-note">这里只删除本机批次。共享批次及已上传的条目会保留，需要撤回时请先在条目中操作。</p>' : ''}
     </div>
     ${count ? `<label class="batch-delete-option">
       <input type="checkbox" name="batchDeleteEntries"/>
@@ -3359,23 +3360,43 @@ async function openBatchReimbursementDialog(batchSummary) {
 
 async function newBatchFlow(presetIds) {
   const ids = presetIds || [...State.selected];
+  const canShare = typeof HubUI !== 'undefined' && HubUI.isConnected() && HubUI.isAdmin();
   const body = el('div');
   body.innerHTML = `
     <div class="form-row"><label>批次名称</label><input id="bName" placeholder="如：7月第一批 / 张三这次的"/></div>
-    <div class="form-row"><label>批次备注（可选）</label><input id="bNote" placeholder="备注这批的用途或注意事项"/></div>`;
+    <div class="form-row"><label>批次备注（可选）</label><input id="bNote" placeholder="备注这批的用途或注意事项"/></div>
+    ${canShare ? '<label class="hub-inline-check"><input id="bShared" type="checkbox"/>同时创建同名共享批次并同步</label>' : ''}`;
+  let busy = false;
   const m = modal({
     title: ids.length ? `新建批次 · ${ids.length} 条` : '新建批次', body,
-    footer: [mkBtn('取消', 'ghost', () => m.close()), mkBtn('创建', 'primary', async () => {
+    guard: () => !busy,
+    footer: [mkBtn('取消', 'ghost', () => { if (!busy) m.close(); }), mkBtn('创建', 'primary', async () => {
+      if (busy) return;
       const name = body.querySelector('#bName').value.trim();
       if (!name) { toast('请填批次名称', 'err'); return; }
+      busy = true;
+      let created;
       try {
         if (ids.length && typeof HubUI !== 'undefined' && typeof HubUI.confirmAndWithdrawBeforeBatchLeave === 'function') {
-          if (!(await HubUI.confirmAndWithdrawBeforeBatchLeave(ids, ''))) return;
+          if (!(await HubUI.confirmAndWithdrawBeforeBatchLeave(ids, '', {actionLabel: '移到新建批次', confirmLabel: '撤回并创建'}))) return;
         }
         const b = await Api.createBatch(name, body.querySelector('#bNote').value, ids);
-        m.close(); await loadBatches(); focusBatch(b.id);
+        created = b;
+        busy = false;
+        m.close();
+        if (canShare && body.querySelector('#bShared').checked) {
+          await Api.hubLinkBatch(b.id, '', false);
+          await HubUI.refreshState();
+        }
+        await loadBatches(); await focusBatch(b.id);
         toast(`批次「${name}」已创建`, 'ok');
-      } catch (e) { toast(e.message, 'err'); }
+        if (canShare && body.querySelector('#bShared').checked) await HubUI.syncBatch(b);
+      } catch (e) {
+        if (created) {
+          await loadBatches(); await focusBatch(created.id);
+          toast(`本地批次已创建，共享未完成：${e.message}。可右键该批次打开共享设置继续。`, 'err');
+        } else toast(e.message, 'err');
+      } finally { busy = false; }
     })],
   });
   setTimeout(() => body.querySelector('#bName')?.focus(), 20);
@@ -3410,26 +3431,42 @@ async function addSelectionToBatch(idsArg) {
   const body = el('div');
   const moving = memberships.some((rows) => rows.length);
   const activeBatches = State.batches.filter((batch) => !batch.archived);
+  const sharedInfo = (batch) => batch && (typeof HubUI !== 'undefined' ? HubUI.batchInfo(batch) : null) || batch?.shared_batch;
   const rows = [
     batchDestinationOption('', '未进批次', '不放入任何批次', unbatchedCount, ids.length),
     ...activeBatches.map((batch) => batchDestinationOption(
       batch.id,
       batch.name,
-      `${batch.stats?.count || 0} 条${batch.stats?.incomplete ? ` · 缺 ${batch.stats.incomplete}` : ''}`,
+      `${sharedInfo(batch) ? '共享批次' : '本地批次'} · ${batch.stats?.count || 0} 条${batch.stats?.incomplete ? ` · 缺 ${batch.stats.incomplete}` : ''}`,
       memberCounts.get(batch.id) || 0,
       ids.length,
     )),
   ].join('');
-  body.innerHTML = `<div class="batch-destination-list" role="radiogroup" aria-label="目标批次">${rows}</div>`;
-  const createBtn = mkBtn('新建批次', 'ghost', () => { m.close(); newBatchFlow(ids); });
+  body.innerHTML = `<div class="batch-destination-list" role="radiogroup" aria-label="目标批次">${rows}</div>
+    <div id="batchDestinationSync" hidden>
+      <label class="hub-inline-check"><input id="batchSyncAfterMove" type="checkbox" checked/>移动后同步目标共享批次</label>
+      <p class="hub-inline-note">同步会处理目标批次全部条目；未勾选时按原同步设置处理，手动同步的批次请稍后点击「立即同步」。</p>
+    </div>
+    <p id="batchDestinationHint" class="hub-inline-note" role="status"></p>`;
+  let busy = false;
+  const createBtn = mkBtn('新建批次', 'ghost', () => { if (!busy) { m.close(); newBatchFlow(ids); } });
   createBtn.classList.add('push-left');
   const applyBtn = mkBtn(moving ? '移动' : '加入', 'primary', async () => {
+    if (busy) return;
     const selected = body.querySelector('[data-batch-destination].is-selected');
     if (!selected) return;
     const targetId = selected.dataset.batchDestination || '';
     const target = activeBatches.find((batch) => batch.id === targetId);
+    const previousLabel = applyBtn.textContent;
+    const syncAfterMove = body.querySelector('#batchSyncAfterMove').checked;
+    busy = true;
     applyBtn.disabled = true;
+    createBtn.disabled = true;
+    applyBtn.textContent = '正在移动…';
     try {
+      if (typeof HubUI !== 'undefined' && typeof HubUI.validateBatchDestination === 'function') {
+        if (!(await HubUI.validateBatchDestination(targetId))) { applyBtn.disabled = false; return; }
+      }
       if (typeof HubUI !== 'undefined' && typeof HubUI.confirmAndWithdrawBeforeBatchLeave === 'function') {
         const ok = await HubUI.confirmAndWithdrawBeforeBatchLeave(ids, targetId);
         if (!ok) {
@@ -3442,29 +3479,45 @@ async function addSelectionToBatch(idsArg) {
       m.close();
       if (fromSelection) State.selected.clear();
       await loadBatches();
-      if (sourceView && sourceView !== targetId) focusBatch(targetId || UNBATCHED_BATCH_ID);
+      if (sourceView && sourceView !== targetId) await focusBatch(targetId || UNBATCHED_BATCH_ID);
       else await refreshEntries();
       const verb = moving ? '移动' : '加入';
       toast(target ? `已${verb} ${ids.length} 条到「${target.name}」` : `已移动 ${ids.length} 条到“未进批次”`, 'ok');
+      if (sharedInfo(target) && syncAfterMove && typeof HubUI !== 'undefined' && HubUI.canSyncBatch(target)) {
+        await HubUI.syncBatch(target);
+      }
     } catch (e) {
       applyBtn.disabled = false;
       toast(e.message, 'err');
+    } finally {
+      busy = false;
+      createBtn.disabled = false;
+      applyBtn.textContent = previousLabel;
     }
   });
   applyBtn.disabled = true;
   const m = modal({
     title: `${moving ? '移动到批次' : '加入批次'} · ${ids.length} 条`,
     body,
-    footer: [createBtn, mkBtn('取消', 'ghost', () => m.close()), applyBtn],
+    guard: () => !busy,
+    footer: [createBtn, mkBtn('取消', 'ghost', () => { if (!busy) m.close(); }), applyBtn],
   });
   body.querySelectorAll('[data-batch-destination]').forEach((btn) => {
     btn.onclick = async () => {
+      if (busy) return;
       body.querySelectorAll('[data-batch-destination]').forEach((option) => {
         const selected = option === btn;
         option.classList.toggle('is-selected', selected);
         option.setAttribute('aria-checked', selected ? 'true' : 'false');
       });
       const targetId = btn.dataset.batchDestination || '';
+      const target = activeBatches.find((batch) => batch.id === targetId);
+      const shared = sharedInfo(target);
+      const canSync = !!(shared && typeof HubUI !== 'undefined' && HubUI.canSyncBatch(target));
+      body.querySelector('#batchDestinationSync').hidden = !canSync;
+      body.querySelector('#batchDestinationHint').textContent = shared && !canSync
+        ? '当前未连接此共享批次，移动后请连接对应账号并同步。'
+        : '';
       const unchanged = targetId
         ? (memberCounts.get(targetId) || 0) === ids.length
         : unbatchedCount === ids.length;
@@ -4380,6 +4433,7 @@ function openEntryMenu(x, y, e, options) {
     }, { icon: 'checkCircle' });
   }
   if (actualBatchId()) item('批次催办备注', () => batchEntryNoteFlow(e), { icon: 'pencil' });
+  if (actualBatchId()) item('移动到其他批次…', () => addSelectionToBatch([e.id]), { icon: 'folder' });
   item(actualBatchId() ? '移出当前批次' : '批次', async () => {
     if (actualBatchId()) {
       try {
@@ -4571,6 +4625,8 @@ async function quickDelete(e) {
   if (!confirm(`确认删除「${e.seller || '该条目'}」？此操作不可撤销。`)) return;
   try {
     const result = await Api.deleteEntry(e.id);
+    State.selected.delete(e.id);
+    if (State.lastSelectedId === e.id) State.lastSelectedId = null;
     await refreshEntries();
     toast(result.cleanup_warning || '已删除', result.cleanup_warning ? 'err' : 'ok');
   }
@@ -4600,9 +4656,14 @@ function bindEvents() {
   let kwTimer = null;
   const relist = () => { syncFilterControlStates(); return refreshEntries(); };
   const queueRelist = () => { clearTimeout(kwTimer); kwTimer = setTimeout(() => { kwTimer = null; relist(); }, 220); };
-  const relistFromAdvanced = () => { State.quickView = 'all'; updateQuickViewButtons(); syncFilterControlStates(); refreshEntries(); };
   $('#filterTitle').onchange = () => { State.activeTitle = $('#filterTitle').value; relist(); };
-  $('#filterCheck').onchange = relistFromAdvanced;
+  $('#filterCheck').onchange = () => {
+    State.quickView = 'all';
+    State.checkCategory = '';
+    updateQuickViewButtons();
+    if (typeof HubUI !== 'undefined') HubUI.renderBatchBar();
+    relist();
+  };
   $('#filterProfile').onchange = relist;
   $('#sortSelect').onchange = () => {
     const field = $('#sortSelect').value;
@@ -4696,7 +4757,7 @@ function bindEvents() {
   $('#batchDeleteBtn').onclick = batchDelete;
 
   // 新增筛选维度
-  $('#filterTag').onchange = () => { State.tagFilter = $('#filterTag').value; relistFromAdvanced(); };
+  $('#filterTag').onchange = () => { State.tagFilter = $('#filterTag').value; relist(); };
   $('#filterHubReview')?.addEventListener('change', () => {
     if (State.quickView === 'hub_needs_fix' || State.quickView === 'hub_updated') {
       State.quickView = 'all';
@@ -4705,8 +4766,8 @@ function bindEvents() {
     if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
     relist();
   });
-  $('#filterNotes').onchange = () => { State.notesFilter = $('#filterNotes').value; relistFromAdvanced(); };
-  $('#filterPaymentCount').onchange = () => { State.paymentCountFilter = $('#filterPaymentCount').value; relistFromAdvanced(); };
+  $('#filterNotes').onchange = () => { State.notesFilter = $('#filterNotes').value; relist(); };
+  $('#filterPaymentCount').onchange = () => { State.paymentCountFilter = $('#filterPaymentCount').value; relist(); };
   setupGlobalDrop();
   setupClipboardUpload();
   $('#entryList').addEventListener('keydown', stepEntryTab);
@@ -5750,10 +5811,14 @@ async function buildSettings(options = {}) {
       try {
         const [print, ocr] = await Promise.all([Api.printComponentStatus(), Api.ocrComponentStatus()]);
         if (!m.mask.isConnected) return;
+        State.ocrStatus = ocr;
+        applyOcrUiVisibility();
+        updateOcrSuggestBar();
         const badge = (status) => `<span class="${status.available ? 'settings-ok' : 'settings-warn'}">${status.available ? '已安装' : '未安装'}</span>`;
         const copy = body.querySelector('#setComponentsUpdate .settings-row-copy');
         copy.querySelector('b').innerHTML = '软件与组件' + ((State.updateStatus?.updates || []).some((item) => item.available) ? ' <span class="settings-warn">有可用更新</span>' : '');
         copy.querySelector(':scope > span').innerHTML = `tidoc v${esc(appInfo.version)} · 打印导出组件 ${badge(print)} · OCR 识别组件 ${badge(ocr)}`;
+        body.querySelector('#setOcrManage .settings-row-copy b').innerHTML = `识别组件 ${badge(ocr)}`;
       } catch (e) { if (m.mask.isConnected) toast(e.message, 'err'); }
     }
   };
@@ -5962,6 +6027,7 @@ async function openUpdateDialogImpl(pending) {
         let ok = false;
         try {
           const r = await comp.install();
+          if (btn.dataset.installComponent === 'ocr') await refreshOcrStatus();
           toast(`${comp.name}已安装：v${r.version}`, 'ok');
           await render(`${comp.name}已安装：v${r.version}`);
           ok = true;
@@ -6491,66 +6557,80 @@ function openBatchImportPreview(scan, sourceLabel, options = {}) {
       toast(`已创建 ${createdEntries.length} 条${resolvedBatchName ? `到「${resolvedBatchName}」` : ''}`, 'ok');
     }
   };
+  let submitting = false;
   m = modal({
     title: '确认导入',
+    guard: () => !submitting,
     wide: true, body,
     onClose: () => cleanupDroppedPaths(cleanupOnClose()),
     footer: [
       mkBtn('取消', 'ghost', async () => {
+        if (submitting) return;
         await cleanupDroppedPaths(allPreviewPaths());
         m.close();
       }),
       mkBtn('创建选中条目', 'primary', async () => {
-        if (selectedImportBatchId === NEW_IMPORT_BATCH && !newImportBatchName.trim()) {
-          toast('请填写新批次名称', 'err');
-          body.querySelector('#biNewBatchName')?.focus();
-          return;
-        }
-        const payload = groups
-          .filter((g) => g.selected && !g.created)
-          .map((g) => ({ key: g.key, label: g.label, files: g.files.map((f) => ({ path: f.path, type: f.type })) }));
-        if (!payload.length) {
-          if (!createdEntries.length) { toast('没有可创建的分组', 'err'); return; }
-          const progress = taskProgress('正在完成已创建条目的材料处理…');
-          try { await finishCreatedEntries(progress); }
-          catch (e) { toast(e.message, 'err'); }
-          finally { progress.close(); }
-          return;
-        }
-        const progress = taskProgress(`正在创建 ${payload.length} 个报账条目…`);
+        if (submitting) return;
+        submitting = true;
+        const submit = m.foot.querySelector('.btn.primary');
+        submit.disabled = true;
         try {
-          const r = await Api.batchCreateEntries(selectedClaimantId(body), payload, '', $('[data-import-scheme]',body)?.value || null, selectedImportBatchId === NEW_IMPORT_BATCH ? null : selectedImportBatchId || null);
-          createdEntries.push(...(r.created_entries || []));
-          const failedByKey = new Map((r.failed || []).map((item) => [item.key || item.group, item]));
-          const createdKeys = new Set((r.created_entries || []).map((item) => item.group));
-          groups.forEach((group) => {
-            const failure = failedByKey.get(group.key) || failedByKey.get(group.label);
-            if (failure) {
-              group.error = failure.error || '导入失败';
-              group.existingEntryId = failure.existing_entry_id || '';
-              group.selected = false;
-            } else if (createdKeys.has(group.key) || payload.some((item) => item.key === group.key)) {
-              group.created = true;
-              group.selected = false;
-              group.error = '';
-            }
-          });
-          await refreshEntries();
-          if (r.failed && r.failed.length) {
-            render();
-            if (createdEntries.length) {
-              const primary = m.foot.querySelector('.btn.primary');
-              if (primary) primary.textContent = '完成已创建条目';
-            }
-            const detail = r.failed.length === 1
-              ? `${r.created ? `已创建 ${r.created} 条；` : ''}未创建：${r.failed[0].error}`
-              : `有 ${r.failed.length} 组未创建，请查看标红原因`;
-            toast(detail, 'err');
+          if (selectedImportBatchId === NEW_IMPORT_BATCH && !newImportBatchName.trim()) {
+            toast('请填写新批次名称', 'err');
+            body.querySelector('#biNewBatchName')?.focus();
             return;
           }
-          await finishCreatedEntries(progress);
-        } catch (e) { toast(e.message, 'err'); }
-        finally { progress.close(); }
+          const payload = groups
+            .filter((g) => g.selected && !g.created)
+            .map((g) => ({ key: g.key, label: g.label, files: g.files.map((f) => ({ path: f.path, type: f.type })) }));
+          body.inert = true;
+          if (!payload.length) {
+            if (!createdEntries.length) { toast('没有可创建的分组', 'err'); return; }
+            const progress = taskProgress('正在完成已创建条目的材料处理…');
+            try { await finishCreatedEntries(progress); }
+            catch (e) { toast(e.message, 'err'); }
+            finally { progress.close(); }
+            return;
+          }
+          const progress = taskProgress(`正在创建 ${payload.length} 个报账条目…`);
+          try {
+            const r = await Api.batchCreateEntries(selectedClaimantId(body), payload, '', $('[data-import-scheme]',body)?.value || null, selectedImportBatchId === NEW_IMPORT_BATCH ? null : selectedImportBatchId || null);
+            createdEntries.push(...(r.created_entries || []));
+            const failedByKey = new Map((r.failed || []).map((item) => [item.key || item.group, item]));
+            const createdKeys = new Set((r.created_entries || []).map((item) => item.group));
+            groups.forEach((group) => {
+              const failure = failedByKey.get(group.key) || failedByKey.get(group.label);
+              if (failure) {
+                group.error = failure.error || '导入失败';
+                group.existingEntryId = failure.existing_entry_id || '';
+                group.selected = false;
+              } else if (createdKeys.has(group.key) || payload.some((item) => item.key === group.key)) {
+                group.created = true;
+                group.selected = false;
+                group.error = '';
+              }
+            });
+            await refreshEntries();
+            if (r.failed && r.failed.length) {
+              render();
+              if (createdEntries.length) {
+                const primary = m.foot.querySelector('.btn.primary');
+                if (primary) primary.textContent = '完成已创建条目';
+              }
+              const detail = r.failed.length === 1
+                ? `${r.created ? `已创建 ${r.created} 条；` : ''}未创建：${r.failed[0].error}`
+                : `有 ${r.failed.length} 组未创建，请查看标红原因`;
+              toast(detail, 'err');
+              return;
+            }
+            await finishCreatedEntries(progress);
+          } catch (e) { toast(e.message, 'err'); }
+          finally { progress.close(); }
+        } finally {
+          submitting = false;
+          submit.disabled = false;
+          body.inert = false;
+        }
       }),
     ],
   });
@@ -7097,25 +7177,7 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
     b.onclick = async () => {
       try {
         const result = await Api.deleteAttachment(b.dataset.delAtt);
-        const group = b.closest('.att-group');
-        b.closest('.attach-item')?.remove();
-        if (group) {
-          const count = group.querySelectorAll('.attach-item').length;
-          const status = group.querySelector('.att-group-status');
-          if (status) status.textContent = count
-            ? `已上传 ${count}`
-            : '未上传';
-          if (!count && group.classList.contains('att-group-loose')) {
-            group.remove();
-          } else if (!count) {
-            group.classList.remove('has');
-            group.classList.add('missing');
-            group.querySelector('.attach-list')?.remove();
-            group.appendChild(el('div', 'att-group-hint', esc(group.dataset.attHint || '')));
-          }
-        }
-        const detail = await Api.getEntry(entryId);
-        await syncEntryAfterChange(entryId, { affectsStatus: true }, detail);
+        await reopenEntryDetail(mm, entryId, { affectsStatus: true });
         const reset = result.paid_amount_reset;
         const message = reset?.reset
           ? `已删除最后一张付款截图，实付已恢复为 ${fmtMoney(reset.value)}`
@@ -7167,6 +7229,8 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
         if (!confirm('确认删除该条目及其材料？此操作不可撤销。')) return;
         try {
           const result = await Api.deleteEntry(entryId);
+          State.selected.delete(entryId);
+          if (State.lastSelectedId === entryId) State.lastSelectedId = null;
           mm.close();
           await refreshEntries();
           toast(result.cleanup_warning || '已删除', result.cleanup_warning ? 'err' : 'ok');
@@ -7868,47 +7932,61 @@ async function openAttachDroppedFiles(paths, options = {}) {
     entryInput.onchange=()=>{const entry=entries.find(e=>e.id===entryInput.value);const custom=(entry?.material_roles||[]).filter(r=>r.id.startsWith('custom:'));roleInput.classList.toggle('hidden',!custom.length);roleInput.innerHTML='<option value="">按材料类型添加</option>'+custom.map(r=>`<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');};
     roleInput.onchange=()=>{if(roleInput.value)typeInput.value='other';};typeInput.onchange=()=>{if(typeInput.value!=='other')roleInput.value='';};
   }
+  let submitting = false;
   const m = modal({
     title: '绑定材料',
+    guard: () => !submitting,
     body, wide: true,
     onClose: () => cleanupDroppedPaths(cleanupPaths),
     footer: [
       mkBtn('取消', 'ghost', async () => {
+        if (submitting) return;
         await cleanupDroppedPaths(cleanupPaths);
         m.close();
       }),
       mkBtn('确认绑定', 'primary', async () => {
-        let progress = null;
+        if (submitting) return;
+        submitting = true;
+        const submit = m.foot.querySelector('.btn.primary');
+        submit.disabled = true;
+        body.inert = true;
         try {
-          const selectedInfos = infos.map((info, idx) => ({
-            ...info,
-            entryId: body.querySelector(`[data-drop-entry="${idx}"]`).value,
-            type: body.querySelector(`[data-drop-type="${idx}"]`).value,
-            role_id: body.querySelector(`[data-drop-role="${idx}"]`).value||null,
-          }));
-          if (selectedInfos.some((info) => !info.entryId)) {
-            toast('请为每份材料选择条目', 'err');
-            return;
-          }
-          progress = taskProgress(`正在绑定 ${selectedInfos.length} 份材料…`);
-          const grouped = new Map();
-          selectedInfos.forEach((info) => {
-            if (!grouped.has(info.entryId)) grouped.set(info.entryId, []);
-            grouped.get(info.entryId).push(info);
-          });
-          const messages = [];
-          let addedCount = 0;
-          for (const [entryId, group] of grouped) {
-            const result = await addMaterialInfosToEntry(entryId, group);
-            if (result.message) messages.push(result.message);
-            addedCount += result.added_paths?.length ?? group.length;
-          }
-          await cleanupDroppedPaths(cleanupPaths);
-          m.close();
-          await refreshEntries();
-          toast(messages.join('；') || `已绑定 ${addedCount} 份材料`, 'ok');
-        } catch (e) { toast(e.message, 'err'); }
-        finally { progress?.close(); }
+          let progress = null;
+          try {
+            const selectedInfos = infos.map((info, idx) => ({
+              ...info,
+              entryId: body.querySelector(`[data-drop-entry="${idx}"]`).value,
+              type: body.querySelector(`[data-drop-type="${idx}"]`).value,
+              role_id: body.querySelector(`[data-drop-role="${idx}"]`).value||null,
+            }));
+            if (selectedInfos.some((info) => !info.entryId)) {
+              toast('请为每份材料选择条目', 'err');
+              return;
+            }
+            progress = taskProgress(`正在绑定 ${selectedInfos.length} 份材料…`);
+            const grouped = new Map();
+            selectedInfos.forEach((info) => {
+              if (!grouped.has(info.entryId)) grouped.set(info.entryId, []);
+              grouped.get(info.entryId).push(info);
+            });
+            const messages = [];
+            let addedCount = 0;
+            for (const [entryId, group] of grouped) {
+              const result = await addMaterialInfosToEntry(entryId, group);
+              if (result.message) messages.push(result.message);
+              addedCount += result.added_paths?.length ?? group.length;
+            }
+            await cleanupDroppedPaths(cleanupPaths);
+            m.close();
+            await refreshEntries();
+            toast(messages.join('；') || `已绑定 ${addedCount} 份材料`, 'ok');
+          } catch (e) { toast(e.message, 'err'); }
+          finally { progress?.close(); }
+        } finally {
+          submitting = false;
+          submit.disabled = false;
+          body.inert = false;
+        }
       }),
     ],
   });
@@ -7948,13 +8026,13 @@ async function addAttachmentFlow(entryId, parentModal, presetType) {
             const infos = (await materialInfosForPaths(paths, progress)).map((info) => ({ ...info, type }));
             progress.update('正在添加截图并处理实付金额…');
             const result = await addMaterialInfosToEntry(entryId, infos);
-            m.close(); parentModal.close(); openEntryDetail(entryId); await refreshEntries();
+            m.close(); await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
             toast(result.message || '材料已添加', 'ok');
           } else {
             let added = 0;
             for (const p of paths) if (await addAttachmentWithInspectionConfirmation(entryId, p, type)) added++;
             if (!added) return;
-            m.close(); parentModal.close(); openEntryDetail(entryId); await refreshEntries();
+            m.close(); await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
             toast('材料已添加', 'ok');
           }
         } catch (err) { toast(err.message, 'err'); }
@@ -7996,7 +8074,14 @@ async function exportSummary(ids) {
 
 async function doExport(ids) {
   if (!ids || !ids.length) { toast('请先选择要导出的条目', 'err'); return; }
+  try {
+    return await openOnce('export', pending => buildExportDialog([...ids], pending), '导出', { wide: true });
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function buildExportDialog(ids, pending) {
   const transferPreview = await Api.previewBindleTransfer(ids);
+  if (!pending.mask.isConnected) return;
   const body = el('div');
   const defaultName = exportDefaultName(ids);
   const formats = [
@@ -8022,47 +8107,61 @@ async function doExport(ids) {
     input.disabled = !body.querySelector(`[data-export="${id}"]`).checked;
     input.closest('.export-filename-row').hidden = input.disabled;
   };
+  let submitting = false;
   const m = modal({
     title: '导出',
+    key: 'export', replace: pending.mask,
+    guard: () => !submitting,
     wide: true,
     body,
     footer: [
-      mkBtn('取消', 'ghost', () => m.close()),
+      mkBtn('取消', 'ghost', () => { if (!submitting) m.close(); }),
       mkBtn('开始导出', 'primary', async () => {
-        const chosen = [...body.querySelectorAll('[data-export]:checked')].map((x) => x.dataset.export);
-        if (!chosen.length) { toast('请选择至少一种导出内容', 'err'); return; }
-        for (const id of chosen) {
-          const input = body.querySelector(`[data-export-name="${id}"]`);
-          if (!input.value.trim()) { toast('请填写文件名', 'err'); input.focus(); return; }
-        }
-        const progress = taskProgress(`正在准备 ${ids.length} 个条目的报账数据…`);
-        const outputs = [];
+        if (submitting) return;
+        submitting = true;
+        const submit = m.foot.querySelector('.btn.primary');
+        submit.disabled = true;
         try {
-          if (chosen.includes('bindle')) {
-            progress.update('正在生成绑定包…');
-            outputs.push(await Api.exportBindle(ids, body.querySelector('[data-export-name="bindle"]').value.trim(),{include_ask_fields:$$('[data-transfer-field]:checked',body).map(input=>input.dataset.transferField)}));
+          const chosen = [...body.querySelectorAll('[data-export]:checked')].map((x) => x.dataset.export);
+          if (!chosen.length) { toast('请选择至少一种导出内容', 'err'); return; }
+          for (const id of chosen) {
+            const input = body.querySelector(`[data-export-name="${id}"]`);
+            if (!input.value.trim()) { toast('请填写文件名', 'err'); input.focus(); return; }
           }
-          if (chosen.includes('excel')) {
-            progress.update('正在生成总览 Excel…');
-            outputs.push(await Api.exportOverviewExcel(ids, body.querySelector('[data-export-name="excel"]').value.trim()));
+          body.inert = true;
+          const progress = taskProgress(`正在准备 ${ids.length} 个条目的报账数据…`);
+          const outputs = [];
+          try {
+            if (chosen.includes('bindle')) {
+              progress.update('正在生成绑定包…');
+              outputs.push(await Api.exportBindle(ids, body.querySelector('[data-export-name="bindle"]').value.trim(),{include_ask_fields:$$('[data-transfer-field]:checked',body).map(input=>input.dataset.transferField)}));
+            }
+            if (chosen.includes('excel')) {
+              progress.update('正在生成总览 Excel…');
+              outputs.push(await Api.exportOverviewExcel(ids, body.querySelector('[data-export-name="excel"]').value.trim()));
+            }
+            if (chosen.includes('archive')) {
+              progress.update('正在整理并压缩材料…');
+              outputs.push(await Api.exportAttachmentArchive(ids, body.querySelector('[data-export-name="archive"]').value.trim()));
+            }
+            m.close();
+            showExportResult(outputs);
+            toast(`已导出 ${outputs.length} 个文件`, 'ok');
+          } catch (e) {
+            // A later output can fail (including a name conflict); keep completed files accessible.
+            for (const id of chosen.slice(0, outputs.length)) {
+              body.querySelector(`[data-export="${id}"]`).checked = false;
+              syncNameRow(id);
+            }
+            if (outputs.length) showExportResult(outputs);
+            toast(e.message, 'err');
           }
-          if (chosen.includes('archive')) {
-            progress.update('正在整理并压缩材料…');
-            outputs.push(await Api.exportAttachmentArchive(ids, body.querySelector('[data-export-name="archive"]').value.trim()));
-          }
-          m.close();
-          showExportResult(outputs);
-          toast(`已导出 ${outputs.length} 个文件`, 'ok');
-        } catch (e) {
-          // A later output can fail (including a name conflict); keep completed files accessible.
-          for (const id of chosen.slice(0, outputs.length)) {
-            body.querySelector(`[data-export="${id}"]`).checked = false;
-            syncNameRow(id);
-          }
-          if (outputs.length) showExportResult(outputs);
-          toast(e.message, 'err');
+          finally { progress.close(); }
+        } finally {
+          submitting = false;
+          submit.disabled = false;
+          body.inert = false;
         }
-        finally { progress.close(); }
       }),
     ],
   });

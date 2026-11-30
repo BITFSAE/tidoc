@@ -604,7 +604,7 @@ def test_authenticate_last_seen_throttle_and_immediate_revocation(pull_env, monk
         assert db.authenticate(token) is not None
         assert len(update_calls) == 3
 
-        # 5. Disabling user or resetting login code / changing role revokes IMMEDIATELY within throttle window.
+        # 5. Disabling, code resets and demotion take effect within the throttle window.
         admin_user = {"id": "admin-actor", "name": "审核人", "role": "admin"}
         fake_mono = 505.0
         db.update_user(admin_user, user["id"], disabled=True)
@@ -612,13 +612,19 @@ def test_authenticate_last_seen_throttle_and_immediate_revocation(pull_env, monk
 
         db.update_user(admin_user, user["id"], disabled=False)
         assert db.authenticate(token) is not None
-        # Login code session & role change revocation take effect immediately too.
+        # Promotion keeps the login code/session and immediately exposes the new role.
         reset_res = db.reset_member_code(admin_user, user["id"])
         _, session_tok = db.login_member("认证节流测试", reset_res["login_code"])
         assert db.authenticate(session_tok) is not None
         db.update_user(admin_user, user["id"], role="admin")
-        assert db.authenticate(session_tok) is None
+        assert db.authenticate(session_tok)["role"] == "admin"
+        _, promoted_session = db.login_member("认证节流测试", reset_res["login_code"])
+        assert db.authenticate(promoted_session)["role"] == "admin"
         assert db.authenticate(token) is None
+        # Demotion invalidates both existing sessions immediately.
+        db.update_user(admin_user, user["id"], role="member")
+        assert db.authenticate(session_tok) is None
+        assert db.authenticate(promoted_session) is None
 
         # 6. Also verify HTTP requests under Member A & B throttle SQLite writes without losing auth isolation.
         update_calls.clear()

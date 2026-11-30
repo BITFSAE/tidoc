@@ -320,6 +320,12 @@ class _HubHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {
                     "ok": True,
                     "spaces": spaces,
+                    "current_user": {
+                        "id": user["id"],
+                        "name": user["name"],
+                        "reviewer": user["reviewer"],
+                        "role": user["role"],
+                    },
                     "features": [
                         "batch_blob_upload",
                         "batch_blob_download",
@@ -383,6 +389,13 @@ class _HubHandler(BaseHTTPRequestHandler):
                 return
 
             # Admin invites & users
+            if method == "POST" and rel_path == "/api/v1/admin/login-codes":
+                admin = self._require_auth(admin=True)
+                body = self._read_json()
+                result = self.server.db.store_member_codes(admin, body.get("codes"))
+                self._send_json(200, {"ok": True, **result})
+                return
+
             if method == "POST" and rel_path == "/api/v1/admin/member-profiles":
                 admin = self._require_auth(admin=True)
                 body = self._read_json()
@@ -439,8 +452,9 @@ class _HubHandler(BaseHTTPRequestHandler):
                 return
 
             if method == "GET" and rel_path == "/api/v1/admin/users":
-                self._require_auth(admin=True)
-                self._send_json(200, {"ok": True, "users": self.server.db.list_users()})
+                admin = self._require_auth(admin=True)
+                include_codes = qs.get("include_login_codes", ["0"])[0] == "1"
+                self._send_json(200, {"ok": True, "users": self.server.db.list_users(admin if include_codes else None)})
                 return
 
             m = RE_ADMIN_USER.match(rel_path)
@@ -456,7 +470,7 @@ class _HubHandler(BaseHTTPRequestHandler):
                     disabled=body.get("disabled"),
                     role=body.get("role"),
                 )
-                credentials_revoked = bool(before and before["role"] != updated["role"])
+                credentials_revoked = bool(before and before["role"] == "admin" and updated["role"] != "admin")
                 self._send_json(200, {"ok": True, "user": updated, "credentials_revoked": credentials_revoked})
                 return
 
@@ -526,7 +540,16 @@ class _HubHandler(BaseHTTPRequestHandler):
             m = RE_SPACE_SYNC_STATE.match(rel_path)
             if m and method == "GET":
                 user = self._require_auth()
-                self._send_json(200, {"ok": True, **self.server.db.sync_state(user, m.group(1))})
+                self._send_json(200, {
+                    "ok": True,
+                    "current_user": {
+                        "id": user["id"],
+                        "name": user["name"],
+                        "reviewer": user["reviewer"],
+                        "role": user["role"],
+                    },
+                    **self.server.db.sync_state(user, m.group(1)),
+                })
                 return
 
             m = RE_SPACE_ENTRIES.match(rel_path)

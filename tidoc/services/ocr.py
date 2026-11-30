@@ -324,7 +324,7 @@ def _snapshot_items(items: list[dict]) -> list[dict]:
     ]
 
 
-def _applied_change_snapshot(entry: dict, plan: dict, normalized: dict) -> dict:
+def _applied_change_snapshot(plan: dict) -> dict:
     """Capture what automatic application is about to change, before it is applied."""
     fields = [
         {
@@ -337,13 +337,7 @@ def _applied_change_snapshot(entry: dict, plan: dict, normalized: dict) -> dict:
         for row in plan.get("field_rows", [])
         if row.get("action") in {"fill", "autofix"}
     ]
-    items = None
-    if plan.get("items_action") == "replace":
-        items = {
-            "before": _snapshot_items(entry.get("items") or []),
-            "after": _snapshot_items(normalized.get("items") or []),
-        }
-    return {"fields": fields, "items": items} if fields or items else {}
+    return {"fields": fields, "items": None} if fields else {}
 
 
 def plan_entry_update(
@@ -573,7 +567,7 @@ def run_ocr_for_entries(
             entry, normalized, human_modified,
             xml_authoritative=bool(task_info.get("has_xml")),
         )
-        applied_changes = _applied_change_snapshot(entry, plan, normalized)
+        applied_changes = _applied_change_snapshot(plan)
         applied = apply_plan(entries_repo, entry_id, plan, normalized)
         record = ocr_repo.record(
             entry_id,

@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import zipfile
+from copy import deepcopy
 from pathlib import Path, PurePosixPath
 from xml.sax.saxutils import escape
 
@@ -273,7 +274,12 @@ def write_attachment_zip(context, output, resources, out_path, resources_root, *
 def export_overview_xlsx(entries_repo, profile_lookup, entry_ids, out_path):
     entries = [entry for eid in dict.fromkeys(entry_ids) if (entry := entries_repo.get(eid))]
     context = build_export_context(entries,output=GENERIC_OVERVIEW,profiles=profile_lookup)
-    return write_xlsx(context,GENERIC_OVERVIEW,out_path,railway_entries=entries)
+    output = GENERIC_OVERVIEW
+    titles = [entry['title'] for entry in context['entries']]
+    if len({title['name'] for title in titles}) < len({title_key(entry['title'], entry['id']) for entry in context['entries']}):
+        output = deepcopy(GENERIC_OVERVIEW)
+        output['columns'].append({'id':'tax_id','source':'entry.title.tax_id','label':'税号','width':24})
+    return write_xlsx(context,output,out_path,railway_entries=entries)
 
 
 def export_attachment_zip(entries_repo, attachments_root, profile_lookup, entry_ids, out_path):

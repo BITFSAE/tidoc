@@ -233,22 +233,34 @@ class _EntryRestorer:
 
 
 def _assign_batches(conn, now, default_batch_entry_indexes, entry_batch_overrides,
-                    destination_by_entry_index, target_batch_id, new_batch_name):
+                    destination_by_entry_index, target_batch_id, new_batch_name,
+                    *, adapter_service=None):
     batch_created = global_batch_created = False
     individually_assigned = globally_assigned = 0
     created_batches_by_name: dict[str, str] = {}
+    default_binding: tuple[str | None, str | None] | None = None
 
     def ensure_new_batch(name: str) -> str:
-        nonlocal batch_created
+        nonlocal batch_created, default_binding
         normalized_name = str(name or "").strip()
         existing_created = created_batches_by_name.get(normalized_name)
         if existing_created:
             return existing_created
+        if default_binding is None:
+            scheme_id = revision_id = None
+            if adapter_service is not None:
+                try:
+                    scheme_id, revision_id = adapter_service.default_binding()
+                except ValueError:
+                    scheme_id = revision_id = None
+            default_binding = (scheme_id, revision_id)
         created_id = uuid.uuid4().hex
         conn.execute(
-            """INSERT INTO batches(id, name, note, archived, created_at, updated_at)
-               VALUES(?,?,?,0,?,?)""",
-            (created_id, normalized_name, "", now, now),
+            """INSERT INTO batches(
+                   id, name, note, archived, created_at, updated_at,
+                   default_scheme_id, default_revision_id
+               ) VALUES(?,?,?,0,?,?,?,?)""",
+            (created_id, normalized_name, "", now, now, *default_binding),
         )
         batch_created = True
         created_batches_by_name[normalized_name] = created_id
@@ -403,21 +415,30 @@ def import_bindle(
                 raise ValueError("请填写单条设置的新批次名称。")
         entry_batch_overrides[entry_index] = normalized
 
-    inspected = inspected if inspected is not None else storage.inspect_bindle(path)
-    if inspected:
+    if inspected is None:
+        inspected = storage.inspect_bindle(
+            path,
+            entries_repo,
+            adapter_service=adapter_service,
+            target_scheme_id=requested_scheme_id or None,
+        )
+        effective_scheme_id = str(inspected.get("target_scheme_id") or "")
+    else:
         preview_scheme = str(inspected.get("target_scheme_id") or "")
         if preview_scheme and requested_scheme_id and preview_scheme != requested_scheme_id:
             raise ValueError("导入目标方案与预览不一致，请重新打开导入预览。")
         expected_digest = inspected.get("archive_digest")
         if not expected_digest or storage._archive_digest(Path(path)) != expected_digest:
             raise ValueError("预览后绑定包或本地条目已变化，请重新打开导入预览。")
+        effective_scheme_id = requested_scheme_id or preview_scheme
         current = copy.deepcopy(inspected)
         for entry in current.get("entries", []):
             for key in ("import_action", "existing_entry_id", "existing_batches", "existing_profile", "merge_preview",
                         "adapter_compatibility", "extension_merge_preview", "role_mapping_preview"):
                 entry.pop(key, None)
+        current["target_scheme_id"] = effective_scheme_id
         storage._annotate_import_actions(entries_repo, current, adapter_service=adapter_service,
-                                 target_scheme_id=inspected.get("target_scheme_id"),
+                                 target_scheme_id=effective_scheme_id or None,
                                  archive_path=Path(path))
         matched = {e.get("existing_entry_id") for e in current["entries"] if e.get("existing_entry_id")}
         current_version = storage._local_preview_version(entries_repo, matched)
@@ -540,7 +561,7 @@ def import_bindle(
     restorer = _EntryRestorer(
         entries_repo=entries_repo,
         attachments_repo=attachments_repo,
-        requested_scheme_id=requested_scheme_id,
+        requested_scheme_id=effective_scheme_id,
         adapter_service=adapter_service,
         inspected=inspected,
         import_tags=import_tags,
@@ -646,6 +667,7 @@ def import_bindle(
              individually_assigned, globally_assigned) = _assign_batches(
                 conn, now, default_batch_entry_indexes, entry_batch_overrides,
                 destination_by_entry_index, target_batch_id, new_batch_name,
+                adapter_service=adapter_service,
             )
 
             # 批次催办批注：条目进入批次时写入批次催办备注，未进批次时合入条目备注避免丢失。

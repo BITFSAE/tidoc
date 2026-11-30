@@ -6,6 +6,7 @@ import json
 import shutil
 import subprocess
 import threading
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -169,7 +170,7 @@ def test_unbind_tombstone_and_conflict_priority_prevent_stale_reauthorization(tm
         hub.close()
 
 
-def test_list_users_local_code_visibility_version_and_account_isolation(tmp_path):
+def test_list_users_cross_device_codes_permissions_and_server_isolation(tmp_path):
     hub_a = _LocalHub(tmp_path, "hub-a")
     hub_b = _LocalHub(tmp_path, "hub-b")
     admin2_a, admin2_a_tok = hub_a.server.db.create_user("副管理员", role="admin", reviewer="队长")
@@ -189,13 +190,19 @@ def test_list_users_local_code_visibility_version_and_account_isolation(tmp_path
         code_m = res_m["data"]["login_code"]
         code_self = res_self["data"]["login_code"]
 
-        # Server /api/v1/admin/users never returns plaintext login_code; non-admin gets 403.
-        st_raw, raw_users = _http_json(hub_a.base_url + "/api/v1/admin/users", token=api._hub_token())
-        assert st_raw == 200 and code_m not in json.dumps(raw_users) and code_self not in json.dumps(raw_users)
+        # Only the authenticated admin list exposes codes; member requests are denied.
+        st_raw, raw_users = _http_json(hub_a.base_url + "/api/v1/admin/users?include_login_codes=1", token=api._hub_token())
+        assert st_raw == 200 and code_m in json.dumps(raw_users) and code_self in json.dumps(raw_users)
+        assert "login_code_hash" not in json.dumps(raw_users)
+        metadata = _http_json(hub_a.base_url + "/api/v1/admin/users", token=api._hub_token())[1]
+        assert code_m not in json.dumps(metadata) and code_self not in json.dumps(metadata)
+        me = _http_json(hub_a.base_url + "/api/v1/me", token=api._hub_token())[1]
+        assert code_m not in json.dumps(me) and code_self not in json.dumps(me)
 
         # Real member login & permission denial.
         assert mem_api.hub_login(hub_a.base_url, "队员甲", code_m, False)["ok"]
         assert _http_json(hub_a.base_url + "/api/v1/admin/users", token=mem_api._hub_token())[0] == 403
+        assert _http_json(hub_a.base_url + "/api/v1/admin/users?include_login_codes=1", token=mem_api._hub_token())[0] == 403
         denied_list = mem_api.hub_list_users()
         assert not denied_list["ok"]
 
@@ -210,18 +217,18 @@ def test_list_users_local_code_visibility_version_and_account_isolation(tmp_path
         assert by_id[no_code_a["id"]]["local_login_code"] == ""
         assert by_id[no_code_a["id"]]["local_login_code_status"] == "not_generated"
 
-        # Reset elsewhere invalidates local version -> must not show stale code!
-        hub_a.server.db.reset_member_code(admin2_a, member_a["id"])
+        # A reset elsewhere replaces the cached code with the current server code.
+        new_code = hub_a.server.db.reset_member_code(admin2_a, member_a["id"])["login_code"]
         stale_list = api.hub_list_users()["data"]
         stale_u = next(u for u in stale_list["users"] if u["id"] == member_a["id"])
-        assert stale_u["local_login_code"] == "" and stale_u["local_login_code_status"] == "stale"
+        assert stale_u["local_login_code"] == new_code and stale_u["local_login_code_status"] == "available"
 
-        # Switching to admin2 on the same computer isolates cached codes!
+        # A different administrator can retrieve current codes without resetting.
         assert api.hub_connect_token(hub_a.base_url, admin2_a_tok)["ok"]
         admin2_list = api.hub_list_users()["data"]
         by_id_2 = {u["id"]: u for u in admin2_list["users"]}
-        assert by_id_2[hub_a.admin["id"]]["local_login_code"] == ""
-        assert by_id_2[hub_a.admin["id"]]["local_login_code_status"] == "missing_local"
+        assert by_id_2[hub_a.admin["id"]]["local_login_code"] == code_self
+        assert by_id_2[member_a["id"]]["local_login_code"] == new_code
 
         # Switching to another server isolates cached codes too!
         assert api.hub_connect_token(hub_b.base_url, hub_b.admin_token)["ok"]
@@ -240,6 +247,93 @@ def test_list_users_local_code_visibility_version_and_account_isolation(tmp_path
         hub_b.close()
 
 
+def test_legacy_codes_backfill_across_computers_without_reset_and_reject_stale(tmp_path):
+    hub = _LocalHub(tmp_path)
+    second_admin, second_token = hub.server.db.create_user("另一管理员", role="admin")
+    member, _ = hub.server.db.create_user("旧版成员")
+    original = Api(data_root=tmp_path / "original-admin")
+    fresh = Api(data_root=tmp_path / "fresh-admin")
+    try:
+        assert original.hub_connect_token(hub.base_url, hub.admin_token)["ok"]
+        code = original.hub_reset_member_code(member["id"])["data"]["login_code"]
+        # Model an upgrade: hashes and versions survive, raw codes only exist on old PC.
+        hub.server.db.conn.execute("UPDATE users SET login_code = '' WHERE id = ?", (member["id"],))
+        hub.server.db.conn.commit()
+        session = hub.server.db.login_member(member["name"], code)[1]
+        assert fresh.hub_connect_token(hub.base_url, second_token)["ok"]
+        before = fresh.hub_list_users()["data"]["users"]
+        assert next(u for u in before if u["id"] == member["id"])["local_login_code"] == ""
+        listed = original.hub_list_users()["data"]["users"]
+        assert next(u for u in listed if u["id"] == member["id"])["local_login_code"] == code
+        after = fresh.hub_list_users()["data"]["users"]
+        person = next(u for u in after if u["id"] == member["id"])
+        assert person["local_login_code"] == code
+        assert hub.server.db.authenticate(session)["id"] == member["id"]
+        old_version = person["login_code_version"]
+        # Migration cannot restore a code invalidated by a concurrent reset.
+        replacement = hub.server.db.reset_member_code(second_admin, member["id"])["login_code"]
+        hub.server.db.conn.execute("UPDATE users SET login_code = '' WHERE id = ?", (member["id"],))
+        hub.server.db.conn.commit()
+        stale = [{"user_id": member["id"], "login_code": code, "login_code_version": old_version}]
+        assert hub.server.db.store_member_codes(hub.admin, stale)["stored"] == 0
+        new_version = next(u for u in hub.server.db.list_users() if u["id"] == member["id"])["login_code_version"]
+        forged = [{**stale[0], "login_code_version": new_version}]
+        assert hub.server.db.store_member_codes(hub.admin, forged)["stored"] == 0
+        assert _http_json(hub.base_url + "/api/v1/admin/login-codes", "POST", {"codes": stale})[0] == 401
+        # Old member token has been revoked by reset; use a current member session.
+        member_session = hub.server.db.login_member(member["name"], replacement)[1]
+        assert _http_json(hub.base_url + "/api/v1/admin/login-codes", "POST", {"codes": stale}, token=member_session)[0] == 403
+        with pytest.raises(HubDbError) as denied:
+            hub.server.db.list_users(member)
+        assert denied.value.status == 403
+        exported = fresh.hub_export_member_accounts()
+        assert exported["ok"] and exported["data"]["missing_codes"] == 1
+        # Promotion preserves existing login digest; demotion clears both the login digest and recoverable code.
+        before_promo = hub.server.db.conn.execute(
+            "SELECT login_code, login_code_hash FROM users WHERE id = ?",
+            (member["id"],),
+        ).fetchone()
+        hub.server.db.update_user(hub.admin, member["id"], role="admin")
+        after_promo = hub.server.db.conn.execute(
+            "SELECT login_code, login_code_hash FROM users WHERE id = ?",
+            (member["id"],),
+        ).fetchone()
+        assert after_promo["login_code_hash"] == before_promo["login_code_hash"] and after_promo["login_code_hash"]
+        hub.server.db.update_user(hub.admin, member["id"], role="member")
+        stored = hub.server.db.conn.execute("SELECT login_code, login_code_hash FROM users WHERE id = ?", (member["id"],)).fetchone()
+        assert stored["login_code"] == stored["login_code_hash"] == ""
+    finally:
+        original.db.close()
+        fresh.db.close()
+        hub.close()
+
+
+@pytest.mark.parametrize("method", ["hub_refresh_me", "hub_list_spaces"])
+def test_account_switch_discards_old_identity_and_space_responses(tmp_path, monkeypatch, method):
+    hub = _LocalHub(tmp_path)
+    next_admin, next_token = hub.server.db.create_user("新管理员", role="admin")
+    api = Api(data_root=tmp_path / "switch-response")
+    try:
+        assert api.hub_connect_token(hub.base_url, hub.admin_token)["ok"]
+        client = api._hub_client()
+        client_method = "me" if method == "hub_refresh_me" else "list_spaces"
+        original = getattr(client, client_method)
+
+        def switch_before_response(*args, **kwargs):
+            response = original(*args, **kwargs)
+            assert api.hub_connect_token(hub.base_url, next_token)["ok"]
+            return response
+
+        monkeypatch.setattr(client, client_method, switch_before_response)
+        result = getattr(api, method)()
+        assert not result["ok"] and "切换" in result["error"]
+        state = api.hub_settings()["data"]
+        assert state["user_id"] == next_admin["id"] and state["name"] == next_admin["name"]
+    finally:
+        api.db.close()
+        hub.close()
+
+
 def test_account_switch_mid_flight_blocks_list_reset_and_delete(tmp_path, monkeypatch):
     hub = _LocalHub(tmp_path)
     admin2, admin2_tok = hub.server.db.create_user("副管理员", role="admin")
@@ -250,8 +344,8 @@ def test_account_switch_mid_flight_blocks_list_reset_and_delete(tmp_path, monkey
         client = api._hub_client()
         orig_list = client.list_users
 
-        def switch_during_list():
-            res = orig_list()
+        def switch_during_list(**kwargs):
+            res = orig_list(**kwargs)
             api.hub_connect_token(hub.base_url, admin2_tok)
             return res
 
@@ -384,6 +478,7 @@ def test_delete_user_permissions_history_protection_and_empty_cleanup(tmp_path):
 
 
 def test_old_server_compatibility_never_falsely_reports_delete_success(tmp_path):
+    posted = []
     class LegacyHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             return
@@ -401,10 +496,14 @@ def test_old_server_compatibility_never_falsely_reports_delete_success(tmp_path)
                 self._send(200, {"ok": True, "features": ["member_accounts", "roster_sync"]})
             elif self.path.endswith("/api/v1/me"):
                 self._send(200, {"ok": True, "user": {"id": "adm1", "name": "管理员", "role": "admin"}})
-            elif self.path.endswith("/api/v1/admin/users"):
-                self._send(200, {"ok": True, "users": [{"id": "u1", "name": "队员", "role": "member"}]})
+            elif self.path.split("?", 1)[0].endswith("/api/v1/admin/users"):
+                self._send(200, {"ok": True, "users": [{"id": "u1", "name": "队员", "role": "member", "has_login_code": True, "login_code_version": "legacy-v1"}]})
             else:
                 self._send(404, {"ok": False, "error": "接口不存在。", "code": "not_found"})
+
+        def do_POST(self):
+            posted.append(self.path)
+            self._send(404, {"ok": False, "error": "旧服务器没有此接口"})
 
         def do_DELETE(self):
             # Even if an old proxy returns 200 without deleted=True, or 404/501, client must fail!
@@ -419,8 +518,16 @@ def test_old_server_compatibility_never_falsely_reports_delete_success(tmp_path)
     api = Api(data_root=tmp_path / "legacy-client")
     try:
         assert api.hub_connect_token(base, "tok")["ok"]
+        api._hub_save_member_codes([{"user_id":"u1", "login_code":"TD-LEGACY-EXAMPLE", "login_code_version":"legacy-v1"}])
         listed = api.hub_list_users()
         assert listed["ok"] and listed["data"]["supports_user_delete"] is False
+        assert listed["data"]["supports_shared_login_codes"] is False
+        assert listed["data"]["users"][0]["local_login_code"] == "TD-LEGACY-EXAMPLE"
+        exported = api.hub_export_member_accounts()
+        assert exported["ok"] and exported["data"]["missing_codes"] == 0
+        with zipfile.ZipFile(exported["data"]["path"]) as archive:
+            assert "TD-LEGACY-EXAMPLE" in archive.read("xl/worksheets/sheet1.xml").decode()
+        assert posted == []
 
         del_res = api.hub_delete_user("u1")
         assert not del_res["ok"] and "升级服务端" in del_res["error"]
@@ -599,7 +706,8 @@ vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
   // 1. Admin self and u1 show inline login codes; u2 shows missing_local reason; u3 shows not_generated.
   assert.match(listEl.innerHTML, /TD-ADMN-1111-2222-3333/);
   assert.match(listEl.innerHTML, /TD-MEMB-AAAA-BBBB-CCCC/);
-  assert.match(listEl.innerHTML, /当前电脑未保存明文/);
+  assert.match(listEl.innerHTML, /旧版登录码尚未补存/);
+  assert.match(listEl.innerHTML, /aria-haspopup="menu">管理/);
   assert.match(listEl.innerHTML, /账号已停用，启用后可生成或使用登录码/);
   assert.match(listEl.innerHTML, /尚未生成个人登录码/);
 

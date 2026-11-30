@@ -1,7 +1,7 @@
 """共享区协同 PyWebView 桥接 API。
 
 显式用户触发：未配置时不发起任何网络请求，已配置时也只在用户点击按钮时联网。
-凭证仅存本机数据库 meta，绝不随绑定包导出。
+设备会话凭证保存在本机数据库 meta，绝不随绑定包导出；个人登录码由团队服务器保存，供管理员查看。
 """
 
 from __future__ import annotations
@@ -738,7 +738,7 @@ class HubApi:
             snap_url = str(cfg.get("server_url") or "")
             snap_uid = str(cfg.get("user_id") or "")
             epoch = self._hub_sync_manager()._account_epoch
-        users = client.list_users()
+        users = self._hub_fetch_member_accounts(client, snap_url, snap_uid)
         with self._api_lock:
             cur_cfg = self._hub_config()
             if (
@@ -752,7 +752,10 @@ class HubApi:
         rows, missing = [], 0
         for user in users:
             saved = codes.get(user["id"], {})
-            code = saved.get("login_code", "") if saved.get("version") == user.get("login_code_version") else ""
+            if not isinstance(saved, dict):
+                saved = {}
+            code = (user.get("login_code") or "") if "login_code" in user else (
+                saved.get("login_code", "") if saved.get("version") == user.get("login_code_version") else "")
             if user.get("disabled"):
                 note = "账号已停用"
             elif code:
@@ -764,7 +767,7 @@ class HubApi:
                 note = "尚未生成个人登录码，可在成员管理中生成"
             else:
                 missing += 1
-                note = "仅本机保存了明文码时才能导出；当前电脑未保存，请从原电脑导出或重置登录码"
+                note = "旧版登录码尚未补存；可在原管理员电脑打开成员列表补存，或重置登录码"
             rows.append({
                 "entry": {"invoice": {}, "claimant": {}, "title": {}},
                 "name": user["name"],
@@ -863,32 +866,30 @@ class HubApi:
     @_bridge
     def hub_refresh_me(self):
         client = self._hub_client()
-        res = client.me()
-        user = res["user"]
         with self._api_lock:
             cfg = self._hub_config()
-            prev_uid = str(cfg.get("user_id") or "")
-            prev_name = str(cfg.get("name") or "")
-            prev_role = str(cfg.get("role") or "")
-            new_uid = str(user.get("id", prev_uid) or "")
-            cur_url = str(cfg.get("server_url") or "")
-            cfg.update({
-                "user_id": new_uid,
-                "name": user.get("name", cfg.get("name", "")),
-                "reviewer": user.get("reviewer", cfg.get("reviewer", "")),
-                "role": user.get("role", cfg.get("role", "")),
-            })
-            self._save_hub_config(cfg)
-            if new_uid != prev_uid:
-                self._hub_sync_manager().on_account_changed(self.db.conn, cur_url, new_uid)
-        name_changed = bool(prev_name and user.get("name") and prev_name != user.get("name"))
-        role_changed = bool(prev_role and user.get("role") and prev_role != user.get("role"))
+            snap_url = str(cfg.get("server_url") or "")
+            snap_uid = str(cfg.get("user_id") or "")
+            epoch = self._hub_sync_manager()._account_epoch
+        res = client.me()
+        with self._api_lock:
+            cfg = self._hub_config()
+            if (
+                self._hub_client() is not client
+                or str(cfg.get("server_url") or "") != snap_url
+                or str(cfg.get("user_id") or "") != snap_uid
+                or self._hub_sync_manager()._account_epoch != epoch
+            ):
+                raise ValueError("共享区账号已切换，请重新验证连接。")
+            synced = hub_sync.apply_remote_user_to_hub_config(
+                self.db.conn, res["user"], expected_url=snap_url, expected_uid=snap_uid, commit=True,
+            )
         return {
             "hub": self._hub_public_state(),
-            "name_changed": name_changed,
-            "old_name": prev_name if name_changed else "",
-            "new_name": str(user.get("name") or ""),
-            "role_changed": role_changed,
+            "name_changed": synced["name_changed"],
+            "old_name": synced["old_name"],
+            "new_name": synced["new_name"],
+            "role_changed": synced["role_changed"],
         }
 
     @_guard
@@ -907,7 +908,25 @@ class HubApi:
     @_bridge
     def hub_list_spaces(self, include_archived: bool = False):
         client = self._hub_client()
+        with self._api_lock:
+            cfg = self._hub_config()
+            snap_url = str(cfg.get("server_url") or "")
+            snap_uid = str(cfg.get("user_id") or "")
+            epoch = self._hub_sync_manager()._account_epoch
         spaces = client.list_spaces(include_archived=bool(include_archived))
+        with self._api_lock:
+            cur_cfg = self._hub_config()
+            if (
+                self._hub_client() is not client
+                or str(cur_cfg.get("server_url") or "") != snap_url
+                or str(cur_cfg.get("user_id") or "") != snap_uid
+                or self._hub_sync_manager()._account_epoch != epoch
+            ):
+                raise ValueError("共享区账号已切换，请重新加载共享批次。")
+            hub_sync.apply_remote_user_to_hub_config(
+                self.db.conn, client.last_current_user,
+                expected_url=snap_url, expected_uid=snap_uid, commit=True,
+            )
         return {"spaces": spaces, "hub": self._hub_public_state()}
 
     @_bridge
@@ -956,6 +975,32 @@ class HubApi:
         client.revoke_invite(code)
         return {"revoked": True}
 
+    def _hub_fetch_member_accounts(self, client, server_url, user_id):
+        users = client.list_users(include_login_codes=True)
+        with self._api_lock:
+            cfg = self._hub_config()
+            if (self._hub_client() is not client or cfg.get("role") != "admin"
+                    or str(cfg.get("server_url") or "") != server_url
+                    or str(cfg.get("user_id") or "") != user_id):
+                raise ValueError("共享区账号已切换，请重新加载成员列表。")
+            codes = self._hub_read_member_codes(server_url, user_id)
+        # Presence of login_code signals a server supporting cross-device code storage.
+        legacy = []
+        for user in users:
+            saved = codes.get(user["id"], {})
+            if not isinstance(saved, dict):
+                continue
+            if ("login_code" in user and not user["login_code"] and user.get("has_login_code")
+                    and saved.get("login_code") and saved.get("version") == user.get("login_code_version")):
+                legacy.append({"user_id": user["id"], "login_code": saved["login_code"],
+                               "login_code_version": saved["version"]})
+        if legacy:
+            for start in range(0, len(legacy), 1000):
+                client.store_member_codes(legacy[start:start + 1000])
+            # Re-read so a concurrent reset cannot be replaced by an older cached code.
+            users = client.list_users(include_login_codes=True)
+        return users
+
     @_bridge
     def hub_list_users(self):
         client = self._hub_client()
@@ -964,7 +1009,7 @@ class HubApi:
             snap_url = str(cfg.get("server_url") or "")
             snap_uid = str(cfg.get("user_id") or "")
             epoch = self._hub_sync_manager()._account_epoch
-        users = client.list_users()
+        users = self._hub_fetch_member_accounts(client, snap_url, snap_uid)
         try:
             supports_delete = client.supports_member_delete() if hasattr(client, "supports_member_delete") else False
         except hub_sync.HubError:
@@ -989,7 +1034,12 @@ class HubApi:
             saved = codes.get(uid) if (is_admin and isinstance(codes, dict)) else None
             saved_code = str(saved.get("login_code") or "") if isinstance(saved, dict) else ""
             saved_ver = str(saved.get("version") or "") if isinstance(saved, dict) else ""
-            if is_admin and has_code and srv_ver and saved_code and saved_ver == srv_ver:
+            has_server_storage = "login_code" in item
+            server_code = str(item.pop("login_code", "") or "") if is_admin else ""
+            if is_admin and has_code and server_code:
+                item["local_login_code"] = server_code
+                item["local_login_code_status"] = "available"
+            elif is_admin and not has_server_storage and has_code and srv_ver and saved_code and saved_ver == srv_ver:
                 item["local_login_code"] = saved_code
                 item["local_login_code_status"] = "available"
             elif not has_code:
@@ -1002,7 +1052,8 @@ class HubApi:
                 item["local_login_code"] = ""
                 item["local_login_code_status"] = "missing_local"
             enriched.append(item)
-        return {"users": enriched, "supports_user_delete": bool(supports_delete)}
+        return {"users": enriched, "supports_user_delete": bool(supports_delete),
+                "supports_shared_login_codes": all("login_code" in user for user in users)}
 
     @_bridge
     def hub_update_user(self, user_id: str, fields: dict | None = None):
@@ -1365,6 +1416,91 @@ class HubApi:
             "message": result["message"],
         }
 
+    def _refresh_link_review_state(
+        self, client, entry_id: str, link: dict, server_entry: dict, *,
+        server_url: str, user_id: str, epoch: int,
+    ) -> None:
+        """Store the server's review state without adopting its content revision.
+
+        Keeping the old remote_revision means the next automatic sync still refuses to push
+        over an unseen revision, while the user sees the real review state and a clear
+        lock/permission message instead of a stale "please refresh" loop.
+        """
+        with self._api_lock:
+            cur_cfg = self._hub_config()
+            if (
+                self._hub_client() is not client
+                or not self._hub_token()
+                or str(cur_cfg.get("server_url") or "") != server_url
+                or str(cur_cfg.get("user_id") or "") != user_id
+                or self._hub_sync_manager()._account_epoch != epoch
+            ):
+                return
+            cur = hub_sync.get_hub_link(self.db.conn, entry_id)
+            if (
+                not cur
+                or cur["server_url"] != client.base_url
+                or cur["space_id"] != link["space_id"]
+                or cur["remote_entry_id"] != link["remote_entry_id"]
+                or cur["remote_revision"] != link["remote_revision"]
+            ):
+                return
+            before = (
+                str(cur.get("review_state") or ""),
+                str(cur.get("review_note") or ""),
+                str(cur.get("owner_user_id") or ""),
+            )
+            after = (
+                str(server_entry.get("review_state") or ""),
+                str(server_entry.get("review_note") or ""),
+                str(server_entry.get("owner_user_id") or ""),
+            )
+            self.db.conn.execute(
+                """UPDATE hub_entry_links
+                      SET owner_user_id = ?, owner_name = ?, review_state = ?,
+                          review_note = ?, last_synced_at = ?
+                    WHERE entry_id = ? AND server_url = ? AND space_id = ? AND remote_entry_id = ?""",
+                (
+                    after[2], str(server_entry.get("owner_name") or ""), after[0], after[1],
+                    datetime.now().isoformat(timespec="seconds"),
+                    entry_id, client.base_url, link["space_id"], link["remote_entry_id"],
+                ),
+            )
+            self.db.conn.commit()
+            if after != before:
+                self._hub_sync_manager().bump_generation()
+
+    def _withdraw_remote_entry(
+        self, client, entry_id: str, link: dict, *,
+        server_url: str, user_id: str, epoch: int,
+    ) -> dict:
+        """Refresh visible review information on failure without withdrawing unseen changes."""
+        try:
+            return client.withdraw_entry(
+                link["space_id"],
+                link["remote_entry_id"],
+                base_revision=int(link["remote_revision"] or 0),
+            )
+        except hub_sync.HubError as exc:
+            payload = exc.payload if isinstance(exc.payload, dict) else {}
+            server_entry = payload.get("server_entry")
+            if exc.code == "entry_locked" and not isinstance(server_entry, dict):
+                try:
+                    server_entry = client.get_space_entry(link["space_id"], link["remote_entry_id"])
+                except hub_sync.HubError:
+                    server_entry = None
+            if isinstance(server_entry, dict):
+                self._refresh_link_review_state(
+                    client, entry_id, link, server_entry,
+                    server_url=server_url, user_id=user_id, epoch=epoch,
+                )
+            if exc.code == "revision_conflict":
+                raise hub_sync.HubError(
+                    "共享条目已变化，请先同步原共享批次并核对，再撤回或移动。",
+                    status=exc.status, code=exc.code, payload=payload,
+                ) from exc
+            raise
+
     @_review_bridge
     def hub_withdraw_entry(self, entry_id: str):
         client = self._hub_client()
@@ -1376,10 +1512,9 @@ class HubApi:
             link = hub_sync.get_hub_link(self.db.conn, entry_id)
             if not link or link["server_url"] != client.base_url or not link["remote_entry_id"]:
                 raise hub_sync.HubError("该条目尚未关联到当前共享区。")
-        remote_entry = client.withdraw_entry(
-            link["space_id"],
-            link["remote_entry_id"],
-            base_revision=int(link["remote_revision"] or 0),
+        remote_entry = self._withdraw_remote_entry(
+            client, entry_id, link,
+            server_url=snap_url, user_id=snap_uid, epoch=epoch,
         )
         now = datetime.now().isoformat(timespec="seconds")
         with self._api_lock:
@@ -1415,6 +1550,7 @@ class HubApi:
                         "revision": int(updated_link.get("remote_revision") or 0),
                     }],
                 )
+            self._hub_sync_manager().on_entry_withdrawn(self.db.conn, client.base_url, snap_uid, entry_id)
         return {
             "entry": remote_entry,
             "link": updated_link,

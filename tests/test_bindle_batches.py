@@ -153,3 +153,76 @@ def test_retaining_exchange_provenance_does_not_count_as_content_supplement(api,
     assert api.entries.get(entry_id)['adapter_sources']
     again = import_bindle(api.entries, api.attachments, package, profile['id'])
     assert again['updated'] == 0
+
+
+def test_import_created_batches_inherit_default_scheme_and_roll_back_on_failure(tmp_path, monkeypatch):
+    from tidoc.api import Api
+
+    source = Api(tmp_path / 'source-batches')
+    target = Api(tmp_path / 'target-batches')
+    try:
+        source.complete_adapter_setup(source.adapters.default_binding()[0])
+        target.complete_adapter_setup(target.adapters.default_binding()[0])
+        default_scheme_id, default_revision_id = target.adapters.default_binding()
+
+        sp = source.profiles.create('报账人甲', '审核人甲')
+        e1 = source.entries.create(sp['id'], parsed=ParsedInvoice(invoice_no='B-NEW-1', total=Decimal('10.00')))
+        e2 = source.entries.create(sp['id'], parsed=ParsedInvoice(invoice_no='B-NEW-2', total=Decimal('20.00')))
+        package = export_bindle(
+            source.entries,
+            source.attachments,
+            [e1, e2],
+            tmp_path / '批次默认绑定.tidoc',
+            {sp['id']: sp},
+        )
+
+        # Fail after _assign_batches has inserted the batch row to verify full transaction rollback.
+        real_recompute = target.entries.recompute_status
+
+        def fail_after_batch(*args, **kwargs):
+            raise RuntimeError('模拟批次后失败')
+
+        monkeypatch.setattr(target.entries, 'recompute_status', fail_after_batch)
+        with pytest.raises(RuntimeError, match='模拟批次后失败'):
+            import_bindle(
+                target.entries,
+                target.attachments,
+                package,
+                '',
+                options={'batch_name': '应回滚批次'},
+                adapter_service=target.adapters,
+            )
+        assert target.db.conn.in_transaction is False
+        assert target.db.conn.execute("SELECT COUNT(*) FROM batches WHERE name='应回滚批次'").fetchone()[0] == 0
+        assert target.entries.list() == []
+
+        monkeypatch.setattr(target.entries, 'recompute_status', real_recompute)
+        result = import_bindle(
+            target.entries,
+            target.attachments,
+            package,
+            '',
+            options={
+                'batch_name': '导入全局新批次',
+                'entry_batch_overrides': {'1': {'mode': 'new', 'batch_name': '导入单条新批次'}},
+            },
+            adapter_service=target.adapters,
+        )
+        assert result['imported'] == 2
+        assert result['batch_created'] is True
+
+        repo_batch = target.batches.create('常规新建批次')
+        for batch_name in ('导入全局新批次', '导入单条新批次'):
+            row = target.db.conn.execute(
+                'SELECT default_scheme_id, default_revision_id FROM batches WHERE name = ?',
+                (batch_name,),
+            ).fetchone()
+            assert row is not None
+            assert (row['default_scheme_id'], row['default_revision_id']) == (default_scheme_id, default_revision_id)
+            assert (row['default_scheme_id'], row['default_revision_id']) == (
+                repo_batch['default_scheme_id'],
+                repo_batch['default_revision_id'],
+            )
+    finally:
+        source.db.close()
+        target.db.close()

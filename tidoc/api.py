@@ -592,6 +592,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                 self._validate_attachment_for_entry(entry_id, physical_path, TYPE_PHYSICAL_IMAGE)
                 self.attachments.add(entry_id, physical_path, TYPE_PHYSICAL_IMAGE)
             if inspection_path:
+                self._validate_attachment_for_entry(entry_id, inspection_path, TYPE_INSPECTION)
                 self.attachments.add(entry_id, inspection_path, TYPE_INSPECTION)
 
             if batch_id:
@@ -934,12 +935,11 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     @_guard
     def update_field(self, entry_id, field, value, profile_id=""):
         result = self.entries.update_field(entry_id, field, value, profile_id)
-        self.entries.recompute_status(entry_id)
-        if field == "paid_amount":
-            self._refresh_paid_comparison(entry_id)
+        if not (field == "paid_amount" and self._refresh_paid_comparison(entry_id)):
+            self.entries.recompute_status(entry_id)
         return result
 
-    def _refresh_paid_comparison(self, entry_id):
+    def _refresh_paid_comparison(self, entry_id) -> bool:
         """实付改了以后，付款截图识别合计要重新和它比对。"""
         has_payment = self.db.conn.execute(
             "SELECT 1 FROM attachments WHERE entry_id = ? AND type = 'payment_screenshot' LIMIT 1",
@@ -947,6 +947,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         ).fetchone()
         if has_payment:
             self._refresh_payment_ai_check(entry_id)
+            return True
+        return False
 
     @_guard
     def set_recognized_paid_amount(self, entry_id, value):
@@ -959,8 +961,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
             "",
             value_source=VALUE_SOURCE_PAYMENT_AI,
         )
-        self.entries.recompute_status(entry_id)
-        self._refresh_paid_comparison(entry_id)
+        if not self._refresh_paid_comparison(entry_id):
+            self.entries.recompute_status(entry_id)
         return result
 
     @_guard
@@ -993,11 +995,6 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                 entry_ids or [], profile_id, operator_profile_id
             )
         }
-
-    @_guard
-    def set_status(self, entry_id, status):
-        self.entries.set_status(entry_id, status)
-        return {"entry_id": entry_id, "status": status}
 
     @_guard
     def set_meta(self, entry_id, category=None, tags=None):
@@ -1190,7 +1187,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                                      "needs_review": att.get("recognition_status") == "review"}
         elif att_type == TYPE_PAYMENT:
             self.entries.clear_payment_check(entry_id)
-        self.entries.recompute_status(entry_id)
+        else:
+            self.entries.recompute_status(entry_id)
         return att
 
     @_guard
@@ -1200,9 +1198,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         if previous.get("type") == "payment_screenshot" and result.get("type") != "payment_screenshot":
             self.entries.restore_paid_amount_after_last_payment(result["entry_id"],previous.get("added_at") or "")
             self._refresh_payment_ai_check(result["entry_id"])
-        if previous.get("type") != "payment_screenshot" and result.get("type") == "payment_screenshot":
+        elif previous.get("type") != "payment_screenshot" and result.get("type") == "payment_screenshot":
             self._maybe_apply_payment_ai_amount(result["entry_id"], result, apply=False, job_id=payment_ai_job_id)
-        self.entries.recompute_status(result["entry_id"])
         return result
 
     @_guard
@@ -1218,9 +1215,10 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                     att["entry_id"], att.get("added_at") or ""
                 )
                 self._refresh_payment_ai_check(att["entry_id"])
-            elif att.get("type") in {TYPE_INVOICE_PDF, TYPE_INVOICE_XML}:
-                self.entries.clear_invoice_recognition(att["entry_id"])
-            self.entries.recompute_status(att["entry_id"])
+            else:
+                if att.get("type") in {TYPE_INVOICE_PDF, TYPE_INVOICE_XML}:
+                    self.entries.clear_invoice_recognition(att["entry_id"])
+                self.entries.recompute_status(att["entry_id"])
         return {"deleted": att_id, "paid_amount_reset": paid_reset, **result}
 
     @_guard
@@ -1247,11 +1245,18 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         )
         paid_reset = {"reset": False, "value": ""}
         if att and att.get("entry_id"):
+            payment_touched = (
+                current.get("type") == TYPE_PAYMENT or att.get("type") == TYPE_PAYMENT
+            )
+            invoice_touched = (
+                current.get("type") in {TYPE_INVOICE_PDF, TYPE_INVOICE_XML}
+                or att.get("type") in {TYPE_INVOICE_PDF, TYPE_INVOICE_XML}
+            )
             if current.get("type") == TYPE_PAYMENT and att.get("type") != TYPE_PAYMENT:
                 paid_reset = self.entries.restore_paid_amount_after_last_payment(
                     att["entry_id"], current.get("added_at") or ""
                 )
-            if current.get("type") == TYPE_PAYMENT or att.get("type") == TYPE_PAYMENT:
+            if payment_touched:
                 if att.get("type") == TYPE_PAYMENT and (
                     fields.get("src_path") or current.get("type") != TYPE_PAYMENT
                 ):
@@ -1259,12 +1264,10 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                         att["entry_id"], att, apply=False, job_id=fields.get("payment_ai_job_id"))
                 else:
                     self._refresh_payment_ai_check(att["entry_id"])
-            if (
-                current.get("type") in {TYPE_INVOICE_PDF, TYPE_INVOICE_XML}
-                or att.get("type") in {TYPE_INVOICE_PDF, TYPE_INVOICE_XML}
-            ):
+            if invoice_touched:
                 self.entries.clear_invoice_recognition(att["entry_id"])
-            self.entries.recompute_status(att["entry_id"])
+            if not payment_touched or invoice_touched:
+                self.entries.recompute_status(att["entry_id"])
             att["paid_amount_reset"] = paid_reset
         return att
 
@@ -1336,7 +1339,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
             raise ValueError("付款截图附件不存在")
         value = self._prepared_payment_ai_value(job_id, att) or self._payment_ai_cached(att["abs_path"])
         if value is None:
-            self.entries.refresh_payment_check(entry_id)
+            self._refresh_payment_ai_check(entry_id)
             return "", False
         amount = self._save_payment_ai_result(entry_id, att, value)
         if not amount or not apply or (value.get("result") or {}).get("needs_review"):
@@ -1348,7 +1351,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         if not entry or (current and paid_field.get("value_source") == "manual") or (current and total and not _same_money(current, total)):
             return amount, False
         self.entries.update_field(entry_id, "paid_amount", amount, "", value_source=VALUE_SOURCE_PAYMENT_AI)
-        self.entries.refresh_payment_check(entry_id)
+        self._refresh_payment_ai_check(entry_id)
         return amount, True
 
     @_guard
@@ -1631,18 +1634,6 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
             try: directory.rmdir()
             except OSError: pass
         return {"deleted":job_id,"files_deleted":bool(delete_files)}
-
-    @_guard
-    def build_prints(self,entry_ids,options=None,out_name=None):
-        self._require_adapter_ready()
-        options=dict(options or {})
-        legacy={"make_entry_bundle_pdf":"materials","make_reimburse_doc":"reimbursement","make_acceptance_doc":"acceptance"}
-        selected=[oid for flag,oid in legacy.items() if options.get(flag)]
-        plan=self._export_planner().preview(entry_ids,selected or None,options)
-        if not plan["ok"]:
-            from .services.export_plan import ExportPreflightError
-            raise ExportPreflightError(plan["diagnostics"])
-        return self._export_planner().run(plan["plan_id"])
 
     # ------------------------------------------------------------ OCR 识别组件（可选）
     def _ocr_status_data(self) -> dict:

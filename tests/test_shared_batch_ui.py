@@ -1207,3 +1207,77 @@ assert.equal(conflictOk, false);
 assert.equal(modalOpened, 1);
 assert.equal(dialog.title, '需要核对版本变化');
 """)
+
+
+def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
+    run_selection(r"""
+(async () => {
+  window.TidocIcons = { icon: (name) => `<svg data-icon="${name}"></svg>` };
+  let destinationBody;
+  document.createElement = () => {
+    const body = Object.assign(makeNode(), {
+      innerHTML: '',
+      style: {},
+      children: [],
+      append(...items) { items.forEach((c) => { if (c && typeof c === 'object') this.children.push(c); }); },
+      appendChild(child) { this.children.push(child); return child; },
+      insertAdjacentHTML() {},
+      querySelectorAll: () => [],
+      querySelector: () => makeNode(),
+    });
+    destinationBody = body;
+    return body;
+  };
+  mkBtn = (text, _style, onclick) => ({...makeNode(), textContent: text, onclick});
+  modal = () => ({close() {}});
+  loadBatches = async () => {};
+  State.batches = [
+    {id: 'local', name: '本地待办', stats: {count: 2}},
+    {id: 'shared', name: '团队待办', shared_batch: {space_id: 's1', space_name: '团队待办', state: 'manual'}},
+  ];
+  AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
+  HubUI = {
+    isConnected: () => true,
+    isAdmin: () => false,
+    batchInfo: (b) => b?.shared_batch || null,
+    batchIndicatorHtml: (b) => (b?.shared_batch ? `<span class="batch-shared-mark">${uiIcon('cloud')}</span>` : ''),
+    canSyncBatch: () => true,
+    badgeHtml: () => '',
+    cardNoteHtml: () => '',
+    matchesCurrentHub: () => false,
+    entrySharedBatch: () => ({batch: State.batches[1], shared: State.batches[1].shared_batch}),
+  };
+  globalThis.Api = {
+    batchesOfEntry: async () => [{id: 'local'}],
+  };
+
+  await addSelectionToBatch(['e1']);
+  assert.match(destinationBody.innerHTML, /<b>团队待办<\/b><span class="batch-shared-mark"><svg data-icon="cloud"><\/svg><\/span>/);
+  assert.match(destinationBody.innerHTML, /<b>本地待办<\/b><\/span>/);
+
+  // Fallback cloud mark when HubUI.batchIndicatorHtml is unavailable (e.g., offline cache).
+  HubUI.batchIndicatorHtml = () => '';
+  await addSelectionToBatch(['e1']);
+  assert.match(destinationBody.innerHTML, /<b>团队待办<\/b><span class="batch-shared-mark"[^>]*><svg data-icon="cloud"><\/svg><\/span>/);
+
+  // Card batch badge distinguishes shared batches with a cloud icon via State.batches lookup.
+  State.batchFilter = '';
+  const sharedCard = entryCard({
+    id: 'e_shared',
+    total: 100,
+    batches: [{id: 'shared', name: '团队待办'}, {id: 'local', name: '本地待办'}],
+  });
+  const cardHtml = sharedCard.children.map((c) => c.innerHTML).join('');
+  assert.match(cardHtml, /class="badge batch badge-action is-shared"[^>]*data-tooltip="共享批次：团队待办"><svg data-icon="cloud"><\/svg><span class="badge-batch-name">团队待办<\/span>/);
+  assert.match(cardHtml, /class="badge batch badge-action"[^>]*data-tooltip="报账批次：本地待办"><span class="badge-batch-name">本地待办<\/span>/);
+
+  // Entry context menu uses cloudUpload for sharing upload so it stays distinct from cloud OCR.
+  let menuNode;
+  showContextMenu = (menu) => { menuNode = menu; };
+  State.ocrStatus = {available: true};
+  openEntryMenu(0, 0, {id: 'e_shared', batches: [{id: 'shared', name: '团队待办'}]});
+  const menuHtml = menuNode.children.map((c) => c.innerHTML).join('');
+  assert.match(menuHtml, /<svg data-icon="cloud"><\/svg><span>云识别<\/span>/);
+  assert.match(menuHtml, /<svg data-icon="cloudUpload"><\/svg><span>上传到当前共享区<\/span>/);
+})().catch(error => {console.error(error); process.exitCode = 1;});
+""")

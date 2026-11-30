@@ -1944,10 +1944,12 @@ function entryCard(e) {
   const focusedBatchId = actualBatchId();
   const otherBatches = (e.batches || []).filter((batch) => batch.id !== focusedBatchId);
   const batchBadges = (e.batches || []).length
-    ? otherBatches.map((batch) =>
-      `<button class="badge batch badge-action${batch.archived ? ' archived' : ''}" data-card-batch="${esc(batch.id)}" ` +
-      `data-tooltip="${batch.archived ? '已归档批次' : '报账批次'}：${esc(batch.name)}">${esc(batch.name)}</button>`
-    ).join('')
+    ? otherBatches.map((batch) => {
+      const shared = batchSharedInfo(batch);
+      const labelPrefix = `${batch.archived ? '已归档' : ''}${shared ? '共享批次' : '报账批次'}`;
+      return `<button class="badge batch badge-action${batch.archived ? ' archived' : ''}${shared ? ' is-shared' : ''}" data-card-batch="${esc(batch.id)}" ` +
+        `data-tooltip="${labelPrefix}：${esc(batch.name)}">${shared ? uiIcon('cloud', 11) : ''}<span class="badge-batch-name">${esc(batch.name)}</span></button>`;
+    }).join('')
     : '<button class="badge batch empty badge-action" data-card-batch="" data-tooltip="点击设置报账批次">批次</button>';
 
   const itemTitle = actualCur || (e.items && e.items[0] && (e.items[0].actual_name || e.items[0].name)) || '未填物资名称';
@@ -3402,11 +3404,29 @@ async function newBatchFlow(presetIds) {
   setTimeout(() => body.querySelector('#bName')?.focus(), 20);
 }
 
-function batchDestinationOption(id, name, meta, currentCount, total) {
+function batchSharedInfo(batch) {
+  if (!batch) return null;
+  const full = batch.shared_batch ? batch : ((State.batches || []).find((item) => item.id === batch.id) || batch);
+  return (typeof HubUI !== 'undefined' && typeof HubUI.batchInfo === 'function' ? HubUI.batchInfo(full) : null) || full?.shared_batch || null;
+}
+
+function batchSharedMarkHtml(batch) {
+  const shared = batchSharedInfo(batch);
+  if (!shared) return '';
+  if (typeof HubUI !== 'undefined' && typeof HubUI.batchIndicatorHtml === 'function') {
+    const html = HubUI.batchIndicatorHtml(batch);
+    if (html) return html;
+  }
+  const title = `共享批次${shared.space_name ? ` · ${shared.space_name}` : ''}`;
+  return `<span class="batch-shared-mark" title="${esc(title)}" aria-label="${esc(title)}">${uiIcon('cloud', 12)}</span>`;
+}
+
+function batchDestinationOption(id, name, meta, currentCount, total, batch = null) {
   const current = currentCount === total;
   const partial = currentCount > 0 && !current;
+  const sharedMark = batchSharedMarkHtml(batch);
   return `<button type="button" class="batch-destination${current ? ' current is-selected' : ''}" data-batch-destination="${esc(id)}" role="radio" aria-checked="${current ? 'true' : 'false'}">
-    <span class="batch-destination-copy"><b>${esc(name)}</b><small>${esc(meta)}</small></span>
+    <span class="batch-destination-copy"><span class="batch-destination-title"><b>${esc(name)}</b>${sharedMark}</span><small>${esc(meta)}</small></span>
     <span class="batch-destination-state">${current ? '当前' : partial ? `${currentCount}/${total} 条在这里` : ''}</span>
     <span class="batch-destination-check" aria-hidden="true">${iconCheck(14)}</span>
   </button>`;
@@ -3431,7 +3451,7 @@ async function addSelectionToBatch(idsArg) {
   const body = el('div');
   const moving = memberships.some((rows) => rows.length);
   const activeBatches = State.batches.filter((batch) => !batch.archived);
-  const sharedInfo = (batch) => batch && (typeof HubUI !== 'undefined' ? HubUI.batchInfo(batch) : null) || batch?.shared_batch;
+  const sharedInfo = (batch) => batchSharedInfo(batch);
   const rows = [
     batchDestinationOption('', '未进批次', '不放入任何批次', unbatchedCount, ids.length),
     ...activeBatches.map((batch) => batchDestinationOption(
@@ -3440,6 +3460,7 @@ async function addSelectionToBatch(idsArg) {
       `${sharedInfo(batch) ? '共享批次' : '本地批次'} · ${batch.stats?.count || 0} 条${batch.stats?.incomplete ? ` · 缺 ${batch.stats.incomplete}` : ''}`,
       memberCounts.get(batch.id) || 0,
       ids.length,
+      batch,
     )),
   ].join('');
   body.innerHTML = `<div class="batch-destination-list" role="radiogroup" aria-label="目标批次">${rows}</div>
@@ -4459,9 +4480,9 @@ function openEntryMenu(x, y, e, options) {
       && (e.hub.review_state !== 'locked' || HubUI.isAdmin());
     if (canPushItem || canReviewItem || canWithdrawItem) sep();
     if (hubLinked && (e.hub?.review_state !== 'locked' || HubUI.isAdmin())) {
-      item('上传更新到共享区', () => HubUI.pushEntryUpdate(e), { icon: 'cloud' });
+      item('上传更新到共享区', () => HubUI.pushEntryUpdate(e), { icon: 'cloudUpload' });
     } else if (!hubLinked && inSharedBatch) {
-      item('上传到当前共享区', () => HubUI.pushEntryUpdate(e), { icon: 'cloud' });
+      item('上传到当前共享区', () => HubUI.pushEntryUpdate(e), { icon: 'cloudUpload' });
     }
     if (canReviewItem) {
       if (typeof HubUI.canQuickApprove === 'function' && HubUI.canQuickApprove(e)) {
@@ -6466,7 +6487,7 @@ function openBatchImportPreview(scan, sourceLabel, options = {}) {
           <label for="biBatchSelect">报账批次</label>
           <select id="biBatchSelect">
             <option value=""${selectedImportBatchId ? '' : ' selected'}>未进批次</option>
-            ${activeBatches.map((batch) => `<option value="${esc(batch.id)}"${batch.id === selectedImportBatchId ? ' selected' : ''}>${esc(batch.name)} · ${batch.stats?.count || 0} 条</option>`).join('')}
+            ${activeBatches.map((batch) => `<option value="${esc(batch.id)}"${batch.id === selectedImportBatchId ? ' selected' : ''}>${esc(batch.name)}${batchSharedInfo(batch) ? '（共享）' : ''} · ${batch.stats?.count || 0} 条</option>`).join('')}
             <option value="${NEW_IMPORT_BATCH}"${selectedImportBatchId === NEW_IMPORT_BATCH ? ' selected' : ''}>＋ 新建批次…</option>
           </select>
           <input id="biNewBatchName" class="${selectedImportBatchId === NEW_IMPORT_BATCH ? '' : 'hidden'}" value="${esc(newImportBatchName)}" placeholder="输入新批次名称" aria-label="新批次名称"/>

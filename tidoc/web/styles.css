@@ -518,7 +518,8 @@ html.batch-dragging, html.batch-dragging * { cursor: grabbing !important; }
   border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 1px var(--primary-line);
 }
 .batch-destination-copy { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.batch-destination-copy b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.batch-destination-title { min-width: 0; display: flex; align-items: center; gap: 6px; }
+.batch-destination-title b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .batch-destination-copy small { color: var(--ink-soft); font-size: 11px; font-weight: 400; }
 .batch-destination-state { color: var(--primary); font-size: 11px; white-space: nowrap; }
 .batch-destination-check {
@@ -1100,9 +1101,11 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .badge.warning { background: var(--warn-soft); color: var(--warn); }
 .badge.blocked { background: var(--blocked-soft); color: var(--blocked); }
 .badge.batch {
-  display: inline-block; max-width: 22ch; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; background: var(--primary-soft); color: var(--primary);
+  display: inline-flex; align-items: center; gap: 4px; max-width: 22ch;
+  background: var(--primary-soft); color: var(--primary);
 }
+.badge.batch .badge-batch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge.batch svg { flex-shrink: 0; }
 .badge.batch.empty { background: var(--paper-2); color: var(--ink-faint); font-weight: 600; }
 .badge.batch.empty:hover { background: var(--primary-soft); color: var(--primary); }
 .badge.batch.archived { background: var(--paper-2); color: var(--ink-faint); }

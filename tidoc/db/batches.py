@@ -19,7 +19,7 @@ from datetime import datetime
 
 from .database import Database
 
-VALID_REIMBURSEMENT_STAGES = ("organizing", "submitted_finance", "reimbursed")
+VALID_REIMBURSEMENT_STAGES = ("organizing", "reimbursed")
 
 
 def _validate_stage_date(raw: str | None) -> str:
@@ -93,8 +93,13 @@ class BatchRepo:
         return self.get(batch_id)
 
     def set_default_binding(self, batch_id: str, scheme_id: str, revision_id: str | None = None) -> dict:
-        if not self._exists(batch_id):
+        row = self.db.conn.execute(
+            "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (batch_id,)
+        ).fetchone()
+        if not row:
             raise ValueError("批次不存在。")
+        if str(row["reimbursement_stage"] or "") == "reimbursed":
+            raise ValueError(f"批次「{row['name']}」已报销封口，无法修改默认方案。")
         from .adapters import AdapterRepo
         revision_id = revision_id or AdapterRepo(self.db).get_scheme(scheme_id)["current_revision_id"]
         with self.db.transaction():
@@ -140,6 +145,8 @@ class BatchRepo:
         actor_id: str = "",
         source: str = "local",
         allow_archived: bool = False,
+        also_archive: bool = False,
+        unarchive_if_needed: bool = False,
     ) -> dict:
         next_stage = str(stage or "").strip()
         if next_stage not in VALID_REIMBURSEMENT_STAGES:
@@ -151,12 +158,30 @@ class BatchRepo:
             row = self.db.conn.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
             if not row:
                 raise ValueError("批次不存在。")
-            if row["archived"] and not allow_archived:
-                raise ValueError("已归档批次默认只读，请恢复到在办后再更正报销进度。")
+            is_archived = bool(row["archived"])
+            reopen_archive = False
+            if is_archived:
+                if next_stage == "organizing" and unarchive_if_needed:
+                    reopen_archive = True
+                elif not allow_archived:
+                    raise ValueError("已归档批次默认只读，请恢复到在办后再更正报销状态。")
+            if next_stage == "reimbursed":
+                has_entry = self.db.conn.execute(
+                    "SELECT 1 FROM batch_entries WHERE batch_id = ? LIMIT 1", (batch_id,)
+                ).fetchone()
+                if not has_entry:
+                    raise ValueError("空批次不能标记为已报销，请先添加条目。")
             from_stage = str(row["reimbursement_stage"] or "organizing")
             cur_date = str(row["reimbursement_date"] or "")
             cur_note = str(row["reimbursement_note"] or "")
+            should_archive = bool(next_stage == "reimbursed" and also_archive)
+            next_archived = 0 if reopen_archive else (1 if should_archive else int(is_archived))
             if next_stage == from_stage and next_date == cur_date and next_note == cur_note:
+                if next_archived != int(is_archived):
+                    self.db.conn.execute(
+                        "UPDATE batches SET archived = ?, updated_at = ? WHERE id = ?",
+                        (next_archived, now, batch_id),
+                    )
                 return self.get(batch_id)
             actor_label = str(actor_name or "").strip() or "本机"
             self.db.conn.execute(
@@ -166,9 +191,10 @@ class BatchRepo:
                           reimbursement_note = ?,
                           reimbursement_updated_at = ?,
                           reimbursement_updated_by = ?,
+                          archived = ?,
                           updated_at = ?
                     WHERE id = ?""",
-                (next_stage, next_date, next_note, now, actor_label, now, batch_id),
+                (next_stage, next_date, next_note, now, actor_label, next_archived, now, batch_id),
             )
             self.db.conn.execute(
                 """INSERT INTO batch_reimbursement_history(
@@ -248,7 +274,13 @@ class BatchRepo:
         ).fetchall()
         return [_row_to_dict(r) for r in rows]
 
-    def delete(self, batch_id: str, *, commit: bool = True) -> None:
+    def delete(self, batch_id: str, *, commit: bool = True, _allow_reimbursed: bool = False) -> None:
+        if not _allow_reimbursed:
+            row = self.db.conn.execute(
+                "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (batch_id,)
+            ).fetchone()
+            if row and str(row["reimbursement_stage"] or "") == "reimbursed":
+                raise ValueError(f"批次「{row['name']}」已报销封口，无法删除；如需删除请先撤回已报销。")
         # batch_entries 由外键 ON DELETE CASCADE 清理（数据库已开 foreign_keys=ON）。
         self.db.conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
         self.db.conn.execute("DELETE FROM meta WHERE key=?",(self._output_settings_key(batch_id),))
@@ -268,11 +300,16 @@ class BatchRepo:
             self.db.conn.rollback()
             raise
 
-    def remove_entries(self, batch_id: str, entry_ids: list[str]) -> int:
+    def remove_entries(self, batch_id: str, entry_ids: list[str], *, _allow_reimbursed: bool = False) -> int:
         if not entry_ids:
             return 0
-        if not self._exists(batch_id):
+        row = self.db.conn.execute(
+            "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (batch_id,)
+        ).fetchone()
+        if not row:
             raise ValueError("批次不存在。")
+        if not _allow_reimbursed and str(row["reimbursement_stage"] or "") == "reimbursed":
+            raise ValueError(f"批次「{row['name']}」已报销封口，无法移出条目；如需调整请先撤回已报销。")
         placeholders = ",".join("?" * len(entry_ids))
         cur = self.db.conn.execute(
             f"DELETE FROM batch_entries WHERE batch_id = ? AND entry_id IN ({placeholders})",
@@ -286,11 +323,21 @@ class BatchRepo:
         """把条目从一个批次原子移动到另一批次，避免加入成功但移出失败。"""
         if source_batch_id == target_batch_id:
             return {"added": 0, "removed": 0}
-        if not self._exists(source_batch_id) or not self._exists(target_batch_id):
+        src_row = self.db.conn.execute(
+            "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (source_batch_id,)
+        ).fetchone()
+        dst_row = self.db.conn.execute(
+            "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (target_batch_id,)
+        ).fetchone()
+        if not src_row or not dst_row:
             raise ValueError("批次不存在。")
         ids = list(dict.fromkeys(entry_ids or []))
         if not ids:
             return {"added": 0, "removed": 0}
+        if str(src_row["reimbursement_stage"] or "") == "reimbursed":
+            raise ValueError(f"批次「{src_row['name']}」已报销封口，无法移出条目；如需调整请先撤回已报销。")
+        if str(dst_row["reimbursement_stage"] or "") == "reimbursed":
+            raise ValueError(f"批次「{dst_row['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
         placeholders = ",".join("?" * len(ids))
         source_ids = [
             row["entry_id"]
@@ -377,11 +424,25 @@ class BatchRepo:
         return cur.rowcount
 
     def _set_entries_batch(
-        self, entry_ids: list[str], target_batch_id: str | None, now: str
+        self,
+        entry_ids: list[str],
+        target_batch_id: str | None,
+        now: str,
+        *,
+        _allow_reimbursed: bool = False,
     ) -> int:
         """在当前事务中设置唯一归属，并刷新受影响批次的更新时间。"""
+        target_reimbursed_name = ""
+        if target_batch_id and not _allow_reimbursed:
+            trow = self.db.conn.execute(
+                "SELECT name, reimbursement_stage FROM batches WHERE id = ?",
+                (target_batch_id,),
+            ).fetchone()
+            if trow and str(trow["reimbursement_stage"] or "") == "reimbursed":
+                target_reimbursed_name = str(trow["name"] or "")
         changed = 0
         touched: set[str] = set()
+        reimb_name_cache: dict[str, str] = {}
         for entry_id in list(dict.fromkeys(entry_ids or [])):
             if not self.db.conn.execute(
                 "SELECT 1 FROM entries WHERE id = ?", (entry_id,)
@@ -393,6 +454,25 @@ class BatchRepo:
             old_batch_id = old_row["batch_id"] if old_row else ""
             if old_batch_id == (target_batch_id or ""):
                 continue
+            if old_batch_id and not _allow_reimbursed:
+                if old_batch_id not in reimb_name_cache:
+                    orow = self.db.conn.execute(
+                        "SELECT name, reimbursement_stage FROM batches WHERE id = ?",
+                        (old_batch_id,),
+                    ).fetchone()
+                    reimb_name_cache[old_batch_id] = (
+                        str(orow["name"] or "")
+                        if (orow and str(orow["reimbursement_stage"] or "") == "reimbursed")
+                        else ""
+                    )
+                if reimb_name_cache[old_batch_id]:
+                    raise ValueError(
+                        f"批次「{reimb_name_cache[old_batch_id]}」已报销封口，无法移出条目；如需调整请先撤回已报销。"
+                    )
+            if target_batch_id and target_reimbursed_name:
+                raise ValueError(
+                    f"批次「{target_reimbursed_name}」已报销封口，无法调入条目；如需调整请先撤回已报销。"
+                )
             if old_batch_id:
                 self.db.conn.execute(
                     "DELETE FROM batch_entries WHERE entry_id = ?", (entry_id,)
@@ -525,12 +605,77 @@ class BatchRepo:
     def batches_of_entry(self, entry_id: str) -> list[dict]:
         """某条目所属的批次（用于条目详情/卡片展示归属）。"""
         rows = self.db.conn.execute(
-            """SELECT b.id, b.name, b.archived FROM batches b
-               JOIN batch_entries be ON be.batch_id = b.id
-               WHERE be.entry_id = ? ORDER BY b.updated_at DESC""",
+            """SELECT b.id, b.name, b.archived, b.reimbursement_stage, b.reimbursement_date
+                 FROM batches b
+                 JOIN batch_entries be ON be.batch_id = b.id
+                WHERE be.entry_id = ?
+                ORDER BY b.updated_at DESC""",
             (entry_id,),
         ).fetchall()
-        return [{"id": r["id"], "name": r["name"], "archived": bool(r["archived"])} for r in rows]
+        out = []
+        for r in rows:
+            stage = str(r["reimbursement_stage"] or "organizing").strip()
+            if stage not in VALID_REIMBURSEMENT_STAGES:
+                stage = "organizing"
+            out.append({
+                "id": r["id"],
+                "name": r["name"],
+                "archived": bool(r["archived"]),
+                "reimbursement_stage": stage,
+                "reimbursement_date": str(r["reimbursement_date"] or ""),
+            })
+        return out
+
+    def is_reimbursed(self, batch_id: str) -> bool:
+        if not batch_id:
+            return False
+        row = self.db.conn.execute(
+            "SELECT reimbursement_stage FROM batches WHERE id = ?", (batch_id,)
+        ).fetchone()
+        return bool(row and str(row["reimbursement_stage"] or "") == "reimbursed")
+
+    def reimbursed_batch_of_entry(self, entry_id: str) -> dict | None:
+        if not entry_id:
+            return None
+        row = self.db.conn.execute(
+            """SELECT b.id, b.name, b.reimbursement_date
+                 FROM batch_entries be
+                 JOIN batches b ON b.id = be.batch_id
+                WHERE be.entry_id = ? AND b.reimbursement_stage = 'reimbursed'
+                LIMIT 1""",
+            (entry_id,),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "reimbursement_date": str(row["reimbursement_date"] or ""),
+        }
+
+    def reimbursed_batches_of_entries(self, entry_ids: list[str]) -> dict[str, dict]:
+        ids = list(dict.fromkeys(str(e) for e in (entry_ids or []) if e))
+        if not ids:
+            return {}
+        out: dict[str, dict] = {}
+        for offset in range(0, len(ids), 900):
+            chunk = ids[offset:offset + 900]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self.db.conn.execute(
+                f"""SELECT be.entry_id, b.id, b.name, b.reimbursement_date
+                      FROM batch_entries be
+                      JOIN batches b ON b.id = be.batch_id
+                     WHERE be.entry_id IN ({placeholders})
+                       AND b.reimbursement_stage = 'reimbursed'""",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                out[row["entry_id"]] = {
+                    "id": row["id"],
+                    "name": row["name"],
+                    "reimbursement_date": str(row["reimbursement_date"] or ""),
+                }
+        return out
 
     def _entry_notes(self, batch_id: str) -> dict:
         rows = self.db.conn.execute(

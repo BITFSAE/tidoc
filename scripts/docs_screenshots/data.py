@@ -1,4 +1,4 @@
-"""截图用的虚构数据：8 条条目、2 位报账人、2 个批次，导入预览用的文件和绑定包，全部写进隔离数据目录。
+"""截图用的虚构数据：8 条条目、2 位报账人、3 个批次（其中一个已报销），导入预览用的文件和绑定包，全部写进隔离数据目录。
 
 这里没有真实发票、姓名、税号或账号。抬头沿用内置 BITFSAE 方案里的两个公开抬头。
 """
@@ -31,13 +31,13 @@ ROWS = [
      "[发票信息] 销售方名称识别到两个不同的结果：「示例能源设备有限公司」与「示例能源设备有限公 司」，"
      "已采用「示例能源设备有限公司」，请核对。；"
      "[付款截图识别] 付款截图识别到 820.00，但截图里有优惠券抵扣，请核对。", "820.00"),
-    (107, "U盘", "200.01", "张三", UNIVERSITY, 2, "示例数码商城", "2026-09-18", "", "", "ipp", None, None),
+    (107, "U盘", "200.01", "张三", UNIVERSITY, 3, "示例数码商城", "2026-09-18", "", "", "ipp", None, None),
     (108, "数显游标卡尺", "260.01", "李四", FOUNDATION, None, "示例机电设备有限公司", "2026-09-19", "", "实验室", "iqx", None, None),
 ]
 # 已标为已核对的提醒：106 的备注写明了券后实付，付款截图这条核对过，详情截图里灰显。
 REVIEWED = {106: ["付款截图识别到 820.00，但截图里有优惠券抵扣，请核对。"]}
 
-BATCH_NAMES = {1: "9 月第一批", 2: "9 月第二批"}
+BATCH_NAMES = {1: "9 月第一批", 2: "9 月第二批", 3: "9 月零星采购"}
 # 批次的示例备注，让「编辑批次」截图里能看到一段真实的填写内容。
 BATCH_NOTES = {1: "9 月上旬采购，月底前报账"}
 
@@ -152,7 +152,6 @@ def seed(api, work_dir: Path) -> None:
         "李四": backend.create_profile("李四", "王老师", False)["id"],
     }
     batches = {key: backend.create_batch(name, BATCH_NOTES.get(key, ""))["id"] for key, name in BATCH_NAMES.items()}
-    backend.update_batch_reimbursement(batches[1], "submitted_finance", "2026-09-25", "9 月上旬材料已转交财务处核验")
 
     work_dir.mkdir(parents=True, exist_ok=True)
     counter = itertools.count(1)
@@ -191,6 +190,16 @@ def seed(api, work_dir: Path) -> None:
         api.entries.recompute_status(entry_id)
         api.entries.mark_invoice_recognized(entry_id)
         time.sleep(1.1)  # 更新时间精确到秒，间隔一秒以上排序才稳定
+
+    # 批次只有「整理中」和「已报销」两种状态。第 3 个批次在条目入批后标记已报销，
+    # 截图里能看到批次栏和条目卡片批次徽标上的绿色对勾，以及已报销条目的只读状态。
+    backend.update_batch_reimbursement(batches[3], "reimbursed", "2026-09-28", "报销款已到账，材料已交财务处")
+    # 「9 月第一批」留一条变更记录供报销进度截图使用：先标记已报销再撤回，批次回到整理中，
+    # 其余截图（编辑批次、移动条目、绑定包补交材料等）仍能修改这一批的条目。
+    backend.update_batch_reimbursement(batches[1], "reimbursed", "2026-09-24", "材料已转交财务处核验")
+    backend.update_batch_reimbursement(
+        batches[1], "organizing", "", "财务退回，补一张付款截图后再报"
+    )
 
 
 def seed_bindle_preview(api, work_dir: Path) -> Path:

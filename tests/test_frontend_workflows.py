@@ -950,6 +950,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     const node = {
       tagName: tag.toUpperCase(), className: cls, innerHTML: html, textContent: '',
       value: '', checked: false, disabled: false, open: false, dataset: {}, children: [],
+      style: {},
       classList: {
         _set: new Set(cls ? cls.split(/\s+/) : []),
         toggle(k, on) { if (on === undefined ? !this._set.has(k) : on) this._set.add(k); else this._set.delete(k); },
@@ -957,9 +958,11 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
         remove(...ks) { ks.forEach(k => this._set.delete(k)); },
         contains(k) { return this._set.has(k); },
       },
-      setAttribute(k, v) { attrs.set(k, v); },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
       getAttribute(k) { return attrs.get(k) ?? null; },
       appendChild(c) { this.children.push(c); return c; },
+      append(...cs) { this.children.push(...cs); },
+      replaceChildren(...cs) { this.children = cs; },
       addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
       dispatch(ev) { (listeners[ev] || []).forEach(fn => fn()); },
       querySelector(sel) {
@@ -967,11 +970,13 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
         return children.get(sel);
       },
       querySelectorAll() { return []; },
+      getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+      scrollLeft: 0, scrollWidth: 0, clientWidth: 0,
       focus() {},
     };
     return node;
   };
-  let curModal, menuNode;
+  let curModal, menuNode, confirmCalls = 0;
   const apiCalls = [], toasts = [];
   document.createElement = (tag) => mkEl(tag);
   globalThis.el = mkEl;
@@ -979,11 +984,19 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   globalThis.mkBtn = (textContent, style, onclick) => Object.assign(mkEl('button'), {textContent, style, onclick});
   globalThis.toast = (msg, kind) => toasts.push([msg, kind]);
   globalThis.refreshEntries = async () => {};
+  globalThis.loadBatches = async () => {};
+  globalThis.confirmDialog = async () => { confirmCalls += 1; return true; };
   globalThis.iconEdit = () => '<svg/>';
   globalThis.iconCheck = () => '<svg/>';
+  globalThis.iconNote = () => '<svg/>';
   globalThis.uiIcon = () => '<svg/>';
   globalThis.showContextMenu = (m) => { menuNode = m; };
   globalThis.closeEntryMenu = () => {};
+  globalThis.syncHorizontalScrollers = () => {};
+  globalThis.verificationVisible = () => false;
+  globalThis.cloudRecognitionVisible = () => false;
+  globalThis.AdapterUI = { schemeBadgeHtml: () => '', cardActions: () => [], bindCardActions: () => {} };
+  document.querySelector('#batchFolders').querySelector = () => mkEl();
   globalThis.modal = (opts) => {
     curModal = {...opts, mask: {isConnected: true}, close() {
       this.closed = true; this.mask.isConnected = false; opts.onClose?.();
@@ -992,38 +1005,105 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   };
 
   const batchObj = {
-    id: 'b-1', name: '七月采购', archived: false, count: 2,
-    stats: {total: '100.00', draft: 0, partial: 0, complete: 2, check_blocked: 0, check_warning: 0, by_profile: []},
-    reimbursement_stage: 'submitted_finance', reimbursement_date: '2026-07-05', reimbursement_note: '交财务',
+    id: 'b-1', name: '七月采购', archived: false, count: 2, entry_ids: ['e-1', 'e-2'],
+    stats: {count: 2, total: '100.00', draft: 0, partial: 0, complete: 2, check_blocked: 0, check_warning: 0, by_profile: []},
+    reimbursement_stage: 'organizing', reimbursement_date: '', reimbursement_note: '',
   };
   State.batches = [batchObj];
   State.batchFilter = 'b-1';
   State.entries = [];
+  State.selected = new Set();
 
   let hubConnected = false, hubIsAdmin = false, hubShared = null;
   globalThis.HubUI = {
     isConnected: () => hubConnected,
     isAdmin: () => hubIsAdmin,
     batchInfo: () => hubShared,
+    batchIndicatorHtml: () => '',
+    badgeHtml: () => '',
+    cardNoteHtml: () => '',
+    renderBatchBar: () => {},
     refreshState: async () => {},
   };
   globalThis.Api = {
     getBatch: async () => ({...batchObj}),
     updateBatchReimbursement: async (...args) => { apiCalls.push(['localSave', ...args]); return {batch: batchObj}; },
-    batchReimbursementHistory: async (id) => { apiCalls.push(['localHist', id]); return {history: [{from_stage: 'organizing', to_stage: 'submitted_finance', stage_date: '2026-07-05', note: '交财务', actor_name: '本机', changed_at: '2026-07-05T10:00:00'}]}; },
+    batchReimbursementHistory: async (id) => { apiCalls.push(['localHist', id]); return {history: [{from_stage: 'organizing', to_stage: 'reimbursed', stage_date: '2026-07-05', note: '已打款', actor_name: '本机', changed_at: '2026-07-05T10:00:00'}]}; },
     hubUpdateBatchReimbursement: async (...args) => { apiCalls.push(['hubSave', ...args]); return {batch: batchObj}; },
     hubBatchReimbursementHistory: async (id) => { apiCalls.push(['hubHist', id]); return {history: []}; },
   };
 
-  // 1. Batch summary bar renders stage pill cleanly
+  // 1. Summary bar shows 整理中 for organizing and legacy submitted_finance; green 已报销 · 日期 for reimbursed
   updateListSummary();
-  assert.match(document.querySelector('#stats').innerHTML, /整批已交财务 · 2026-07-05/);
+  assert.match(document.querySelector('#stats').innerHTML, /<span>整理中<\/span>/);
+  batchObj.reimbursement_stage = 'submitted_finance';
+  updateListSummary();
+  assert.match(document.querySelector('#stats').innerHTML, /<span>整理中<\/span>/);
 
-  // 2. Context menu contains '报销进度'
+  // Batch menu for organizing shows 标为已报销…
   openBatchMenu(10, 10, batchObj);
-  assert.ok(menuNode.children.some(it => String(it.innerHTML || '').includes('报销进度')));
+  assert.ok(menuNode.children.some(it => String(it.innerHTML || '').includes('标为已报销…')));
 
-  // 3. Offline dialog allows editing & lazy-loads history on <details> toggle
+  // 2. Reimbursed batch: folder chip shows .batch-reimb-mark (not 已交财务), card badge has is-reimbursed, summary shows 已报销 · 日期
+  batchObj.reimbursement_stage = 'reimbursed';
+  batchObj.reimbursement_date = '2026-07-05';
+  batchObj.reimbursement_note = '已打款';
+  renderBatchFolders();
+  const folderHtml = document.querySelector('#batchFolders').innerHTML;
+  assert.match(folderHtml, /class="batch-reimb-mark"/);
+  assert.doesNotMatch(folderHtml, /已交财务/);
+
+  updateListSummary();
+  assert.match(document.querySelector('#stats').innerHTML, /batch-stage-pill is-reimbursed/);
+  assert.match(document.querySelector('#stats').innerHTML, /已报销 · 2026-07-05/);
+
+  State.batchFilter = '';
+  const cardNode = entryCard({
+    id: 'e-1', profile_id: 'p-1', profile_name: '张三', seller: '测试店', total: '50.00',
+    invoice_date: '2026-07-01', invoice_no: 'INV-1', status: 'complete', attachments: [],
+    fields: { paid_amount: { current: '50.00' }, actual_item: { current: '耗材' }, notes: { current: '' } },
+    batches: [{ id: 'b-1', name: '七月采购', archived: false, reimbursement_stage: 'reimbursed', reimbursement_date: '2026-07-05' }],
+    tags: [], check_lines: [],
+  });
+  State.batchFilter = 'b-1';
+  const cardHtml = cardNode.children.map(c => c.innerHTML || '').join('');
+  assert.match(cardHtml, /badge batch badge-action is-reimbursed/);
+
+  // Batch menu for reimbursed shows 报销状态 / 撤回… and disables 删除批次
+  openBatchMenu(10, 10, batchObj);
+  assert.ok(menuNode.children.some(it => String(it.innerHTML || '').includes('报销状态 / 撤回…')));
+  const delBtn = menuNode.children.find(it => String(it.innerHTML || '').includes('删除批次'));
+  assert.ok(delBtn && delBtn.className.includes('is-disabled') && delBtn.getAttribute('aria-disabled') === 'true');
+
+  // Entry menu on reimbursed entry keeps notes/tags/batch-note and omits move/delete actions
+  openEntryMenu(10, 10, {
+    id: 'e-1',
+    batches: [{ id: 'b-1', name: '七月采购', archived: false, reimbursement_stage: 'reimbursed', reimbursement_date: '2026-07-05' }],
+    check_lines: [],
+  });
+  const entryMenuLabels = menuNode.children.map(it => String(it.innerHTML || ''));
+  assert.ok(entryMenuLabels.some(s => s.includes('编辑条目备注')));
+  assert.ok(entryMenuLabels.some(s => s.includes('打标签')));
+  assert.ok(entryMenuLabels.some(s => s.includes('批次催办备注')));
+  assert.ok(!entryMenuLabels.some(s => s.includes('移动到其他批次')));
+  assert.ok(!entryMenuLabels.some(s => s.includes('移出当前批次')));
+  assert.ok(!entryMenuLabels.some(s => s.includes('删除条目')));
+
+  // 3. Offline dialog for organizing: has #reimbAlsoArchive, empty-batch guard, and saves with alsoArchive
+  batchObj.reimbursement_stage = 'organizing';
+  batchObj.reimbursement_date = '';
+  batchObj.reimbursement_note = '';
+  batchObj.count = 0;
+  batchObj.entry_ids = [];
+  batchObj.stats.count = 0;
+  await openBatchReimbursementDialog(batchObj);
+  assert.equal(curModal.footer[1].disabled, true);
+  assert.match(curModal.body.innerHTML, /空批次不能标记为已报销/);
+  curModal.close();
+
+  batchObj.count = 2;
+  batchObj.entry_ids = ['e-1', 'e-2'];
+  batchObj.stats.count = 2;
   const originalGetBatch = Api.getBatch;
   let resolveBatch, batchReads = 0;
   Api.getBatch = () => { batchReads += 1; return new Promise(resolve => { resolveBatch = resolve; }); };
@@ -1034,20 +1114,24 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   await Promise.all([firstOpen, duplicateOpen]);
   Api.getBatch = originalGetBatch;
   assert.equal(curModal.footer.length, 2);
-  curModal.body.querySelector('[name="reimbStage"]:checked').value = 'reimbursed';
+  assert.match(curModal.body.innerHTML, /id="reimbAlsoArchive"/);
   curModal.body.querySelector('#reimbDate').value = '2026-07-12';
   curModal.body.querySelector('#reimbNote').value = '已到账';
+  curModal.body.querySelector('#reimbAlsoArchive').checked = true;
   const details = curModal.body.querySelector('#reimbHistoryDetails');
   details.open = true;
   await details.dispatch('toggle');
   await new Promise(r => setTimeout(r, 0));
   assert.equal(apiCalls[0][0], 'localHist');
-  assert.match(curModal.body.querySelector('#reimbHistoryBox').innerHTML, /整理中 → 已交财务/);
+  assert.match(curModal.body.querySelector('#reimbHistoryBox').innerHTML, /整理中 → 已报销/);
   await curModal.footer[1].onclick();
-  assert.deepEqual(apiCalls[1], ['localSave', 'b-1', 'reimbursed', '2026-07-12', '已到账']);
+  assert.deepEqual(apiCalls[1], ['localSave', 'b-1', 'reimbursed', '2026-07-12', '已到账', true, false]);
   assert.equal(curModal.closed, true);
 
-  // 4. Shared batch as member is read-only; as admin calls hubUpdateBatchReimbursement
+  // 4. Shared archived reimbursed batch: member is read-only; admin can one-step 撤回已报销 with unarchiveIfNeeded=true
+  batchObj.reimbursement_stage = 'reimbursed';
+  batchObj.reimbursement_date = '2026-07-12';
+  batchObj.archived = true;
   hubConnected = true;
   hubIsAdmin = false;
   hubShared = {space_id: 'sp-1', reimbursement_revision: 3};
@@ -1059,16 +1143,92 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   hubIsAdmin = true;
   await openBatchReimbursementDialog(batchObj);
   assert.equal(curModal.footer.length, 2);
-  curModal.body.querySelector('[name="reimbStage"]:checked').value = 'organizing';
-  curModal.body.querySelector('#reimbDate').value = '';
+  const revokeBtn = curModal.footer.find(b => b.textContent === '撤回已报销');
+  assert.ok(revokeBtn);
   curModal.body.querySelector('#reimbNote').value = '退回补图';
-  await curModal.footer[1].onclick();
-  assert.deepEqual(apiCalls.at(-1), ['hubSave', 'b-1', 'organizing', '', '退回补图', 3]);
+  await revokeBtn.onclick();
+  assert.equal(confirmCalls, 1);
+  assert.deepEqual(apiCalls.at(-1), ['hubSave', 'b-1', 'organizing', '', '退回补图', 3, false, true]);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")
 
-  // 5. Archived batch is read-only even for admin
-  batchObj.archived = true;
-  await openBatchReimbursementDialog(batchObj);
-  assert.equal(curModal.footer.length, 1);
-  assert.match(curModal.body.innerHTML, /已归档批次默认只读/);
+
+def test_archived_search_match_hint_and_jump():
+    run_selection(r"""
+(async () => {
+  const mkEl = (tag = 'div', cls = '', html = '') => {
+    const attrs = new Map();
+    const listeners = {};
+    const children = [];
+    const node = {
+      tagName: tag.toUpperCase(), className: cls, innerHTML: html, textContent: '',
+      value: '', hidden: false, dataset: {}, children, style: {},
+      classList: {
+        _set: new Set(cls ? cls.split(/\s+/) : []),
+        toggle(k, on) { if (on === undefined ? !this._set.has(k) : on) this._set.add(k); else this._set.delete(k); },
+        add(...ks) { ks.forEach(k => this._set.add(k)); },
+        remove(...ks) { ks.forEach(k => this._set.delete(k)); },
+        contains(k) { return this._set.has(k); },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      appendChild(c) { children.push(c); return c; },
+      replaceChildren(...cs) { this.children = cs; },
+      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+      querySelector(sel) {
+        if (sel === '[data-jump-archived]') return this._jumpBtn ||= mkEl('button');
+        return mkEl();
+      },
+      querySelectorAll() { return []; },
+      getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+      scrollLeft: 0, scrollWidth: 0, clientWidth: 0,
+      focus() {},
+    };
+    return node;
+  };
+  document.createElement = (tag) => mkEl(tag);
+  globalThis.el = mkEl;
+  globalThis.esc = s => String(s ?? '');
+  globalThis.showSearchHintIfEmpty = () => {};
+  globalThis.updateQuickViewButtons = () => {};
+  globalThis.syncHorizontalScrollers = () => {};
+  globalThis.syncFilterControlStates = () => {};
+  globalThis.renderBatchFolders = () => {};
+
+  const focused = [];
+  globalThis.refreshEntries = async () => { focused.push([State.batchFilter, document.querySelector('#filterKeyword').value, document.querySelector('#filterProfile').value]); };
+
+  document.querySelector('#filterKeyword').value = '示波器';
+  document.querySelector('#filterProfile').value = 'p-1';
+  State.batchFilter = '';
+  State.selected = new Set(['e-1']);
+  State.tagFilter = '设备';
+
+  // Case 1: matched_with_filters > 0 -> shows '查看已归档', keeps filters and switches to ARCHIVED_BATCH_ID
+  const bar1 = buildArchivedMatchBar({ keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 });
+  assert.ok(bar1);
+  assert.match(bar1.innerHTML, /已归档中还有 <b>2<\/b> 条匹配/);
+  assert.match(bar1.innerHTML, /查看已归档/);
+  bar1.querySelector('[data-jump-archived]').onclick();
+  assert.equal(State.selected.size, 0);
+  assert.equal(State.batchFilter, ARCHIVED_BATCH_ID);
+  assert.equal(document.querySelector('#filterKeyword').value, '示波器');
+  assert.equal(document.querySelector('#filterProfile').value, 'p-1');
+
+  // Case 2: matched_with_filters === 0 & matched_keyword_only === 3 -> shows '清空筛选并查看已归档', clears extra filters while keeping keyword
+  State.batchFilter = '';
+  State.selected = new Set(['e-2']);
+  document.querySelector('#filterProfile').value = 'p-1';
+  State.tagFilter = '设备';
+  const bar2 = buildArchivedMatchBar({ keyword: '示波器', matched_with_filters: 0, matched_keyword_only: 3 });
+  assert.ok(bar2);
+  assert.match(bar2.innerHTML, /已归档中有 <b>3<\/b> 条匹配「示波器」（被当前筛选隐藏）/);
+  assert.match(bar2.innerHTML, /清空筛选并查看已归档/);
+  bar2.querySelector('[data-jump-archived]').onclick();
+  assert.equal(State.selected.size, 0);
+  assert.equal(State.batchFilter, ARCHIVED_BATCH_ID);
+  assert.equal(document.querySelector('#filterKeyword').value, '示波器');
+  assert.equal(document.querySelector('#filterProfile').value, '');
+  assert.equal(State.tagFilter, '');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)

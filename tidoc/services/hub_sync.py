@@ -503,16 +503,23 @@ class HubClient:
         stage_date: str = "",
         note: str = "",
         expected_revision: int,
+        also_archive: bool = False,
+        unarchive_if_needed: bool = False,
     ) -> dict:
+        body: dict[str, Any] = {
+            "stage": stage,
+            "stage_date": str(stage_date or "").strip(),
+            "note": str(note or "").strip(),
+            "expected_revision": int(expected_revision),
+        }
+        if also_archive:
+            body["also_archive"] = True
+        if unarchive_if_needed:
+            body["unarchive_if_needed"] = True
         res = self._request_json(
             "POST",
             f"/api/v1/spaces/{space_id}/reimbursement",
-            {
-                "stage": stage,
-                "stage_date": str(stage_date or "").strip(),
-                "note": str(note or "").strip(),
-                "expected_revision": int(expected_revision),
-            },
+            body,
         )
         return res["space"]
 

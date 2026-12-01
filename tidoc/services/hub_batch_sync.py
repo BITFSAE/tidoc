@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 from ..adapters.service import AdapterService
 from ..db.attachments import AttachmentRepo
-from ..db.batches import BatchRepo
+from ..db.batches import BatchRepo, VALID_REIMBURSEMENT_STAGES
 from ..db.entries import EntryRepo
 from ..db.paths import DataRoot
 from . import bindle as storage
@@ -40,6 +40,43 @@ MEMBER_DISCOVERY_INTERVAL_SECONDS = 15.0
 
 def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _normalize_reimbursement_stage(raw: Any) -> str:
+    stage = str(raw or "organizing").strip()
+    return stage if stage in VALID_REIMBURSEMENT_STAGES else "organizing"
+
+
+def _rescue_unlinked_batch_entries(
+    conn: sqlite3.Connection,
+    batches_repo: BatchRepo,
+    batch_id: str,
+    server_url: str,
+    space_id: str,
+) -> list[str]:
+    if _has_hub_entry_links_table(conn):
+        rows = conn.execute(
+            """SELECT be.entry_id
+                 FROM batch_entries be
+                WHERE be.batch_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM hub_entry_links h
+                       WHERE h.entry_id = be.entry_id
+                         AND h.server_url = ?
+                         AND h.space_id = ?
+                  )
+                ORDER BY be.added_at, be.entry_id""",
+            (batch_id, server_url, space_id),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT entry_id FROM batch_entries WHERE batch_id = ? ORDER BY added_at, entry_id",
+            (batch_id,),
+        ).fetchall()
+    unlinked_ids = [str(r["entry_id"]) for r in rows if r["entry_id"]]
+    if unlinked_ids:
+        batches_repo._set_entries_batch(unlinked_ids, None, _now_iso(), _allow_reimbursed=True)
+    return unlinked_ids
 
 
 def _resolve_pull_scheme_id(adapters: AdapterService, batch_scheme_id: str = "") -> str:
@@ -2110,7 +2147,7 @@ class HubBatchSyncManager:
                 ).fetchone()
                 if reimb_row:
                     local_reimb = {
-                        "stage": str(reimb_row["reimbursement_stage"] or "organizing"),
+                        "stage": _normalize_reimbursement_stage(reimb_row["reimbursement_stage"]),
                         "date": str(reimb_row["reimbursement_date"] or ""),
                         "note": str(reimb_row["reimbursement_note"] or ""),
                     }
@@ -2245,7 +2282,7 @@ class HubBatchSyncManager:
             if "reimbursement_stage" in space:
                 api.batches.sync_reimbursement_from_hub(
                     target_bid,
-                    stage=str(space.get("reimbursement_stage") or "organizing"),
+                    stage=_normalize_reimbursement_stage(space.get("reimbursement_stage")),
                     stage_date=str(space.get("reimbursement_date") or ""),
                     note=str(space.get("reimbursement_note") or ""),
                     updated_at=str(space.get("reimbursement_updated_at") or ""),
@@ -2372,9 +2409,21 @@ class HubBatchSyncManager:
                         if existing_bid:
                             rec = links[existing_bid]
                             local = conn.execute("SELECT archived FROM batches WHERE id=?", (existing_bid,)).fetchone()
-                            if rec.get("auto_received") and rec.get("space_archived") and local and not local["archived"]:
-                                rec.update(auto_sync=True, space_archived=False, last_state="manual", last_message="等待接收材料")
-                                new_batches.append(existing_bid)
+                            if rec.get("auto_received") and rec.get("space_archived") and local:
+                                if not local["archived"] or rec.get("auto_archived_by_space"):
+                                    if local["archived"] and rec.get("auto_archived_by_space"):
+                                        conn.execute(
+                                            "UPDATE batches SET archived = 0, updated_at = ? WHERE id = ?",
+                                            (_now_iso(), existing_bid),
+                                        )
+                                    rec.update(
+                                        auto_sync=True,
+                                        space_archived=False,
+                                        auto_archived_by_space=False,
+                                        last_state="manual",
+                                        last_message="等待接收材料",
+                                    )
+                                    new_batches.append(existing_bid)
                             continue
                         if (not int(space.get("entry_count") or 0)
                                 or _receive_key(url, uid, space["id"]) in ignored):
@@ -2393,7 +2442,7 @@ class HubBatchSyncManager:
                             (
                                 bid,
                                 space["name"],
-                                str(space.get("reimbursement_stage") or "organizing"),
+                                _normalize_reimbursement_stage(space.get("reimbursement_stage")),
                                 str(space.get("reimbursement_date") or ""),
                                 str(space.get("reimbursement_note") or ""),
                                 str(space.get("reimbursement_updated_at") or ""),
@@ -2637,9 +2686,11 @@ class HubBatchSyncManager:
         remote_meta_by_id = {str(r["id"]): r for r in remote_entries_meta if r.get("id")}
 
         has_remote_reimb = "reimbursement_stage" in remote_space
+        remote_reimb_stage = _normalize_reimbursement_stage(remote_space.get("reimbursement_stage"))
         remote_reimb_rev = int(remote_space.get("reimbursement_revision") or 0) if has_remote_reimb else int(rec.get("reimbursement_revision") or 0)
         reimb_needs_upgrade = False
         reimb_changed = False
+        rescued_ids: list[str] = []
         if has_remote_reimb:
             worker_db, _adapters, _entries, _att, batches_repo = self._open_worker_repos()
             try:
@@ -2648,13 +2699,17 @@ class HubBatchSyncManager:
                 make_commit_guard(require_auto_sync=not force_manual)(conn)
                 reimb_changed = batches_repo.sync_reimbursement_from_hub(
                     batch_id,
-                    stage=str(remote_space.get("reimbursement_stage") or "organizing"),
+                    stage=remote_reimb_stage,
                     stage_date=str(remote_space.get("reimbursement_date") or ""),
                     note=str(remote_space.get("reimbursement_note") or ""),
                     updated_at=str(remote_space.get("reimbursement_updated_at") or ""),
                     updated_by=str(remote_space.get("reimbursement_updated_by_name") or ""),
                     commit=False,
                 )
+                if remote_reimb_stage == "reimbursed":
+                    rescued_ids = _rescue_unlinked_batch_entries(
+                        conn, batches_repo, batch_id, server_url, space_id
+                    )
                 conn.commit()
             except hub_sync.HubError as exc:
                 worker_db.conn.rollback()
@@ -2663,13 +2718,27 @@ class HubBatchSyncManager:
                 raise
             finally:
                 worker_db.close()
-            if reimb_changed:
+            if rescued_ids:
+                with self._lock:
+                    self._cache_invalidate_entries_locked(server_url, user_id, space_id, rescued_ids)
+            if reimb_changed or rescued_ids:
                 self.bump_generation()
         else:
             reimb_needs_upgrade = True
 
         if remote_space_status == "archived":
-            msg = "该共享批次已归档，同步已暂停。"
+            archive_local = not bool(rec.get("space_archived"))
+            if rescued_ids:
+                msg = f"已报销封口，{len(rescued_ids)} 条未上传的本地条目已移至「未进批次」"
+            elif remote_reimb_stage == "reimbursed":
+                msg = "该共享批次已报销封口并归档，同步已暂停。"
+            else:
+                msg = "该共享批次已归档，同步已暂停。"
+            cleaned_entry_states = dict(rec.get("entry_sync_states") or {})
+            cleaned_suppressed = dict(rec.get("suppressed_conflicts") or {})
+            for eid in rescued_ids:
+                cleaned_entry_states.pop(eid, None)
+                cleaned_suppressed.pop(eid, None)
             self._commit_batch_meta(
                 batch_id, server_url, user_id, space_id,
                 account_epoch=account_epoch, batch_epoch=batch_epoch,
@@ -2680,8 +2749,11 @@ class HubBatchSyncManager:
                     "last_state": "paused",
                     "last_message": msg,
                     "space_archived": True,
+                    "archive_local_batch": archive_local,
                     "reimbursement_revision": remote_reimb_rev,
                     "reimbursement_needs_upgrade": reimb_needs_upgrade,
+                    "entry_sync_states": cleaned_entry_states,
+                    "suppressed_conflicts": cleaned_suppressed,
                 },
             )
             with self._lock:
@@ -3002,6 +3074,9 @@ class HubBatchSyncManager:
         # Phase 4: Read local batch entries & plan Push (no network while reading DB).
         entry_sync_states: dict[str, dict] = dict(rec.get("entry_sync_states") or {})
         suppressed_conflicts: dict[str, dict] = dict(rec.get("suppressed_conflicts") or {})
+        for rescued_eid in rescued_ids:
+            entry_sync_states.pop(rescued_eid, None)
+            suppressed_conflicts.pop(rescued_eid, None)
         pull_conflict_local_ids: set[str] = set()
 
         worker_db, adapters, entries_repo, attachments_repo, _ = self._open_worker_repos()
@@ -3246,6 +3321,13 @@ class HubBatchSyncManager:
                                 fp_info.fingerprint, b_digest, local_digest
                             )
                         continue
+                    if remote_reimb_stage == "reimbursed":
+                        unchanged_count += 1
+                        if fp_info is not None and _file_stats_unchanged(fp_info.file_stats):
+                            pending_cache_updates[eid] = _EntryFingerprintCacheRecord(
+                                fp_info.fingerprint, b_digest, local_digest
+                            )
+                        continue
                     if rmeta.get("review_state") == "locked" and user_role != "admin":
                         next_suppressed[eid] = {
                             "bundle_digest": b_digest,
@@ -3328,6 +3410,9 @@ class HubBatchSyncManager:
                         "display": disp,
                     })
                 else:
+                    if remote_reimb_stage == "reimbursed":
+                        unchanged_count += 1
+                        continue
                     prev_sup = suppressed_conflicts.get(eid)
                     if (
                         not force_manual
@@ -3659,8 +3744,10 @@ class HubBatchSyncManager:
             parts.append(f"审核状态 {pulled_summary['status_updated']} 条")
         if pulled_summary["withdrawn_updated"]:
             parts.append(f"撤回状态 {pulled_summary['withdrawn_updated']} 条")
-        if reimb_changed and not parts:
-            parts.append("报销进度已同步")
+        if rescued_ids:
+            parts.append(f"已报销封口，{len(rescued_ids)} 条未上传的本地条目已移至「未进批次」")
+        elif reimb_changed and not parts:
+            parts.append("已报销封口" if remote_reimb_stage == "reimbursed" else "报销进度已同步")
 
         if stopped_early:
             final_state = "stopped"
@@ -3803,12 +3890,23 @@ class HubBatchSyncManager:
                     if existing_tomb is not None and int((existing_tomb or {}).get("revision") or 0) <= int(cleared_rev or 0):
                         preserved_deleted.pop(rid, None)
             new_name = updates.get("space_name")
+            archive_local = bool(updates.pop("archive_local_batch", False))
             renamed = False
             if cur.get("auto_received") and new_name and new_name != cur.get("space_name"):
                 renamed = conn.execute(
                     "UPDATE batches SET name=?,updated_at=? WHERE id=? AND name=?",
                     (new_name, _now_iso(), batch_id, cur.get("space_name")),
                 ).rowcount
+            did_archive = False
+            if archive_local:
+                row_arch = conn.execute("SELECT archived FROM batches WHERE id = ?", (batch_id,)).fetchone()
+                if row_arch and not row_arch["archived"]:
+                    conn.execute(
+                        "UPDATE batches SET archived = 1, updated_at = ? WHERE id = ?",
+                        (_now_iso(), batch_id),
+                    )
+                    updates["auto_archived_by_space"] = True
+                    did_archive = True
             if "needs_fix_count" in updates:
                 updates.update(
                     _compute_batch_review_counts(
@@ -3822,7 +3920,7 @@ class HubBatchSyncManager:
             links[batch_id] = cur
             _write_batch_links(conn, links, commit=False)
             conn.commit()
-            if renamed:
+            if renamed or did_archive:
                 self.bump_generation()
             return True
         except Exception:

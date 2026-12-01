@@ -377,6 +377,8 @@ class _HubHandler(BaseHTTPRequestHandler):
                     stage_date=body.get("stage_date", ""),
                     note=body.get("note", ""),
                     expected_revision=body.get("expected_revision"),
+                    also_archive=bool(body.get("also_archive")),
+                    unarchive_if_needed=bool(body.get("unarchive_if_needed")),
                 )
                 self._send_json(200, {"ok": True, "space": space})
                 return

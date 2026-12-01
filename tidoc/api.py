@@ -120,12 +120,20 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         拖慢桥就绪，导致前端首个调用报「后端方法不存在」。
         """
         internal = {"bind_window", "queue_launch_file", "enable_native_drop"}
-        return [
+        return list(dict.fromkeys(
             name for base in type(self).__mro__ for name in vars(base)
             if not name.startswith("_")
             and name not in internal
             and callable(getattr(type(self), name))
-        ]
+        ))
+
+    def _ensure_entries_not_reimbursed(self, entry_ids, action: str = "修改") -> None:
+        reimbursed = self.batches.reimbursed_batches_of_entries(list(entry_ids or []))
+        if reimbursed:
+            batch = next(iter(reimbursed.values()))
+            raise ValueError(
+                f"该条目所属批次「{batch['name']}」已报销封口，无法{action}；仅可修改备注和标签，如需调整请先撤回已报销。"
+            )
 
     def bind_window(self, window) -> None:
         self._window = window
@@ -408,6 +416,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         from .engine.models import FIELD_AGREE, FIELD_VERIFIED
         from .engine.money import d
 
+        self._ensure_entries_not_reimbursed(entry_ids, "重新识别")
         results = []
         seen = set()
         for entry_id in entry_ids or []:
@@ -542,6 +551,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         scheme = self.adapters.get_scheme(scheme_id)
         if batch_id:
             batch = self.batches.get(batch_id)
+            if batch and batch.get("reimbursement_stage") == "reimbursed":
+                raise ValueError(f"批次「{batch['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
             if not scheme_id and batch and batch.get("default_scheme_id"):
                 scheme = self.adapters.get_scheme(batch["default_scheme_id"])
                 scheme["current_revision_id"] = batch["default_revision_id"]
@@ -776,6 +787,10 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         candidate_ids = {str(value) for value in (candidate_entry_ids or []) if value}
         if candidate_ids:
             entries = [entry for entry in entries if entry.get("id") in candidate_ids]
+        entries = [
+            entry for entry in entries
+            if not any(b.get("reimbursement_stage") == "reimbursed" for b in (entry.get("batches") or []))
+        ]
         return suggest_material_bindings(
             infos or [], entries, payment_ai_enabled=self._payment_ai_enabled()
         )
@@ -793,9 +808,11 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         created, created_entries, failed = [], [], []
         self._require_adapter_ready()
         scheme = self.adapters.get_scheme(scheme_id)
-        if batch_id and not scheme_id:
+        if batch_id:
             batch = self.batches.get(batch_id)
-            if batch and batch.get("default_scheme_id"):
+            if batch and batch.get("reimbursement_stage") == "reimbursed":
+                raise ValueError(f"批次「{batch['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
+            if not scheme_id and batch and batch.get("default_scheme_id"):
                 scheme = self.adapters.get_scheme(batch["default_scheme_id"])
                 scheme["current_revision_id"] = batch["default_revision_id"]
                 scheme["definition"] = self.adapters.get_revision(batch["default_revision_id"])
@@ -852,6 +869,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                     "existing_batch_id": exc.existing.get("batch_id"),
                     "existing_batch_name": exc.existing.get("batch_name") or "",
                     "existing_batch_archived": bool(exc.existing.get("batch_archived")),
+                    "existing_batch_reimbursed": bool(exc.existing.get("batch_reimbursed")),
+                    "existing_batch_reimbursement_date": exc.existing.get("batch_reimbursement_date") or "",
                     "invoice_no": exc.existing.get("invoice_no") or "",
                 })
             except Exception as exc:  # noqa: BLE001 — 单组失败不阻断其余
@@ -870,8 +889,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         return {"created": len(created), "entry_ids": created, "created_entries": created_entries, "failed": failed}
 
     # ------------------------------------------------------------ 条目管理
-    @_guard
-    def list_entries(self, filters=None):
+    def _list_entries_filtered(self, filters=None) -> list[dict]:
         filters = dict(filters or {})
         if filters.get("hub_review_state"):
             cfg = self._hub_config()
@@ -911,6 +929,36 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         return entries
 
     @_guard
+    def list_entries(self, filters=None):
+        return self._list_entries_filtered(filters)
+
+    @_guard
+    def count_archived_matches(self, filters=None):
+        archived_filters = dict(filters or {})
+        for key in (
+            "batch_id",
+            "exclude_batch_id",
+            "not_in_batch_id",
+            "active_only",
+            "archived_only",
+            "unbatched",
+            "unbatched_only",
+        ):
+            archived_filters.pop(key, None)
+        archived_filters["archived_only"] = True
+        matched_with_filters = len(self._list_entries_filtered(archived_filters))
+        keyword = str(archived_filters.get("keyword") or "").strip()
+        matched_keyword_only = (
+            len(self._list_entries_filtered({"keyword": keyword, "archived_only": True}))
+            if keyword
+            else 0
+        )
+        return {
+            "matched_with_filters": matched_with_filters,
+            "matched_keyword_only": matched_keyword_only,
+        }
+
+    @_guard
     def railway_filter_options(self, filters=None):
         return self.entries.railway_filter_options(**(filters or {}))
 
@@ -934,6 +982,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
 
     @_guard
     def update_field(self, entry_id, field, value, profile_id=""):
+        if field != "notes":
+            self._ensure_entries_not_reimbursed([entry_id], "修改字段")
         result = self.entries.update_field(entry_id, field, value, profile_id)
         if not (field == "paid_amount" and self._refresh_paid_comparison(entry_id)):
             self.entries.recompute_status(entry_id)
@@ -954,6 +1004,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     def set_recognized_paid_amount(self, entry_id, value):
         from .db.entries import VALUE_SOURCE_PAYMENT_AI
 
+        self._ensure_entries_not_reimbursed([entry_id], "修改实付金额")
         result = self.entries.update_field(
             entry_id,
             "paid_amount",
@@ -969,6 +1020,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     def correct_locked_field(self, entry_id, field, value, profile_id=""):
         from .services.ocr import refresh_entry_check
 
+        self._ensure_entries_not_reimbursed([entry_id], "修正关键信息")
         self.entries.correct_locked_field(entry_id, field, value, profile_id)
         refresh_entry_check(self.entries, entry_id)
         return self.entries.get(entry_id)
@@ -976,20 +1028,24 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     @_guard
     def review_check_lines(self, entry_id, texts, reviewed=True, operator_profile_id=""):
         """把条目的识别提醒标为已核对或撤销，返回刷新后的条目。"""
+        self._ensure_entries_not_reimbursed([entry_id], "核对识别提醒")
         self.entries.review_check_lines(entry_id, texts or [], bool(reviewed), operator_profile_id)
         return self.get_entry(entry_id)
 
     @_guard
     def review_all_check_lines(self, entry_ids, operator_profile_id=""):
         """批量把所选条目的识别提醒全部标为已核对，返回涉及的条目数和提醒条数。"""
+        self._ensure_entries_not_reimbursed(entry_ids, "核对识别提醒")
         return self.entries.review_all_check_lines(entry_ids or [], operator_profile_id)
 
     @_guard
     def update_entry_profile(self, entry_id, profile_id, operator_profile_id=""):
+        self._ensure_entries_not_reimbursed([entry_id], "更换报账人")
         return self.entries.set_profile(entry_id, profile_id, operator_profile_id)
 
     @_guard
     def update_entry_profiles(self, entry_ids, profile_id, operator_profile_id=""):
+        self._ensure_entries_not_reimbursed(entry_ids, "更换报账人")
         return {
             "changed": self.entries.set_profiles(
                 entry_ids or [], profile_id, operator_profile_id
@@ -1006,6 +1062,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
 
     @_guard
     def delete_entry(self, entry_id):
+        self._ensure_entries_not_reimbursed([entry_id], "删除条目")
         deleted, cleanup_warning = self._delete_entries_with_files([entry_id])
         return {
             "deleted": entry_id if deleted else "",
@@ -1014,6 +1071,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
 
     @_guard
     def delete_entries(self, entry_ids):
+        self._ensure_entries_not_reimbursed(entry_ids, "删除条目")
         deleted, cleanup_warning = self._delete_entries_with_files(entry_ids or [])
         return {"deleted": deleted, "cleanup_warning": cleanup_warning}
 
@@ -1076,7 +1134,15 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         return self.batches.set_archived(batch_id, archived)
 
     @_guard
-    def update_batch_reimbursement(self, batch_id, stage, stage_date="", note=""):
+    def update_batch_reimbursement(
+        self,
+        batch_id,
+        stage,
+        stage_date="",
+        note="",
+        also_archive=False,
+        unarchive_if_needed=False,
+    ):
         active = self._hub_active_batch_link(batch_id)
         if active is not None:
             _rec, _url, _uid, role = active
@@ -1094,6 +1160,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
             actor_name=actor_name,
             actor_id=actor_id,
             source="local",
+            also_archive=bool(also_archive),
+            unarchive_if_needed=bool(unarchive_if_needed),
         )
 
     @_guard
@@ -1107,6 +1175,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         batch = self.batches.get(batch_id)
         if not batch:
             raise ValueError("批次不存在。")
+        if batch.get("reimbursement_stage") == "reimbursed":
+            raise ValueError(f"批次「{batch['name']}」已报销封口，无法删除；如需删除请先撤回已报销。")
         self._hub_sync_manager().unlink_batch(self.db.conn, batch_id)
         if not delete_entries:
             self.batches.delete(batch_id)
@@ -1151,14 +1221,21 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     # ------------------------------------------------------------ 明细行
     @_guard
     def add_item(self, entry_id, fields=None):
+        self._ensure_entries_not_reimbursed([entry_id], "修改明细")
         return self.entries.add_item(entry_id, **(fields or {}))
 
     @_guard
     def update_item(self, item_id, fields=None):
+        row = self.db.conn.execute("SELECT entry_id FROM items WHERE id = ?", (item_id,)).fetchone()
+        if row:
+            self._ensure_entries_not_reimbursed([row["entry_id"]], "修改明细")
         return self.entries.update_item(item_id, fields or {})
 
     @_guard
     def delete_item(self, item_id):
+        row = self.db.conn.execute("SELECT entry_id FROM items WHERE id = ?", (item_id,)).fetchone()
+        if row:
+            self._ensure_entries_not_reimbursed([row["entry_id"]], "删除明细")
         entry_id = self.entries.delete_item(item_id)
         return {"deleted": item_id, "entry_id": entry_id}
 
@@ -1167,6 +1244,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     def add_attachment(self, entry_id, src_path, att_type, note="", options=None,role_id=None):
         from .db import TYPE_INSPECTION, TYPE_INVOICE_PDF, TYPE_INVOICE_XML, TYPE_PAYMENT
 
+        self._ensure_entries_not_reimbursed([entry_id], "添加材料")
         options = options or {}
         self._validate_attachment_for_entry(entry_id, src_path, att_type)
         if att_type == TYPE_INSPECTION:
@@ -1194,6 +1272,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     @_guard
     def reclassify_attachment(self,attachment_id,role_id,actor_id="",payment_ai_job_id=None):
         previous = self.attachments.get(attachment_id)
+        if previous and previous.get("entry_id"):
+            self._ensure_entries_not_reimbursed([previous["entry_id"]], "调整材料类型")
         result = self.attachments.reclassify(attachment_id,role_id,actor_id)
         if previous.get("type") == "payment_screenshot" and result.get("type") != "payment_screenshot":
             self.entries.restore_paid_amount_after_last_payment(result["entry_id"],previous.get("added_at") or "")
@@ -1207,6 +1287,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         from .db import TYPE_INVOICE_PDF, TYPE_INVOICE_XML, TYPE_PAYMENT
 
         att = self.attachments.get(att_id)
+        if att and att.get("entry_id"):
+            self._ensure_entries_not_reimbursed([att["entry_id"]], "删除材料")
         result = self.attachments.delete(att_id)
         paid_reset = {"reset": False, "value": ""}
         if att and att.get("entry_id"):
@@ -1236,6 +1318,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         new_type = fields.get("type") or current["type"]
         new_path = fields.get("src_path") or current["abs_path"]
         if fields.get("type") or fields.get("src_path"):
+            self._ensure_entries_not_reimbursed([current["entry_id"]], "修改材料")
             self._validate_attachment_for_entry(current["entry_id"], new_path, new_type)
         att = self.attachments.update(
             att_id,
@@ -1461,6 +1544,8 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                 elif state in OUTDATED_INVOICE_RECOGNITION_STATES or (
                         state == INVOICE_RECOGNITION_STATE_NEWER and force_newer):
                     targets.append(entry_id)
+            if targets:
+                self._ensure_entries_not_reimbursed(targets, "重新识别")
             invoice_result = self.reparse_entries(targets)["data"] if targets else {
                 "processed": 0, "resolved": 0, "remaining": 0, "failed": [], "results": []
             }
@@ -1724,6 +1809,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         """对条目调用阿里云 OCR（用户明确触发才调用，按量计费）。"""
         from .services.ocr import run_ocr_for_entries
 
+        self._ensure_entries_not_reimbursed(entry_ids, "OCR 识别")
         options = options or {}
         include_xml = bool(options.get("include_xml"))
         skip_existing = bool(options.get("skip_existing"))
@@ -1762,12 +1848,67 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
     @_guard
     def apply_ocr_field(self, entry_id, field):
         from .services.ocr import apply_ocr_field as _apply
+
+        self._ensure_entries_not_reimbursed([entry_id], "采用 OCR 识别结果")
         return _apply(self.entries, self.ocr, entry_id, str(field))
 
     @_guard
     def apply_ocr_items(self, entry_id):
         from .services.ocr import apply_ocr_items as _apply
+
+        self._ensure_entries_not_reimbursed([entry_id], "采用 OCR 明细")
         return _apply(self.entries, self.ocr, entry_id)
+
+    @_guard
+    def apply_rebind(self, preview_id, operation_id=None):
+        preview = self.adapters._rebind_previews.get(preview_id)
+        if preview and getattr(preview, "snapshots", None):
+            self._ensure_entries_not_reimbursed(list(preview.snapshots.keys()), "更改报账方案")
+        return super().apply_rebind(preview_id, operation_id=operation_id)
+
+    @_guard
+    def save_extension_values(self, scope, owner_id, values, scheme_id=None, expected_version=None, revision_id=None):
+        if scope == "entry":
+            self._ensure_entries_not_reimbursed([owner_id], "修改附加信息")
+        return super().save_extension_values(
+            scope,
+            owner_id,
+            values,
+            scheme_id=scheme_id,
+            expected_version=expected_version,
+            revision_id=revision_id,
+        )
+
+    @_guard
+    def batch_save_extension_values(self, entry_ids, field_id, value):
+        self._ensure_entries_not_reimbursed(entry_ids, "修改附加信息")
+        return super().batch_save_extension_values(entry_ids, field_id, value)
+
+    @_guard
+    def apply_payment_ai_total(self, entry_id):
+        self._ensure_entries_not_reimbursed([entry_id], "采用付款截图金额")
+        return super().apply_payment_ai_total(entry_id)
+
+    @_guard
+    def start_payment_ai(self, paths=None, entry_ids=None):
+        if entry_ids is not None:
+            self._ensure_entries_not_reimbursed(entry_ids, "识别付款截图")
+        return super().start_payment_ai(paths=paths, entry_ids=entry_ids)
+
+    @_guard
+    def start_invoice_verification(self, entry_id, fields=None, auto=False, save=None):
+        self._ensure_entries_not_reimbursed([entry_id], "查验发票")
+        return super().start_invoice_verification(entry_id, fields=fields, auto=auto, save=save)
+
+    @_guard
+    def start_invoice_verification_batch(self, entry_ids=None, concurrency=None, replace_existing=False):
+        if entry_ids:
+            self._ensure_entries_not_reimbursed(entry_ids, "批量查验发票")
+        return super().start_invoice_verification_batch(
+            entry_ids=entry_ids,
+            concurrency=concurrency,
+            replace_existing=replace_existing,
+        )
 
     # ------------------------------------------------------------ 临时文件维护
     def storage_maintenance_status(self):
@@ -1985,15 +2126,24 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                     break
 
         if row is not None:
+            from .db.batches import VALID_REIMBURSEMENT_STAGES
+
             existing = dict(row)
             batch = self.db.conn.execute(
-                """SELECT b.id, b.name, b.archived FROM batches b
+                """SELECT b.id, b.name, b.archived, b.reimbursement_stage, b.reimbursement_date
+                   FROM batches b
                    JOIN batch_entries be ON be.batch_id = b.id
                    WHERE be.entry_id = ? LIMIT 1""", (existing["id"],)
             ).fetchone()
-            existing.update(batch_id=batch["id"] if batch else None,
-                            batch_name=batch["name"] if batch else "",
-                            batch_archived=bool(batch["archived"]) if batch else False)
+            raw_stage = str(batch["reimbursement_stage"] or "").strip() if batch else ""
+            stage = raw_stage if raw_stage in VALID_REIMBURSEMENT_STAGES else "organizing"
+            existing.update(
+                batch_id=batch["id"] if batch else None,
+                batch_name=batch["name"] if batch else "",
+                batch_archived=bool(batch["archived"]) if batch else False,
+                batch_reimbursed=bool(batch and stage == "reimbursed"),
+                batch_reimbursement_date=str(batch["reimbursement_date"] or "") if batch else "",
+            )
             raise DuplicateInvoiceError(existing)
 
     def _discard_incomplete_entry(self, entry_id: str) -> str:

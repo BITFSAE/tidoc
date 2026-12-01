@@ -86,14 +86,25 @@ class DuplicateInvoiceError(ValueError):
         seller = existing.get("seller") or "未识别销售方"
         claimant = existing.get("profile_name") or "未识别报账人"
         identity = f"发票号 {invoice_no} 已存在" if invoice_no else "相同发票文件已存在"
-        location = f"批次：{existing['batch_name']}" if existing.get("batch_name") else "未进批次"
-        if existing.get("batch_archived"):
-            location += "（已归档）"
-        super().__init__(
-            f"{identity}（{seller}，报账人：{claimant}，{location}）。"
-            "所有报账人和批次（含已归档）共用查重。"
-            "请在已有条目中补充材料或调整归属。"
-        )
+        if existing.get("batch_reimbursed"):
+            batch_name = existing.get("batch_name") or ""
+            date = existing.get("batch_reimbursement_date") or ""
+            archived_suffix = "（已归档）" if existing.get("batch_archived") else ""
+            date_part = f"于 {date} " if date else ""
+            msg = (
+                f"{identity}，已{date_part}在批次「{batch_name}」报销过{archived_suffix}"
+                f"（{seller}，报账人：{claimant}），请勿重复报销。"
+            )
+        else:
+            location = f"批次：{existing['batch_name']}" if existing.get("batch_name") else "未进批次"
+            if existing.get("batch_archived"):
+                location += "（已归档）"
+            msg = (
+                f"{identity}（{seller}，报账人：{claimant}，{location}）。"
+                "所有报账人和批次（含已归档）共用查重。"
+                "请在已有条目中补充材料或调整归属。"
+            )
+        super().__init__(msg)
 
 
 def _guard(func):

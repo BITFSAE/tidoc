@@ -164,6 +164,10 @@ const HubUI = (() => {
 
   async function validateBatchDestination(batchId) {
     const batch = State.batches?.find((item) => item.id === batchId);
+    if (batch && typeof isBatchReimbursed === 'function' && isBatchReimbursed(batch)) {
+      toast('目标批次已报销封口，不可移入条目', 'err');
+      return false;
+    }
     if (!batch || !canSyncBatch(batch)) return true;
     const shared = batchInfo(batch);
     const epoch = sessionEpoch;
@@ -723,16 +727,19 @@ const HubUI = (() => {
   }
 
   function canQuickApprove(entry) {
+    if (typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry)) return false;
     const hub = entry?.hub;
     return isAdmin() && matchesCurrentHub(hub) && ['submitted', 'needs_fix', 'updated'].includes(hub.review_state);
   }
 
   function canQuickReturn(entry) {
+    if (typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry)) return false;
     const hub = entry?.hub;
     return isAdmin() && matchesCurrentHub(hub) && ['submitted', 'updated'].includes(hub.review_state);
   }
 
   function canRevertReview(entry) {
+    if (typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry)) return false;
     const hub = entry?.hub;
     return isAdmin() && matchesCurrentHub(hub) && hub.review_state === 'locked';
   }
@@ -767,12 +774,13 @@ const HubUI = (() => {
   function detailBannerHtml(entry) {
     const hub = entry?.hub;
     if (!matchesCurrentHub(hub)) return '';
+    const reimbLocked = typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry);
     const label = REVIEW_LABELS[hub.review_state] || hub.review_state || '已同步';
-    const canApprove = canQuickApprove(entry);
-    const canRevert = canRevertReview(entry);
-    const canPush = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
-    const canReview = isAdmin() && hub.review_state !== 'withdrawn';
-    const canWithdraw = state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
+    const canApprove = !reimbLocked && canQuickApprove(entry);
+    const canRevert = !reimbLocked && canRevertReview(entry);
+    const canPush = !reimbLocked && state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
+    const canReview = !reimbLocked && isAdmin() && hub.review_state !== 'withdrawn';
+    const canWithdraw = !reimbLocked && state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
     const localName = entry.profile_name || State.profiles?.find(p => p.id === entry.profile_id)?.name || '';
     const badgeTip = hub.review_state === 'locked'
       ? '已审核通过并锁定，队员不可修改；管理员可恢复待审核'
@@ -817,6 +825,7 @@ const HubUI = (() => {
   }
 
   function detailHeaderAction(entry, onChanged) {
+    if (typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry)) return null;
     if (!state.connected || (matchesCurrentHub(entry?.hub) && entry.hub.review_state !== 'withdrawn') || typeof document === 'undefined' || !document.createElement) return null;
     const target = entrySharedBatch(entry);
     if (!target) return null;
@@ -1722,10 +1731,14 @@ const HubUI = (() => {
     const summarizeAction = (act) => {
       const meta = ACTION_META[act];
       const targets = [];
-      const skips = { alreadyLocked: 0, notLocked: 0, withdrawn: 0, unlinked: 0, missing: 0 };
+      const skips = { reimbursed: 0, alreadyLocked: 0, notLocked: 0, withdrawn: 0, unlinked: 0, missing: 0 };
       ids.forEach((id) => {
         const entry = resolved.get(id);
         if (!entry) { skips.missing++; return; }
+        if (typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry)) {
+          skips.reimbursed++;
+          return;
+        }
         const hub = entry.hub;
         if (!matchesCurrentHub(hub)) { skips.unlinked++; return; }
         const st = hub.review_state || '';
@@ -1740,6 +1753,7 @@ const HubUI = (() => {
         }
       });
       const skipParts = [];
+      if (skips.reimbursed) skipParts.push(`已报销封口 ${skips.reimbursed} 条`);
       if (skips.alreadyLocked) skipParts.push(`已审核 ${skips.alreadyLocked} 条`);
       if (skips.notLocked) skipParts.push(`未锁定 ${skips.notLocked} 条`);
       if (skips.withdrawn) skipParts.push(`已撤回 ${skips.withdrawn} 条（需重新上传）`);

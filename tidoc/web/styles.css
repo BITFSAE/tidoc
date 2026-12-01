@@ -839,19 +839,19 @@ html[data-scrollbars="classic"] .stats.is-scrollable { padding-bottom: 4px; marg
   color: var(--ink-soft);
 }
 .batch-stats-note svg { flex: 0 0 auto; color: var(--ink-faint); }
-.batch-reimb-meta { color: var(--ink-soft); }
-.batch-reimb-meta.is-submitted_finance { color: var(--primary); }
-.batch-reimb-meta.is-reimbursed { color: var(--pass); }
 .batch-stage-pill {
   flex: none; display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line);
   background: var(--paper-2); color: var(--ink-soft); font: inherit; font-size: 11.5px; font-weight: 600;
   cursor: pointer; white-space: nowrap;
 }
+.batch-stage-pill svg { flex: 0 0 auto; display: block; }
 .batch-stage-pill:hover { border-color: var(--line-hover); color: var(--ink); }
 .batch-stage-pill:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.batch-stage-pill.is-submitted_finance { background: var(--primary-soft); border-color: var(--primary-line-soft); color: var(--primary); }
 .batch-stage-pill.is-reimbursed { background: var(--pass-soft); border-color: transparent; color: var(--pass); }
+.reimb-detail-lock-notice {
+  margin: 0 0 12px; font-size: 12.5px; color: var(--ink-soft); line-height: 1.5;
+}
 .reimb-dialog { display: flex; flex-direction: column; gap: 12px; }
 .reimb-inline-note { margin: 0; font-size: 12px; color: var(--ink-soft); line-height: 1.5; }
 .reimb-inline-note.is-warn { color: var(--warn); }
@@ -905,6 +905,7 @@ html[data-scrollbars="classic"] .stats.is-scrollable { padding-bottom: 4px; marg
   grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
   align-content: start; gap: 10px; padding: 8px 8px 8px 0;
 }
+.entry-list[hidden] { display: none; }
 .entry-list[data-density="compact"] { gap: 6px; }
 .entry-list[data-density="compact"] .entry-card { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 8px 12px; }
 .entry-list[data-density="compact"] .entry-item-title { font-size: 13px; max-width: 42ch; }
@@ -1069,6 +1070,7 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .entry-context-menu button.danger { color: var(--blocked); }
 .entry-context-menu button.danger > svg { color: var(--blocked); opacity: .82; }
 .entry-context-menu button.danger:hover, .entry-context-menu button.danger:focus-visible { background: var(--blocked-soft); }
+.entry-context-menu button.is-disabled { opacity: .48; }
 .entry-context-menu button.with-keys { justify-content: space-between; gap: 10px; }
 .entry-context-menu kbd {
   flex: 0 0 auto; font: 10.5px var(--font-mono); color: var(--ink-faint);
@@ -1109,6 +1111,7 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .badge.batch.empty { background: var(--paper-2); color: var(--ink-faint); font-weight: 600; }
 .badge.batch.empty:hover { background: var(--primary-soft); color: var(--primary); }
 .badge.batch.archived { background: var(--paper-2); color: var(--ink-faint); }
+.badge.batch.is-reimbursed .badge-reimb-ico { color: var(--pass); }
 .badge.status-draft { background: var(--draft-bg); color: var(--draft-ink); }
 .badge.status-partial { background: var(--warn-soft); color: var(--warn); }
 .badge.status-complete { background: var(--pass-soft); color: var(--pass); }
@@ -1122,6 +1125,23 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .empty-illus::after { content: ""; position: absolute; inset: -6px; border: 1.5px dashed var(--line); border-radius: 28px; opacity: .6; }
 .empty-title { margin: 6px 0 0; font-family: var(--font-display); font-size: 26px; color: var(--ink); font-weight: 500; letter-spacing: 0; font-variation-settings: "SOFT" 30, "opsz" 30; }
 .empty-sub { margin: 0; font-size: 13px; max-width: 42ch; line-height: 1.7; color: var(--ink-soft); }
+.archived-match-bar {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin-top: 4px; padding: 10px 2px 2px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 12.5px; color: var(--ink-soft); line-height: 1.5;
+}
+.archived-match-bar b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.archived-match-bar.in-empty {
+  justify-content: center; margin-top: 8px; padding: 12px 16px 0;
+}
+.archived-match-bar .link-btn {
+  font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.archived-match-bar .link-btn:focus-visible {
+  outline: 2px solid var(--primary-ring-strong); outline-offset: 2px; border-radius: 4px;
+}
 
 /* ---------------------------------------------------------------- controls */
 button, select, input, textarea { font-family: inherit; font-size: 13px; }
@@ -1611,6 +1631,10 @@ code { background: var(--paper-2); padding: 2px 6px; border-radius: 4px; font-si
 .kv .locked-input { display: none; border: 1px solid var(--primary); border-radius: 6px; padding: 2px 6px; min-height: 28px; font: inherit; font-size: 13px; background: var(--panel-raised); color: var(--ink); outline: none; box-shadow: 0 0 0 2px var(--primary-ring); width: 100%; }
 .kv .locked-editing .locked-val { display: none; }
 .kv .locked-editing .locked-input { display: block; }
+.kv .is-reimb-locked .locked-val,
+.items-table.is-reimb-locked td .cell-val { cursor: default; }
+.kv .is-reimb-locked .locked-val:hover,
+.items-table.is-reimb-locked td .cell-val:hover { background: transparent; border-bottom-color: transparent; }
 .attach-list { display: flex; flex-direction: column; gap: 6px; }
 .attach-item {
   display: flex; align-items: center; gap: 10px; padding: 6px 10px; background: var(--paper-2);
@@ -3053,6 +3077,11 @@ details.settings-block { padding-top:0; padding-bottom:0; }
   display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
   color: var(--ink-soft); font-size: 11px; line-height: 1;
 }
+.batch-reimb-mark {
+  display: inline-flex; align-items: center; flex-shrink: 0;
+  color: var(--pass); line-height: 1;
+}
+.batch-reimb-mark svg { display: block; }
 .batch-shared-mark.is-syncing { color: var(--primary); }
 .batch-shared-mark.is-conflict, .batch-shared-mark.is-error, .batch-shared-mark.is-partial { color: var(--warn); }
 .batch-shared-mark.is-stopped { color: var(--warn); }

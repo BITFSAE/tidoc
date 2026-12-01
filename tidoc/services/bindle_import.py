@@ -480,20 +480,27 @@ def import_bindle(
         if str(profile.get("id") or "")
     }
     existing_profiles = [dict(row) for row in conn.execute("SELECT * FROM profiles").fetchall()]
-    if target_batch_id and not conn.execute(
-        "SELECT 1 FROM batches WHERE id = ?", (target_batch_id,)
-    ).fetchone():
-        raise ValueError("所选批次不存在，导入前请重新选择。")
+    if target_batch_id:
+        trow = conn.execute(
+            "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (target_batch_id,)
+        ).fetchone()
+        if not trow:
+            raise ValueError("所选批次不存在，导入前请重新选择。")
+        if str(trow["reimbursement_stage"] or "") == "reimbursed":
+            raise ValueError(f"批次「{trow['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
     override_batch_ids = {
         override["batch_id"]
         for override in entry_batch_overrides.values()
         if override["mode"] == "existing"
     }
     for override_batch_id in override_batch_ids:
-        if not conn.execute(
-            "SELECT 1 FROM batches WHERE id = ?", (override_batch_id,)
-        ).fetchone():
+        orow = conn.execute(
+            "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (override_batch_id,)
+        ).fetchone()
+        if not orow:
             raise ValueError("单条设置中的批次已不存在，请重新选择。")
+        if str(orow["reimbursement_stage"] or "") == "reimbursed":
+            raise ValueError(f"批次「{orow['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
     profile_count_before = len(existing_profiles)
     profile_by_identity = {
         (str(profile.get("name") or "").strip(), str(profile.get("reviewer") or "").strip()): profile["id"]
@@ -596,6 +603,30 @@ def import_bindle(
                     e, existing_by_invoice_no, existing_by_invoice_hash
                 )
                 if existing_id:
+                    reimb_row = conn.execute(
+                        """SELECT b.id, b.name, b.reimbursement_date
+                             FROM batch_entries be
+                             JOIN batches b ON b.id = be.batch_id
+                            WHERE be.entry_id = ? AND b.reimbursement_stage = 'reimbursed'
+                            LIMIT 1""",
+                        (existing_id,),
+                    ).fetchone()
+                    if reimb_row:
+                        reimb_date = str(reimb_row["reimbursement_date"] or "")
+                        date_part = f"于 {reimb_date} " if reimb_date else ""
+                        skipped.append({
+                            "invoice_no": invoice_no,
+                            "seller": e.get("seller", ""),
+                            "reimbursed": True,
+                            "batch_id": reimb_row["id"],
+                            "batch_name": reimb_row["name"],
+                            "reimbursement_date": reimb_date,
+                            "reason": (
+                                f"该发票已{date_part}在批次「{reimb_row['name']}」报销过"
+                                "（已报销封口），已跳过修改"
+                            ),
+                        })
+                        continue
                     destination_by_entry_index[entry_index] = existing_id
                     # 补材料和移动批次分别决定；无内容变化的条目也支持明确移动。
                     if move_existing_entries or existing_id in imported_ids:
@@ -814,11 +845,20 @@ def import_bindle(
         except OSError:
             pass
 
+    reimbursed_skipped = [item for item in skipped if item.get("reimbursed")]
+    unchanged_skipped = [item for item in skipped if not item.get("reimbursed")]
     message_parts = [f"新增 {len(imported_ids)} 条" if imported_ids else "没有新增条目"]
     if updated_ids:
         message_parts.append(f"补充 {len(updated_ids)} 条现有记录")
-    if skipped:
-        message_parts.append(f"{len(skipped)} 条已有且无变化")
+    if unchanged_skipped:
+        message_parts.append(f"{len(unchanged_skipped)} 条已有且无变化")
+    if reimbursed_skipped:
+        if len(reimbursed_skipped) == 1:
+            message_parts.append(reimbursed_skipped[0]["reason"])
+        else:
+            message_parts.append(
+                f"{len(reimbursed_skipped)} 条已报销封口，未修改（如批次「{reimbursed_skipped[0]['batch_name']}」）"
+            )
     if inspected["tampered"] and imported_ids:
         message_parts.append("完整性异常条目已标记为严重问题")
     if created_profile_ids:
@@ -838,6 +878,7 @@ def import_bindle(
         "updated_entry_ids": updated_ids,
         "merged": merged,
         "skipped": skipped,
+        "skipped_reimbursed": len(reimbursed_skipped),
         "tampered": inspected["tampered"],
         "entry_ids": imported_ids,
         "profiles_imported": len(created_profile_ids),

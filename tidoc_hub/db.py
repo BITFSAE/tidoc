@@ -20,7 +20,7 @@ from .accounts import MemberAccounts
 VALID_ROLES = ("admin", "member")
 VALID_SPACE_STATUS = ("active", "closed", "archived")
 VALID_REVIEW_STATES = ("submitted", "needs_fix", "updated", "locked", "withdrawn")
-VALID_REIMBURSEMENT_STAGES = ("organizing", "submitted_finance", "reimbursed")
+VALID_REIMBURSEMENT_STAGES = ("organizing", "reimbursed")
 MAX_ANCESTORS = 100
 MAX_ENTRY_BLOBS = 200
 LAST_SEEN_THROTTLE_SECONDS = 60.0
@@ -544,6 +544,8 @@ class HubDB(MemberAccounts):
         if not clean:
             raise HubDbError("空间名称不能为空。", status=400, code="invalid_space")
         stage = str(reimbursement_stage or "organizing").strip() or "organizing"
+        if stage == "submitted_finance":
+            stage = "organizing"
         if stage not in VALID_REIMBURSEMENT_STAGES:
             raise HubDbError("无效的报销阶段。", status=400, code="invalid_reimbursement_stage")
         stage_date = _validate_stage_date(reimbursement_date)
@@ -642,6 +644,8 @@ class HubDB(MemberAccounts):
         c = counts or {}
         total = sum(c.values())
         keys = row.keys()
+        raw_stage = str(row["reimbursement_stage"] or "organizing").strip() if "reimbursement_stage" in keys else "organizing"
+        stage = raw_stage if raw_stage in VALID_REIMBURSEMENT_STAGES else "organizing"
         return {
             "id": row["id"],
             "name": row["name"],
@@ -655,7 +659,7 @@ class HubDB(MemberAccounts):
             "needs_fix_count": c.get("needs_fix", 0),
             "updated_count": c.get("updated", 0),
             "locked_count": c.get("locked", 0),
-            "reimbursement_stage": (row["reimbursement_stage"] or "organizing") if "reimbursement_stage" in keys else "organizing",
+            "reimbursement_stage": stage,
             "reimbursement_date": (row["reimbursement_date"] or "") if "reimbursement_date" in keys else "",
             "reimbursement_note": (row["reimbursement_note"] or "") if "reimbursement_note" in keys else "",
             "reimbursement_revision": int(row["reimbursement_revision"] or 0) if "reimbursement_revision" in keys else 0,
@@ -672,6 +676,8 @@ class HubDB(MemberAccounts):
         stage_date: str = "",
         note: str = "",
         expected_revision: int | None,
+        also_archive: bool = False,
+        unarchive_if_needed: bool = False,
     ) -> dict:
         if actor["role"] != "admin":
             raise HubDbError("仅管理员可以更新共享批次报销进度。", status=403, code="forbidden")
@@ -692,8 +698,12 @@ class HubDB(MemberAccounts):
             row = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
             if not row:
                 raise HubDbError("共享空间不存在。", status=404, code="space_not_found")
+            reopen_archive = False
             if row["status"] == "archived":
-                raise HubDbError("已归档的共享批次默认只读，请先重新开放后再更正报销进度。", status=423, code="space_archived")
+                if next_stage == "organizing" and unarchive_if_needed:
+                    reopen_archive = True
+                else:
+                    raise HubDbError("已归档的共享批次默认只读，请先重新开放后再更正报销状态。", status=423, code="space_archived")
             cur_rev = int(row["reimbursement_revision"] or 0)
             if exp_rev != cur_rev:
                 raise HubDbError(
@@ -702,10 +712,26 @@ class HubDB(MemberAccounts):
                     code="reimbursement_conflict",
                     extra={"server_space": self._space_dict(row, None)},
                 )
+            if next_stage == "reimbursed":
+                has_entry = self.conn.execute(
+                    "SELECT 1 FROM space_entries WHERE space_id = ? AND review_state <> 'withdrawn' LIMIT 1",
+                    (space_id,),
+                ).fetchone()
+                if not has_entry:
+                    raise HubDbError("空批次不能标记为已报销，请先添加条目。", status=400, code="empty_space")
             from_stage = str(row["reimbursement_stage"] or "organizing")
             cur_date = str(row["reimbursement_date"] or "")
             cur_note = str(row["reimbursement_note"] or "")
+            should_archive = bool(next_stage == "reimbursed" and also_archive)
+            target_status = "active" if reopen_archive else ("archived" if should_archive else row["status"])
             if next_stage == from_stage and next_date == cur_date and next_note == cur_note:
+                if target_status != row["status"]:
+                    self.conn.execute(
+                        "UPDATE spaces SET status = ?, updated_at = ? WHERE id = ?",
+                        (target_status, now, space_id),
+                    )
+                    updated = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
+                    return self._space_dict(updated, None)
                 return self._space_dict(row, None)
             next_rev = cur_rev + 1
             self.conn.execute(
@@ -717,9 +743,10 @@ class HubDB(MemberAccounts):
                           reimbursement_updated_at = ?,
                           reimbursement_updated_by_user_id = ?,
                           reimbursement_updated_by_name = ?,
+                          status = ?,
                           updated_at = ?
                     WHERE id = ?""",
-                (next_stage, next_date, next_note, next_rev, now, actor["id"], actor["name"], now, space_id),
+                (next_stage, next_date, next_note, next_rev, now, actor["id"], actor["name"], target_status, now, space_id),
             )
             self.conn.execute(
                 """INSERT INTO space_reimbursement_history(
@@ -1134,6 +1161,12 @@ class HubDB(MemberAccounts):
             space = self.conn.execute("SELECT * FROM spaces WHERE id = ?", (space_id,)).fetchone()
             if not space:
                 raise HubDbError("共享空间不存在。", status=404, code="not_found")
+            if str(space["reimbursement_stage"] or "") == "reimbursed":
+                raise HubDbError(
+                    "该共享批次已报销封口，无法上传或修改条目；如需调整请先撤回已报销。",
+                    status=423,
+                    code="space_reimbursed",
+                )
             assigned_user = self._assigned_profile_user(user, profile)
             if submission_id:
                 receipt = self.conn.execute(
@@ -1202,13 +1235,22 @@ class HubDB(MemberAccounts):
             # Check global invoice registry for duplicates across all spaces / members
             if dedup:
                 reg = self.conn.execute(
-                    """SELECT r.*, s.name AS space_name
+                    """SELECT r.*, s.name AS space_name,
+                              s.reimbursement_stage AS space_reimbursement_stage,
+                              s.reimbursement_date AS space_reimbursement_date
                          FROM invoice_registry r
                          JOIN spaces s ON s.id = r.space_id
                         WHERE r.dedup_key = ?""",
                     (dedup,),
                 ).fetchone()
                 if reg:
+                    reimb_stage = str(reg["space_reimbursement_stage"] or "organizing")
+                    reimb_date = str(reg["space_reimbursement_date"] or "")
+                    reimb_info = (
+                        f"（已于 {reimb_date} 报销）"
+                        if (reimb_stage == "reimbursed" and reimb_date)
+                        else ("（已报销）" if reimb_stage == "reimbursed" else "")
+                    )
                     if existing is None:
                         if reg["space_id"] == space_id and (
                             user["role"] == "admin" or reg["owner_user_id"] == user["id"]
@@ -1218,18 +1260,28 @@ class HubDB(MemberAccounts):
                                 (reg["entry_id"],),
                             ).fetchone()
                         else:
-                            msg = (
-                                f"该发票（{invoice_no or '同文件'}）已在空间「{reg['space_name']}」中提交，禁止重复报账。"
-                                if user["role"] == "admin"
-                                else "该发票已在共享区中提交过，请勿重复报账。"
-                            )
+                            if user["role"] == "admin":
+                                msg = (
+                                    f"该发票（{invoice_no or '同文件'}）已在空间「{reg['space_name']}」"
+                                    f"{reimb_info}中提交，禁止重复报账。"
+                                )
+                            elif reimb_stage == "reimbursed":
+                                date_part = f"于 {reimb_date} " if reimb_date else ""
+                                msg = f"该发票已{date_part}在共享空间中报销过，请勿重复报账。"
+                            else:
+                                msg = "该发票已在共享区中提交过，请勿重复报账。"
                             raise HubDbError(msg, status=409, code="duplicate_invoice")
                     elif reg["entry_id"] != existing["id"]:
-                        msg = (
-                            f"该发票号码已归属于空间「{reg['space_name']}」的另一条记录，禁止重复报账。"
-                            if user["role"] == "admin"
-                            else "该发票已在共享区中存在，请勿重复报账。"
-                        )
+                        if user["role"] == "admin":
+                            msg = (
+                                f"该发票号码已归属于空间「{reg['space_name']}」"
+                                f"{reimb_info}的另一条记录，禁止重复报账。"
+                            )
+                        elif reimb_stage == "reimbursed":
+                            date_part = f"于 {reimb_date} " if reimb_date else ""
+                            msg = f"该发票已{date_part}在共享空间中报销过，请勿重复报账。"
+                        else:
+                            msg = "该发票已在共享区中存在，请勿重复报账。"
                         raise HubDbError(msg, status=409, code="duplicate_invoice")
 
             if existing is not None:
@@ -1413,6 +1465,15 @@ class HubDB(MemberAccounts):
         now = _now_iso()
         with self._lock, self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
+            space = self.conn.execute("SELECT reimbursement_stage FROM spaces WHERE id = ?", (space_id,)).fetchone()
+            if not space:
+                raise HubDbError("共享空间不存在。", status=404, code="not_found")
+            if str(space["reimbursement_stage"] or "") == "reimbursed":
+                raise HubDbError(
+                    "该共享批次已报销封口，无法修改审核状态；如需调整请先撤回已报销。",
+                    status=423,
+                    code="space_reimbursed",
+                )
             row = self.conn.execute(
                 "SELECT * FROM space_entries WHERE id = ? AND space_id = ?",
                 (entry_id, space_id),
@@ -1492,6 +1553,15 @@ class HubDB(MemberAccounts):
         now = _now_iso()
         with self._lock, self.conn:
             self.conn.execute("BEGIN IMMEDIATE")
+            space = self.conn.execute("SELECT status, reimbursement_stage FROM spaces WHERE id = ?", (space_id,)).fetchone()
+            if not space:
+                raise HubDbError("共享空间不存在。", status=404, code="not_found")
+            if str(space["reimbursement_stage"] or "") == "reimbursed":
+                raise HubDbError(
+                    "该共享批次已报销封口，无法撤回条目；如需调整请先撤回已报销。",
+                    status=423,
+                    code="space_reimbursed",
+                )
             row = self.conn.execute(
                 "SELECT * FROM space_entries WHERE id = ? AND space_id = ?",
                 (entry_id, space_id),
@@ -1499,8 +1569,7 @@ class HubDB(MemberAccounts):
             if not row:
                 raise HubDbError("条目不存在。", status=404, code="not_found")
             if actor["role"] != "admin":
-                space = self.conn.execute("SELECT status FROM spaces WHERE id = ?", (space_id,)).fetchone()
-                if not space or space["status"] != "active":
+                if space["status"] != "active":
                     raise HubDbError("该共享空间已截止或归档，无法撤回条目。", status=423, code="space_closed")
                 if row["owner_user_id"] != actor["id"]:
                     raise HubDbError("无权撤回其他成员的条目。", status=403, code="forbidden")

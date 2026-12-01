@@ -24,6 +24,7 @@ from ..engine.models import (
     VALID_RAILWAY_BUSINESS_TYPES, ParsedInvoice,
 )
 from ..engine.money import d, money
+from .batches import VALID_REIMBURSEMENT_STAGES
 from .database import Database
 from .manual_changes import current_manual_fields, item_snapshot
 
@@ -567,17 +568,26 @@ class EntryRepo:
 
     def _batches(self, entry_id: str) -> list[dict]:
         rows = self.db.conn.execute(
-            """SELECT b.id, b.name, b.archived
+            """SELECT b.id, b.name, b.archived, b.reimbursement_stage, b.reimbursement_date
                  FROM batch_entries be
                  JOIN batches b ON b.id = be.batch_id
                 WHERE be.entry_id = ?
                 ORDER BY b.archived ASC, b.updated_at DESC""",
             (entry_id,),
         ).fetchall()
-        return [
-            {"id": row["id"], "name": row["name"], "archived": bool(row["archived"])}
-            for row in rows
-        ]
+        out = []
+        for row in rows:
+            stage = str(row["reimbursement_stage"] or "organizing").strip()
+            if stage not in VALID_REIMBURSEMENT_STAGES:
+                stage = "organizing"
+            out.append({
+                "id": row["id"],
+                "name": row["name"],
+                "archived": bool(row["archived"]),
+                "reimbursement_stage": stage,
+                "reimbursement_date": str(row["reimbursement_date"] or ""),
+            })
+        return out
 
     def history(self, entry_id: str) -> list[dict]:
         rows = self.db.conn.execute(
@@ -1069,7 +1079,7 @@ class EntryRepo:
                 }
 
             batch_rows = self.db.conn.execute(
-                f"""SELECT be.entry_id, b.id, b.name, b.archived
+                f"""SELECT be.entry_id, b.id, b.name, b.archived, b.reimbursement_stage, b.reimbursement_date
                       FROM batch_entries be
                       JOIN batches b ON b.id = be.batch_id
                      WHERE be.entry_id IN ({placeholders})
@@ -1077,10 +1087,15 @@ class EntryRepo:
                 batch_ids,
             ).fetchall()
             for row in batch_rows:
+                stage = str(row["reimbursement_stage"] or "organizing").strip()
+                if stage not in VALID_REIMBURSEMENT_STAGES:
+                    stage = "organizing"
                 batches_by_entry[row["entry_id"]].append({
                     "id": row["id"],
                     "name": row["name"],
                     "archived": bool(row["archived"]),
+                    "reimbursement_stage": stage,
+                    "reimbursement_date": str(row["reimbursement_date"] or ""),
                 })
 
         for r in rows:

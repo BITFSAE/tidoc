@@ -1147,7 +1147,21 @@ class HubApi:
 
     @_guard
     def hub_push_entries(self, space_id: str, entry_ids: list[str], space_name: str = "", plan_id: str = ""):
+        if self.batches.reimbursed_batches_of_entries(list(entry_ids or [])):
+            raise ValueError("该共享批次已报销封口，无法上传或修改条目；如需调整请先撤回已报销。")
         client = self._hub_client()
+        cfg = self._hub_config()
+        cur_url = str(cfg.get("server_url") or "")
+        cur_uid = str(cfg.get("user_id") or "")
+        links, _ = _read_batch_links(self.db.conn)
+        for bid, rec in links.items():
+            if (
+                rec.get("server_url") == cur_url
+                and rec.get("user_id") == cur_uid
+                and rec.get("space_id") == space_id
+                and self.batches.is_reimbursed(bid)
+            ):
+                raise ValueError("该共享批次已报销封口，无法上传或修改条目；如需调整请先撤回已报销。")
         states = None
         if plan_id:
             plan = getattr(self, "_hub_push_plan", None)
@@ -1313,6 +1327,12 @@ class HubApi:
         client = self._hub_client()
         # Step 1: Read local state & build bundle under _api_lock (no network I/O).
         with self._api_lock:
+            if self.batches.reimbursed_batch_of_entry(entry_id):
+                raise hub_sync.HubError(
+                    "该共享批次已报销封口，无法修改审核状态；如需调整请先撤回已报销。",
+                    status=423,
+                    code="space_reimbursed",
+                )
             cfg = self._hub_config()
             snap_url = str(cfg.get("server_url") or "")
             snap_uid = str(cfg.get("user_id") or "")
@@ -1505,6 +1525,12 @@ class HubApi:
     def hub_withdraw_entry(self, entry_id: str):
         client = self._hub_client()
         with self._api_lock:
+            if self.batches.reimbursed_batch_of_entry(entry_id):
+                raise hub_sync.HubError(
+                    "该共享批次已报销封口，无法撤回条目；如需调整请先撤回已报销。",
+                    status=423,
+                    code="space_reimbursed",
+                )
             cfg = self._hub_config()
             snap_url = str(cfg.get("server_url") or "")
             snap_uid = str(cfg.get("user_id") or "")
@@ -1622,8 +1648,13 @@ class HubApi:
         stage_date: str = "",
         note: str = "",
         expected_revision: int | None = None,
+        also_archive: bool = False,
+        unarchive_if_needed: bool = False,
     ):
         bid = str(batch_id or "").strip()
+        next_stage = str(stage or "").strip()
+        also_archive_flag = bool(also_archive)
+        unarchive_flag = bool(unarchive_if_needed)
         client = self._hub_client()
         with self._api_lock:
             active = self._hub_active_batch_link(bid)
@@ -1635,8 +1666,8 @@ class HubApi:
             batch = self.batches.get(bid)
             if not batch:
                 raise ValueError("报账批次不存在。")
-            if batch.get("archived"):
-                raise ValueError("已归档批次默认只读，请恢复到在办后再更正报销进度。")
+            if batch.get("archived") and not (next_stage == "organizing" and unarchive_flag):
+                raise ValueError("已归档批次默认只读，请恢复到在办后再更正报销状态。")
             space_id = str(rec.get("space_id") or "")
             rev = int(rec.get("reimbursement_revision") or 0) if expected_revision is None else int(expected_revision)
             epoch = self._hub_sync_manager()._account_epoch
@@ -1648,12 +1679,28 @@ class HubApi:
                 stage_date=stage_date,
                 note=note,
                 expected_revision=rev,
+                also_archive=also_archive_flag,
+                unarchive_if_needed=unarchive_flag,
             )
         except hub_sync.HubError as exc:
             if exc.status in (404, 405) and exc.code in ("", "not_found", "method_not_allowed"):
                 raise ValueError("共享区服务端版本较旧，尚未支持共享报销进度同步，请升级服务端（本机记录未改）。") from exc
-            raise
+            if unarchive_flag and next_stage == "organizing" and exc.status == 423 and exc.code == "space_archived":
+                client.update_space(space_id, status="active")
+                space = client.update_space_reimbursement(
+                    space_id,
+                    stage=stage,
+                    stage_date=stage_date,
+                    note=note,
+                    expected_revision=rev,
+                )
+            else:
+                raise
 
+        if also_archive_flag and space.get("reimbursement_stage") == "reimbursed" and space.get("status") != "archived":
+            space = client.update_space(space_id, status="archived")
+
+        now = datetime.now().isoformat(timespec="seconds")
         with self._api_lock:
             cur_active = self._hub_active_batch_link(bid)
             if (
@@ -1676,6 +1723,21 @@ class HubApi:
                     commit=False,
                 )
                 links, _ = _read_batch_links(self.db.conn)
+                if space.get("status") == "archived":
+                    self.db.conn.execute(
+                        "UPDATE batches SET archived = 1, updated_at = ? WHERE id = ?",
+                        (now, bid),
+                    )
+                    if bid in links:
+                        links[bid]["space_archived"] = True
+                        links[bid]["auto_sync"] = False
+                elif unarchive_flag and space.get("status") == "active":
+                    self.db.conn.execute(
+                        "UPDATE batches SET archived = 0, updated_at = ? WHERE id = ?",
+                        (now, bid),
+                    )
+                    if bid in links:
+                        links[bid]["space_archived"] = False
                 if bid in links:
                     links[bid]["reimbursement_revision"] = int(space.get("reimbursement_revision") or 0)
                     links[bid]["reimbursement_needs_upgrade"] = False

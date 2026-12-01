@@ -20,15 +20,22 @@ const usageSidebar = [
     ]
   },
   {
-    text: '使用指南',
+    text: '日常整理',
     items: [
       { text: '基本概念', link: '/guide/concepts' },
-      { text: '报账方案', link: '/guide/schemes' },
       { text: '导入发票', link: '/guide/import' },
       { text: '补齐材料', link: '/guide/materials' },
       { text: '核对识别结果', link: '/guide/check' },
       { text: '筛选、标签与批次', link: '/guide/organize' },
-      { text: '导出、打印与交接', link: '/guide/export' },
+      { text: '导出、打印与交接', link: '/guide/export' }
+    ]
+  },
+  {
+    text: '协作与专项',
+    items: [
+      { text: '协同共享区', link: '/guide/shared-hub' },
+      { text: '报账方案', link: '/guide/schemes' },
+      { text: '铁路电子客票', link: '/guide/railway' },
       { text: '设置与数据', link: '/guide/settings' }
     ]
   },

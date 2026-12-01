@@ -487,7 +487,7 @@ def import_bindle(
         if not trow:
             raise ValueError("所选批次不存在，导入前请重新选择。")
         if str(trow["reimbursement_stage"] or "") == "reimbursed":
-            raise ValueError(f"批次「{trow['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
+            raise ValueError(f"批次「{trow['name']}」已报销锁定，无法调入条目；如需调整请先撤回已报销。")
     override_batch_ids = {
         override["batch_id"]
         for override in entry_batch_overrides.values()
@@ -500,7 +500,7 @@ def import_bindle(
         if not orow:
             raise ValueError("单条设置中的批次已不存在，请重新选择。")
         if str(orow["reimbursement_stage"] or "") == "reimbursed":
-            raise ValueError(f"批次「{orow['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
+            raise ValueError(f"批次「{orow['name']}」已报销锁定，无法调入条目；如需调整请先撤回已报销。")
     profile_count_before = len(existing_profiles)
     profile_by_identity = {
         (str(profile.get("name") or "").strip(), str(profile.get("reviewer") or "").strip()): profile["id"]
@@ -623,7 +623,7 @@ def import_bindle(
                             "reimbursement_date": reimb_date,
                             "reason": (
                                 f"该发票已{date_part}在批次「{reimb_row['name']}」报销过"
-                                "（已报销封口），已跳过修改"
+                                "（已报销），已跳过修改"
                             ),
                         })
                         continue
@@ -857,7 +857,7 @@ def import_bindle(
             message_parts.append(reimbursed_skipped[0]["reason"])
         else:
             message_parts.append(
-                f"{len(reimbursed_skipped)} 条已报销封口，未修改（如批次「{reimbursed_skipped[0]['batch_name']}」）"
+                f"{len(reimbursed_skipped)} 条已报销锁定，未修改（如批次「{reimbursed_skipped[0]['batch_name']}」）"
             )
     if inspected["tampered"] and imported_ids:
         message_parts.append("完整性异常条目已标记为严重问题")

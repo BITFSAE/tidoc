@@ -27,7 +27,7 @@ Tidoc 默认在本机识别发票，日常导入、整理和打印都不需要�
 
 ![阿里云票据凭证识别产品页，「开通享免费额度」按钮](/images/aliyun-ocr-1-product.png)
 
-Tidoc 调用的是阿里云的 `RecognizeInvoice` 接口，说明见[阿里云 RecognizeInvoice 文档](https://help.aliyun.com/zh/ocr/developer-reference/api-ocr-api-2021-07-07-recognizeinvoice)。
+Tidoc 调用阿里云的增值税发票识别接口，详见[阿里云发票识别文档](https://help.aliyun.com/zh/ocr/developer-reference/api-ocr-api-2021-07-07-recognizeinvoice)。
 
 ## 创建专用 RAM 用户
 
@@ -109,7 +109,7 @@ Secret 关闭窗口后就看不到了，丢了只能重新创建，建议存进�
 
 ## 计费与调用量
 
-阿里云 OCR 按成功调用量计费，多页发票按页数算。目前发票识别每月有 200 次免费调用，免费额度、专用资源包、共享资源包、按量后付费依次抵扣。额度和价格以阿里云当前页面为准。
+阿里云 OCR 按成功调用量计费，多页发票按页数算。阿里云通常提供每月一定额度的免费调用，超出后按次计费，免费额度、专用资源包、共享资源包、按量后付费依次抵扣，具体以阿里云当前计费页为准。
 
 - [OCR 产品计费说明](https://help.aliyun.com/zh/ocr/product-overview/product-billing/)
 - [OCR 资源包说明](https://help.aliyun.com/zh/ocr/product-overview/resource-plans)
@@ -121,7 +121,7 @@ Secret 关闭窗口后就看不到了，丢了只能重新创建，建议存进�
 
 | 提示 | 处理办法 |
 | --- | --- |
-| 「OCR 识别组件未安装」或「需要修复」 | 在「软件更新」窗口里安装或修复 OCR 识别组件 |
+| 「OCR 识别组件未安装」或「需要修复」 | 在「设置 → 组件与更新 → 软件与组件 → 管理」里安装或修复 OCR 识别组件 |
 | 「尚未配置阿里云密钥」 | 点击「打开设置」，填写 AccessKey |
 | 「阿里云 AccessKey 无效」 | 重新核对 AccessKey ID 和 Secret，Secret 区分大小写 |
 | 「该 AccessKey 没有文字识别权限」 | 确认 AccessKey 属于已授权 `AliyunOCRFullAccess` 的 RAM 用户 |

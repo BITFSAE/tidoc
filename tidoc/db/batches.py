@@ -99,7 +99,7 @@ class BatchRepo:
         if not row:
             raise ValueError("批次不存在。")
         if str(row["reimbursement_stage"] or "") == "reimbursed":
-            raise ValueError(f"批次「{row['name']}」已报销封口，无法修改默认方案。")
+            raise ValueError(f"批次「{row['name']}」已报销锁定，无法修改默认方案。")
         from .adapters import AdapterRepo
         revision_id = revision_id or AdapterRepo(self.db).get_scheme(scheme_id)["current_revision_id"]
         with self.db.transaction():
@@ -280,7 +280,7 @@ class BatchRepo:
                 "SELECT name, reimbursement_stage FROM batches WHERE id = ?", (batch_id,)
             ).fetchone()
             if row and str(row["reimbursement_stage"] or "") == "reimbursed":
-                raise ValueError(f"批次「{row['name']}」已报销封口，无法删除；如需删除请先撤回已报销。")
+                raise ValueError(f"批次「{row['name']}」已报销锁定，无法删除；如需删除请先撤回已报销。")
         # batch_entries 由外键 ON DELETE CASCADE 清理（数据库已开 foreign_keys=ON）。
         self.db.conn.execute("DELETE FROM batches WHERE id = ?", (batch_id,))
         self.db.conn.execute("DELETE FROM meta WHERE key=?",(self._output_settings_key(batch_id),))
@@ -309,7 +309,7 @@ class BatchRepo:
         if not row:
             raise ValueError("批次不存在。")
         if not _allow_reimbursed and str(row["reimbursement_stage"] or "") == "reimbursed":
-            raise ValueError(f"批次「{row['name']}」已报销封口，无法移出条目；如需调整请先撤回已报销。")
+            raise ValueError(f"批次「{row['name']}」已报销锁定，无法移出条目；如需调整请先撤回已报销。")
         placeholders = ",".join("?" * len(entry_ids))
         cur = self.db.conn.execute(
             f"DELETE FROM batch_entries WHERE batch_id = ? AND entry_id IN ({placeholders})",
@@ -335,9 +335,9 @@ class BatchRepo:
         if not ids:
             return {"added": 0, "removed": 0}
         if str(src_row["reimbursement_stage"] or "") == "reimbursed":
-            raise ValueError(f"批次「{src_row['name']}」已报销封口，无法移出条目；如需调整请先撤回已报销。")
+            raise ValueError(f"批次「{src_row['name']}」已报销锁定，无法移出条目；如需调整请先撤回已报销。")
         if str(dst_row["reimbursement_stage"] or "") == "reimbursed":
-            raise ValueError(f"批次「{dst_row['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
+            raise ValueError(f"批次「{dst_row['name']}」已报销锁定，无法调入条目；如需调整请先撤回已报销。")
         placeholders = ",".join("?" * len(ids))
         source_ids = [
             row["entry_id"]
@@ -467,11 +467,11 @@ class BatchRepo:
                     )
                 if reimb_name_cache[old_batch_id]:
                     raise ValueError(
-                        f"批次「{reimb_name_cache[old_batch_id]}」已报销封口，无法移出条目；如需调整请先撤回已报销。"
+                        f"批次「{reimb_name_cache[old_batch_id]}」已报销锁定，无法移出条目；如需调整请先撤回已报销。"
                     )
             if target_batch_id and target_reimbursed_name:
                 raise ValueError(
-                    f"批次「{target_reimbursed_name}」已报销封口，无法调入条目；如需调整请先撤回已报销。"
+                    f"批次「{target_reimbursed_name}」已报销锁定，无法调入条目；如需调整请先撤回已报销。"
                 )
             if old_batch_id:
                 self.db.conn.execute(

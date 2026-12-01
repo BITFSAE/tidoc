@@ -55,7 +55,7 @@ Windows 原生打印回归可运行 `python tests/verification_windows_smoke.py`
 
 更改方案时，目标方案支持且未超出份数上限的内置材料角色（发票、付款截图、查验单、实物图、其他材料）按 `builtin_material_mapping` 自动保留对应，必需或可选份数不同不阻止匹配；预览的字段求值合并目标方案字段默认值。应用后清除已过期的未绑定方案提示，以及抬头已在目标方案里的「购买方抬头…不在已配置的抬头内」提示；提醒全部清空时 `check_status` 回到 `pass`，已核对清单按剩余提醒文字过滤。绑定包格式不变，无数据库结构变更和新增依赖。
 
-更新后的恢复提示由 `bitfsae_scheme_recovery_status` 判断：当前版本不高于 `0.1.45`、本次启动检测到升级、初始化已完成，默认方案不是内置的 BITFSAE 方案或仍有在办条目、在办批次处于迁移方案或未绑定状态，且该版本尚未提示过、未选择不再提醒时返回 `should_prompt`。更新完成窗口关闭后才显示，同一版本只提示一次；已提示版本记入 `meta` 的 `tidoc.scheme.bitfsaeRecoverySeenVersion`，选择不再提醒时写入 `tidoc.scheme.bitfsaeRecoveryOptOut`。确认后 `restore_default_bitfsae_scheme` 启用并设为默认，迁移方案级和批次的收款对应（目标方案已有对应时不覆盖），更新在办批次的默认方案与修订，按目标方案更新在办条目（只属于已归档批次的条目保持原样），停用并保留「原有报账方案」。用户说明见[报账方案](/guide/schemes#更新后的方案提示)。
+更新后的恢复提示由 `bitfsae_scheme_recovery_status` 判断：当前版本不高于 `0.1.45`、本次启动检测到升级、初始化已完成，默认方案不是内置的 BITFSAE 方案或仍有在办条目、在办批次处于迁移方案或未绑定状态，且该版本尚未提示过、未选择不再提醒时返回 `should_prompt`。更新完成窗口关闭后才显示，同一版本只提示一次；已提示版本记入 `meta` 的 `tidoc.scheme.bitfsaeRecoverySeenVersion`，选择不再提醒时写入 `tidoc.scheme.bitfsaeRecoveryOptOut`。确认后 `restore_default_bitfsae_scheme` 启用并设为默认，迁移方案级和批次的收款对应（目标方案已有对应时不覆盖），更新在办批次的默认方案与修订，按目标方案更新在办条目（只属于已归档批次的条目保持原样），停用并保留「原有报账方案」。用户说明见[报账方案](/guide/schemes)。
 
 ## 共享区客户端兼容
 

@@ -132,7 +132,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         if reimbursed:
             batch = next(iter(reimbursed.values()))
             raise ValueError(
-                f"该条目所属批次「{batch['name']}」已报销封口，无法{action}；仅可修改备注和标签，如需调整请先撤回已报销。"
+                f"该条目所属批次「{batch['name']}」已报销锁定，无法{action}；仅可修改备注和标签，如需调整请先撤回已报销。"
             )
 
     def bind_window(self, window) -> None:
@@ -552,7 +552,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         if batch_id:
             batch = self.batches.get(batch_id)
             if batch and batch.get("reimbursement_stage") == "reimbursed":
-                raise ValueError(f"批次「{batch['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
+                raise ValueError(f"批次「{batch['name']}」已报销锁定，无法调入条目；如需调整请先撤回已报销。")
             if not scheme_id and batch and batch.get("default_scheme_id"):
                 scheme = self.adapters.get_scheme(batch["default_scheme_id"])
                 scheme["current_revision_id"] = batch["default_revision_id"]
@@ -811,7 +811,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         if batch_id:
             batch = self.batches.get(batch_id)
             if batch and batch.get("reimbursement_stage") == "reimbursed":
-                raise ValueError(f"批次「{batch['name']}」已报销封口，无法调入条目；如需调整请先撤回已报销。")
+                raise ValueError(f"批次「{batch['name']}」已报销锁定，无法调入条目；如需调整请先撤回已报销。")
             if not scheme_id and batch and batch.get("default_scheme_id"):
                 scheme = self.adapters.get_scheme(batch["default_scheme_id"])
                 scheme["current_revision_id"] = batch["default_revision_id"]
@@ -1176,7 +1176,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
         if not batch:
             raise ValueError("批次不存在。")
         if batch.get("reimbursement_stage") == "reimbursed":
-            raise ValueError(f"批次「{batch['name']}」已报销封口，无法删除；如需删除请先撤回已报销。")
+            raise ValueError(f"批次「{batch['name']}」已报销锁定，无法删除；如需删除请先撤回已报销。")
         self._hub_sync_manager().unlink_batch(self.db.conn, batch_id)
         if not delete_entries:
             self.batches.delete(batch_id)

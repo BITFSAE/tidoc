@@ -1163,7 +1163,7 @@ class HubDB(MemberAccounts):
                 raise HubDbError("共享空间不存在。", status=404, code="not_found")
             if str(space["reimbursement_stage"] or "") == "reimbursed":
                 raise HubDbError(
-                    "该共享批次已报销封口，无法上传或修改条目；如需调整请先撤回已报销。",
+                    "该共享批次已报销锁定，无法上传或修改条目；如需调整请先撤回已报销。",
                     status=423,
                     code="space_reimbursed",
                 )
@@ -1470,7 +1470,7 @@ class HubDB(MemberAccounts):
                 raise HubDbError("共享空间不存在。", status=404, code="not_found")
             if str(space["reimbursement_stage"] or "") == "reimbursed":
                 raise HubDbError(
-                    "该共享批次已报销封口，无法修改审核状态；如需调整请先撤回已报销。",
+                    "该共享批次已报销锁定，无法修改审核状态；如需调整请先撤回已报销。",
                     status=423,
                     code="space_reimbursed",
                 )
@@ -1558,7 +1558,7 @@ class HubDB(MemberAccounts):
                 raise HubDbError("共享空间不存在。", status=404, code="not_found")
             if str(space["reimbursement_stage"] or "") == "reimbursed":
                 raise HubDbError(
-                    "该共享批次已报销封口，无法撤回条目；如需调整请先撤回已报销。",
+                    "该共享批次已报销锁定，无法撤回条目；如需调整请先撤回已报销。",
                     status=423,
                     code="space_reimbursed",
                 )

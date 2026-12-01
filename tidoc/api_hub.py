@@ -1148,7 +1148,7 @@ class HubApi:
     @_guard
     def hub_push_entries(self, space_id: str, entry_ids: list[str], space_name: str = "", plan_id: str = ""):
         if self.batches.reimbursed_batches_of_entries(list(entry_ids or [])):
-            raise ValueError("该共享批次已报销封口，无法上传或修改条目；如需调整请先撤回已报销。")
+            raise ValueError("该共享批次已报销锁定，无法上传或修改条目；如需调整请先撤回已报销。")
         client = self._hub_client()
         cfg = self._hub_config()
         cur_url = str(cfg.get("server_url") or "")
@@ -1161,7 +1161,7 @@ class HubApi:
                 and rec.get("space_id") == space_id
                 and self.batches.is_reimbursed(bid)
             ):
-                raise ValueError("该共享批次已报销封口，无法上传或修改条目；如需调整请先撤回已报销。")
+                raise ValueError("该共享批次已报销锁定，无法上传或修改条目；如需调整请先撤回已报销。")
         states = None
         if plan_id:
             plan = getattr(self, "_hub_push_plan", None)
@@ -1329,7 +1329,7 @@ class HubApi:
         with self._api_lock:
             if self.batches.reimbursed_batch_of_entry(entry_id):
                 raise hub_sync.HubError(
-                    "该共享批次已报销封口，无法修改审核状态；如需调整请先撤回已报销。",
+                    "该共享批次已报销锁定，无法修改审核状态；如需调整请先撤回已报销。",
                     status=423,
                     code="space_reimbursed",
                 )
@@ -1527,7 +1527,7 @@ class HubApi:
         with self._api_lock:
             if self.batches.reimbursed_batch_of_entry(entry_id):
                 raise hub_sync.HubError(
-                    "该共享批次已报销封口，无法撤回条目；如需调整请先撤回已报销。",
+                    "该共享批次已报销锁定，无法撤回条目；如需调整请先撤回已报销。",
                     status=423,
                     code="space_reimbursed",
                 )

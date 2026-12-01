@@ -2729,9 +2729,9 @@ class HubBatchSyncManager:
         if remote_space_status == "archived":
             archive_local = not bool(rec.get("space_archived"))
             if rescued_ids:
-                msg = f"已报销封口，{len(rescued_ids)} 条未上传的本地条目已移至「未进批次」"
+                msg = f"已报销锁定，{len(rescued_ids)} 条未上传的本地条目已移至「未进批次」"
             elif remote_reimb_stage == "reimbursed":
-                msg = "该共享批次已报销封口并归档，同步已暂停。"
+                msg = "该共享批次已报销并归档，同步已暂停。"
             else:
                 msg = "该共享批次已归档，同步已暂停。"
             cleaned_entry_states = dict(rec.get("entry_sync_states") or {})
@@ -3745,9 +3745,9 @@ class HubBatchSyncManager:
         if pulled_summary["withdrawn_updated"]:
             parts.append(f"撤回状态 {pulled_summary['withdrawn_updated']} 条")
         if rescued_ids:
-            parts.append(f"已报销封口，{len(rescued_ids)} 条未上传的本地条目已移至「未进批次」")
+            parts.append(f"已报销锁定，{len(rescued_ids)} 条未上传的本地条目已移至「未进批次」")
         elif reimb_changed and not parts:
-            parts.append("已报销封口" if remote_reimb_stage == "reimbursed" else "报销进度已同步")
+            parts.append("已报销锁定" if remote_reimb_stage == "reimbursed" else "报销进度已同步")
 
         if stopped_early:
             final_state = "stopped"

@@ -257,19 +257,19 @@ def test_offline_batch_reimbursement_lifecycle_lock_and_one_step_revoke(tmp_path
         assert b_unarchived["reimbursement_stage"] == "reimbursed"
 
         # Reimbursed lock: blocks entry moves, batch delete, entry delete, financial/item/attachment/scheme/reparse edits
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.add_entries(reimb_bid, [other_eid])
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.set_entry_batch(other_eid, reimb_bid)
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.move_entries(other_bid, reimb_bid, [other_eid])
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.remove_entries(reimb_bid, [eid])
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.set_entry_batch(eid, None)
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.move_entries(reimb_bid, other_bid, [eid])
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.delete(reimb_bid)
 
         assert not api.delete_batch(reimb_bid)["ok"]
@@ -285,7 +285,7 @@ def test_offline_batch_reimbursement_lifecycle_lock_and_one_step_revoke(tmp_path
         assert not api.add_attachment(eid, str(extra_file), "payment_screenshot")["ok"]
         assert not api.delete_attachment(att_id)["ok"]
         default_scheme = api.adapters.default_binding()[0]
-        with pytest.raises(ValueError, match="已报销封口"):
+        with pytest.raises(ValueError, match="已报销锁定"):
             api.batches.set_default_binding(reimb_bid, default_scheme)
         assert not api.reparse_entries([eid])["ok"]
 
@@ -402,7 +402,7 @@ def test_duplicate_invoice_and_bindle_reimbursed_protection(tmp_path, monkeypatc
         rejected = api.import_bindle(
             pkg_path, pid, options={"batch_id": reimb_bid, "move_existing_entries": True}
         )
-        assert not rejected["ok"] and "已报销封口" in rejected["error"]
+        assert not rejected["ok"] and "已报销锁定" in rejected["error"]
 
         # Importing bindle normally skips overwriting/moving the reimbursed entry while importing new entry
         org_bid = api.batches.create("新整理批次")["id"]

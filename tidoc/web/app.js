@@ -2159,7 +2159,7 @@ function entryCard(e) {
       const action = b.dataset.cardAction;
       if (action === 'detail') { await openEntryDetail(e.id); return; }
       if (reimbLocked) {
-        toast('已报销封口，如需调整请先撤回已报销', 'err');
+        toast('已报销锁定，如需调整请先撤回已报销', 'err');
         return;
       }
       if (action === 'hub-approve') await HubUI.quickApproveEntry(e, { button: b });
@@ -2183,7 +2183,7 @@ function entryCard(e) {
   main.querySelector('[data-card-owner]')?.addEventListener('click', (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (reimbLocked) { toast('已报销封口，如需调整请先撤回已报销', 'err'); return; }
+    if (reimbLocked) { toast('已报销锁定，如需调整请先撤回已报销', 'err'); return; }
     changeSelectionProfile([e.id], e.profile_id);
   });
   main.querySelector('[data-card-ocr]')?.addEventListener('click', (ev) => {
@@ -2201,7 +2201,7 @@ function entryCard(e) {
     badge.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      if (reimbLocked) { toast('已报销封口，如需调整请先撤回已报销', 'err'); return; }
+      if (reimbLocked) { toast('已报销锁定，如需调整请先撤回已报销', 'err'); return; }
       openEntryBatchFlow(e);
     });
   });
@@ -2214,7 +2214,7 @@ function entryCard(e) {
       ev.preventDefault();
       ev.stopPropagation();
       ev.stopImmediatePropagation();
-      toast('已报销封口，如需调整请先撤回已报销', 'err');
+      toast('已报销锁定，如需调整请先撤回已报销', 'err');
     }, true);
   }
   card.append(main, right);
@@ -2244,7 +2244,7 @@ function entryCard(e) {
     ev.preventDefault();
     card.classList.remove('card-dragging');
     if (reimbLocked) {
-      toast('该条目所属批次已报销封口，如需补充材料请先撤回已报销', 'err');
+      toast('该条目所属批次已报销锁定，如需补充材料请先撤回已报销', 'err');
       return;
     }
     const progress = taskProgress('正在读取拖入材料…');
@@ -3417,7 +3417,7 @@ async function openBatchReimbursementDialog(batchSummary) {
   let stateBody = '';
   if (!isReimbursed) {
     stateBody = canMark ? `
-      <p class="reimb-inline-note">将「<b>${esc(batch.name)}</b>」整批标为已报销后，批次将封口锁定（不可移动、删除或改金额，仍可改备注和标签，查看/导出/打印不受影响）。</p>
+      <p class="reimb-inline-note">将「<b>${esc(batch.name)}</b>」整批标为已报销后，批次将锁定（不可移动、删除或改金额，仍可改备注和标签，查看/导出/打印不受影响）。</p>
       ${syncWarn}
       ${precheckWarn}
       <div class="form-grid compact">
@@ -3573,8 +3573,8 @@ async function openBatchReimbursementDialog(batchSummary) {
       const confirmed = await confirmDialog({
         title: '撤回已报销',
         message: isArchived
-          ? `确定撤回「${batch.name}」的已报销状态？撤回后将自动恢复到「在办」并解除封口锁定。`
-          : `确定撤回「${batch.name}」的已报销状态？撤回后将解除封口锁定，允许继续修改条目与材料。`,
+          ? `确定撤回「${batch.name}」的已报销状态？撤回后将自动恢复到「在办」并解除锁定。`
+          : `确定撤回「${batch.name}」的已报销状态？撤回后将解除锁定，允许继续修改条目与材料。`,
         confirmText: '确认撤回',
         cancelText: '取消',
       });
@@ -3620,7 +3620,7 @@ async function openBatchReimbursementDialog(batchSummary) {
 async function newBatchFlow(presetIds) {
   const ids = presetIds || [...State.selected];
   if (ids.length && selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，如需移动请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，如需移动请先撤回已报销', 'err');
     return;
   }
   const canShare = typeof HubUI !== 'undefined' && HubUI.isConnected() && HubUI.isAdmin();
@@ -3699,7 +3699,7 @@ async function addSelectionToBatch(idsArg) {
   const ids = fromSelection ? [...State.selected] : idsArg;
   if (!ids.length) { toast('请先选择条目', 'err'); return; }
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，如需移动请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，如需移动请先撤回已报销', 'err');
     return;
   }
   await loadBatches();
@@ -3707,7 +3707,7 @@ async function addSelectionToBatch(idsArg) {
   try { memberships = await Promise.all(ids.map((id) => Api.batchesOfEntry(id))); }
   catch (e) { toast(e.message, 'err'); return; }
   if (memberships.some((rows) => rows.some((batch) => isBatchReimbursed(batch)))) {
-    toast('所选条目包含已报销封口条目，如需移动请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，如需移动请先撤回已报销', 'err');
     return;
   }
   const memberCounts = new Map();
@@ -3887,7 +3887,7 @@ async function changeSelectionProfile(idsArg, selectedProfileId = '') {
   const ids = fromSelection ? [...State.selected] : idsArg;
   if (!ids.length) { toast('请先选择条目', 'err'); return; }
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，不可修改报账人；如需调整请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，不可修改报账人；如需调整请先撤回已报销', 'err');
     return;
   }
   if (!State.profiles.length) { toast('还没有可选择的报账人', 'err'); return; }
@@ -3974,7 +3974,7 @@ function renameTagFlow(oldTag) {
 // ------------------------------------------------------------------ 卡片快捷
 async function quickPaidFlow(e) {
   if (isEntryReimbursed(e)) {
-    toast('已报销封口，如需调整请先撤回已报销', 'err');
+    toast('已报销锁定，如需调整请先撤回已报销', 'err');
     return;
   }
   const cur = (await Api.getEntry(e.id)).fields?.paid_amount?.current || '';
@@ -4050,7 +4050,7 @@ async function addAttachmentWithInspectionConfirmation(entryId, path, type, note
 async function quickAddAttachment(entryId, type) {
   const cachedEntry = (State.entries || []).find((item) => item.id === entryId);
   if (cachedEntry && isEntryReimbursed(cachedEntry)) {
-    toast('已报销封口，如需补充材料请先撤回已报销', 'err');
+    toast('已报销锁定，如需补充材料请先撤回已报销', 'err');
     return;
   }
   let progress = null;
@@ -4108,7 +4108,7 @@ function inspectionCardBadge(entry) {
 async function onlineVerificationFlow(entryId) {
   const cachedEntry = (State.entries || []).find((item) => item.id === entryId);
   if (cachedEntry && isEntryReimbursed(cachedEntry)) {
-    toast('已报销封口，如需查验请先撤回已报销', 'err');
+    toast('已报销锁定，如需查验请先撤回已报销', 'err');
     return;
   }
   let info;
@@ -4354,7 +4354,7 @@ async function onlineVerificationFlow(entryId) {
 
 async function openBatchVerification(ids) {
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，不可批量查验；如需调整请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，不可批量查验；如需调整请先撤回已报销', 'err');
     return;
   }
   const wanted = new Set(ids);
@@ -4836,7 +4836,7 @@ async function batchReviewChecks() {
   const ids = [...State.selected];
   if (!ids.length) return;
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，不可核对修改；如需调整请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，不可核对修改；如需调整请先撤回已报销', 'err');
     return;
   }
   try {
@@ -5077,7 +5077,7 @@ function bindEvents() {
     event.preventDefault();
     const ids = [...State.selected];
     if (selectionHasReimbursed(ids)) {
-      toast('所选条目包含已报销封口条目，不可批量填写报账信息', 'err');
+      toast('所选条目包含已报销条目，不可批量填写报账信息', 'err');
       return;
     }
     AdapterUI.batchFill(ids);
@@ -6629,7 +6629,7 @@ function openNewEntry() {
       }));
       if (payments.length) await settlePaymentAmountAfterAdd(createdEntry.id, payments);
       await refreshEntries();
-      toast(focusedReimbursed ? '当前批次已报销封口，新导入条目已放入「未进批次」' : '已保存', 'ok');
+      toast(focusedReimbursed ? '当前批次已报销锁定，新导入条目已放入「未进批次」' : '已保存', 'ok');
     } catch (e) {
       window.TidocUI?.setBusy(saveBtn, false);
       toast(e.message, 'err');
@@ -6733,7 +6733,7 @@ function openBatchImportPreview(scan, sourceLabel, options = {}) {
   let selectedImportProfileId = State.currentProfileId || State.profiles[0]?.id || '';
   let selectedImportBatchId = activeBatches.some((batch) => batch.id === currentBatchId) ? currentBatchId : '';
   if (focusedReimbursed) {
-    toast('当前批次已报销封口，新导入条目已放入「未进批次」');
+    toast('当前批次已报销锁定，新导入条目已放入「未进批次」');
   }
   let newImportBatchName = '';
   const NEW_IMPORT_BATCH = '__new_batch__';
@@ -7185,7 +7185,7 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
   const compLine = completenessLine(e);
 
   const reimbNoticeHtml = reimbLocked
-    ? `<p class="reimb-detail-lock-notice">所属批次「${esc(reimbBatch.name)}」已${reimbBatch.reimbursement_date ? `于 ${esc(reimbBatch.reimbursement_date)} ` : ''}报销封口，仅可修改备注和标签。</p>`
+    ? `<p class="reimb-detail-lock-notice">所属批次「${esc(reimbBatch.name)}」已${reimbBatch.reimbursement_date ? `于 ${esc(reimbBatch.reimbursement_date)} ` : ''}报销并锁定，仅可修改备注和标签。</p>`
     : '';
   body.innerHTML = `
     ${reimbNoticeHtml}
@@ -7655,7 +7655,7 @@ async function openEntryDetail(entryId, currentDetail = null, navOptions = {}) {
   if (reimbLocked) {
     body.querySelectorAll('.adapter-entry button').forEach((btn) => {
       btn.disabled = true;
-      btn.title = '所属批次已报销封口，不可修改';
+      btn.title = '所属批次已报销锁定，不可修改';
     });
   }
 
@@ -7892,7 +7892,7 @@ async function addMaterialInfosToEntry(entryId, infos) {
 async function validateDroppedMaterialsForEntry(entryId, infos) {
   const entry = await Api.getEntry(entryId);
   if (isEntryReimbursed(entry)) {
-    throw new Error('该条目所属批次已报销封口，如需补充材料请先撤回已报销');
+    throw new Error('该条目所属批次已报销锁定，如需补充材料请先撤回已报销');
   }
   const wrongInvoices = [];
   const unconfirmedInvoices = [];
@@ -8180,7 +8180,7 @@ function setupClipboardUpload() {
         const activeEntry = (State.entries || []).find((item) => item.id === activeEntryId);
         if (activeEntry && isEntryReimbursed(activeEntry)) {
           await cleanupDroppedPaths(paths);
-          toast('该条目所属批次已报销封口，如需补充材料请先撤回已报销', 'err');
+          toast('该条目所属批次已报销锁定，如需补充材料请先撤回已报销', 'err');
           return;
         }
         progress.update(State.paymentAiEnabled ? '正在添加材料并识别付款金额…' : '正在添加材料…');
@@ -8629,7 +8629,7 @@ function updateOcrSuggestBar() {
 async function openOcrDialog(ids) {
   if (!ids?.length) { toast('请先选择条目', 'err'); return; }
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，不可云识别修改；如需调整请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，不可云识别修改；如需调整请先撤回已报销', 'err');
     return;
   }
   let status, preview, recognition, paymentAi;
@@ -9037,7 +9037,7 @@ async function batchDelete() {
   const ids = [...State.selected];
   if (!ids.length) return;
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，不可删除；如需删除请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，不可删除；如需删除请先撤回已报销', 'err');
     return;
   }
   if (!confirm(`确认删除所选 ${ids.length} 条？此操作不可撤销。`)) return;
@@ -9081,7 +9081,7 @@ async function batchReparse(entryIds, fromNotice = false) {
   const ids = explicitIds ? [...entryIds] : [...State.selected];
   if (!ids.length) return;
   if (selectionHasReimbursed(ids)) {
-    toast('所选条目包含已报销封口条目，不可重新识别；如需调整请先撤回已报销', 'err');
+    toast('所选条目包含已报销条目，不可重新识别；如需调整请先撤回已报销', 'err');
     return;
   }
   // 刷新后条目可能被当前筛选移走，先保留可辨认的名称供失败明细使用。

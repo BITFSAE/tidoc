@@ -165,7 +165,7 @@ const HubUI = (() => {
   async function validateBatchDestination(batchId) {
     const batch = State.batches?.find((item) => item.id === batchId);
     if (batch && typeof isBatchReimbursed === 'function' && isBatchReimbursed(batch)) {
-      toast('目标批次已报销封口，不可移入条目', 'err');
+      toast('目标批次已报销锁定，不可移入条目', 'err');
       return false;
     }
     if (!batch || !canSyncBatch(batch)) return true;
@@ -1753,7 +1753,7 @@ const HubUI = (() => {
         }
       });
       const skipParts = [];
-      if (skips.reimbursed) skipParts.push(`已报销封口 ${skips.reimbursed} 条`);
+      if (skips.reimbursed) skipParts.push(`已报销 ${skips.reimbursed} 条`);
       if (skips.alreadyLocked) skipParts.push(`已审核 ${skips.alreadyLocked} 条`);
       if (skips.notLocked) skipParts.push(`未锁定 ${skips.notLocked} 条`);
       if (skips.withdrawn) skipParts.push(`已撤回 ${skips.withdrawn} 条（需重新上传）`);

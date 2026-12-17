@@ -1,10 +1,8 @@
 import { Api } from '../../api';
 import { AdapterUI } from '../../adapter-ui';
-import { RailwayUI } from '../../railway-ui';
 import { loadQrTipPreference } from '../../qr-ticket';
 import { batchState, filterState, preferenceState, profileState } from '../state';
 import {
-  $,
   MULTI_CLAIMANT_KEY,
   DEFAULT_ENTRY_TITLE_KEY,
   THEME_KEY,
@@ -23,7 +21,6 @@ import {
 import { SORT_DEFAULT_DIR, syncSortDirButton } from '../filters';
 import { syncGroupingControls } from '../entries';
 import { applyOcrUiVisibility } from '../startup';
-import { filterOptionsState } from './filterOptions';
 
 export async function loadWorkflowPreferences(): Promise<void> {
   const local = localStorage.getItem(MULTI_CLAIMANT_KEY);
@@ -91,10 +88,6 @@ export async function readViewPreference(key: string, fallback = ''): Promise<st
 export function applySortPreference(field: string): boolean {
   if (!VIEW_SORT_FIELDS.includes(field)) return false;
   filterState.sortField = field;
-  if (!filterOptionsState.toolbarMounted) {
-    const select = $<HTMLSelectElement>('#sortSelect');
-    if (select) select.value = field;
-  }
   return true;
 }
 
@@ -110,10 +103,6 @@ export async function loadViewPreferences(): Promise<void> {
   batchState.batchFilter = String(batchFilter || '');
   filterState.groupByExplicit = groupByExplicit === '1';
   filterState.groupBy = filterState.groupByExplicit && VIEW_GROUP_BY_MODES.includes(groupBy) ? groupBy : 'none';
-  // 没有铁路模块时「乘车人」「往返」分组不可用，直接退回不分组。
-  if ((filterState.groupBy === 'passenger' || filterState.groupBy === 'corridor') && typeof RailwayUI === 'undefined') {
-    filterState.groupBy = 'none';
-  }
   const restoredSort = applySortPreference(sort) ? sort : '';
   const savedDir = sortDir === 'asc' || sortDir === 'desc' ? sortDir : '';
   // 排序字段没有恢复时按默认字段的方向，避免带着别的字段的方向。

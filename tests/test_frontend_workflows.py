@@ -9,16 +9,16 @@ def test_deleting_one_entry_clears_only_its_selection_and_anchor():
   globalThis.Api = {deleteEntry: async () => ({})};
   toast = () => {};
   refreshEntries = async () => {};
-  State.selected = new Set(['entry-0', 'entry-1', 'filtered-out']);
-  State.lastSelectedId = 'entry-0';
+  selectionState.selected = new Set(['entry-0', 'entry-1', 'filtered-out']);
+  selectionState.lastSelectedId = 'entry-0';
   await quickDelete({id:'entry-0'});
-  assert.deepEqual([...State.selected], ['entry-1', 'filtered-out']);
-  assert.equal(State.lastSelectedId, null);
+  assert.deepEqual([...selectionState.selected], ['entry-1', 'filtered-out']);
+  assert.equal(selectionState.lastSelectedId, null);
   Api.deleteEntry = async () => {throw new Error('删除失败');};
-  State.lastSelectedId = 'entry-1';
+  selectionState.lastSelectedId = 'entry-1';
   await quickDelete({id:'entry-1'});
-  assert.equal(State.selected.has('entry-1'), true);
-  assert.equal(State.lastSelectedId, 'entry-1');
+  assert.equal(selectionState.selected.has('entry-1'), true);
+  assert.equal(selectionState.lastSelectedId, 'entry-1');
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
 
@@ -33,21 +33,21 @@ const host = document.body.appendChild(document.createElement('div'));
 const toolbar = Vue.createApp(loadComponent('workspace/FilterToolbar'));
 toolbar.mount(host);
 document.querySelector('#filterTag').add(Object.assign(document.createElement("option"), {value:"待检查"}));
-State.quickView = 'warning';
-State.checkCategory = 'payment';
+filterState.quickView = 'warning';
+filterState.checkCategory = 'payment';
 for (const [id, value] of [['filterTag','待检查'], ['filterNotes','yes'], ['filterPaymentCount','none']]) {
   document.querySelector('#' + id).value = value;
   document.querySelector('#' + id).dispatchEvent(new Event('change', { bubbles: true }));
-  assert.equal(State.quickView, 'warning');
-  assert.equal(State.checkCategory, 'payment');
+  assert.equal(filterState.quickView, 'warning');
+  assert.equal(filterState.checkCategory, 'payment');
 }
-assert.equal(State.tagFilter, '待检查');
-assert.equal(State.notesFilter, 'yes');
-assert.equal(State.paymentCountFilter, 'none');
+assert.equal(filterState.tagFilter, '待检查');
+assert.equal(filterState.notesFilter, 'yes');
+assert.equal(filterState.paymentCountFilter, 'none');
 document.querySelector('#filterCheck').value = 'blocked';
 document.querySelector('#filterCheck').dispatchEvent(new Event('change', { bubbles: true }));
-assert.equal(State.quickView, 'all');
-assert.equal(State.checkCategory, '');
+assert.equal(filterState.quickView, 'all');
+assert.equal(filterState.checkCategory, '');
 assert.equal(hubRenders, 1);
 toolbar.unmount();
 """)
@@ -86,7 +86,7 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     installOcrComponent: async () => {installed=true; return {version:'1.0.0'};},
     ocrComponentStatus: async () => ({available:installed, credentials_configured:true}),
   };
-  State.ocrStatus = {available:false};
+  updateState.ocrStatus = {available:false};
   const pendingMask = document.createElement('div');
   document.querySelector('#modalRoot').appendChild(pendingMask);
   await openUpdateDialogImpl({mask: pendingMask, close() { pendingMask.remove(); }});
@@ -96,7 +96,7 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
   for (let i = 0; i < 50 && !dialog.body.innerHTML.includes('OCR 识别组件已安装'); i++) {
     await new Promise(resolve => setTimeout(resolve, 0));
   }
-  assert.equal(State.ocrStatus.available, true);
+  assert.equal(updateState.ocrStatus.available, true);
   assert.equal(visibilityUpdates, 1);
   assert.equal(dialog.mask.isConnected, true);
   assert.match(dialog.body.innerHTML, /OCR 识别组件已安装/);
@@ -107,9 +107,9 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
 def test_ocr_suggestion_counts_only_invoices_without_cloud_results():
     run_selection(r"""
 const bar = document.querySelector('#ocrSuggestBar');
-State.quickView = 'warning';
+filterState.quickView = 'warning';
 ocrReady = () => true;
-State.entries = [
+entryState.entries = [
   {id: 'new', attachment_types: {invoice_pdf: 1}, ocr_recognized: false},
   {id: 'done', attachment_types: {invoice_pdf: 1}, ocr_recognized: true},
   {id: 'review', attachment_types: {invoice_pdf: 1}, ocr_recognized: true, ocr_pending: true},
@@ -124,16 +124,16 @@ renderEntries = () => {};
 openOcrDialog = ids => { selected = ids; };
 bar.querySelector('#ocrSuggestRun').click();
 assert.deepEqual(selected, ['new']);
-assert.deepEqual([...State.selected], ['new']);
-State.entries[0].ocr_recognized = true;
+assert.deepEqual([...selectionState.selected], ['new']);
+entryState.entries[0].ocr_recognized = true;
 updateOcrSuggestBar();
 assert.equal(bar.classList.contains('hidden'), true);
 assert.equal(bar.innerHTML, '');
-State.entries[0].ocr_recognized = false;
-State.quickView = 'all';
+entryState.entries[0].ocr_recognized = false;
+filterState.quickView = 'all';
 updateOcrSuggestBar();
 assert.equal(bar.classList.contains('hidden'), true);
-State.quickView = 'warning';
+filterState.quickView = 'warning';
 ocrReady = () => false;
 updateOcrSuggestBar();
 assert.equal(bar.classList.contains('hidden'), true);
@@ -148,35 +148,35 @@ def test_chip_grouping_and_person_summary_toggle_independently():
   });
   document.querySelectorAll = selector => selector === '[data-group-by]' ? buttons : [];
   const title = document.querySelector('#filterTitle'), profile = document.querySelector('#filterProfile');
-  title.value = '某抬头'; State.profileFilter = 'p1'; State.tagFilter = '办公';
-  State.selected.add('keep');
+  title.value = '某抬头'; filterState.profileFilter = 'p1'; filterState.tagFilter = '办公';
+  selectionState.selected.add('keep');
   let renders = 0;
   renderEntries = () => {renders++;};
   toggleEntryGrouping('title');
-  assert.equal(State.groupBy, 'title');
+  assert.equal(filterState.groupBy, 'title');
   assert.equal(buttons[0].getAttribute('aria-pressed'), 'true');
   toggleEntryGrouping('title');
-  assert.equal(State.groupBy, 'none');
+  assert.equal(filterState.groupBy, 'none');
   assert.equal(buttons[0].getAttribute('aria-pressed'), 'false');
   toggleEntryGrouping('profile');
   toggleEntryGrouping('tag');
-  assert.equal(State.groupBy, 'tag');
+  assert.equal(filterState.groupBy, 'tag');
   assert.equal(buttons[1].getAttribute('aria-pressed'), 'false');
   assert.equal(buttons[2].getAttribute('aria-pressed'), 'true');
   assert.equal(title.value, '某抬头');
-  assert.equal(State.profileFilter, 'p1');
-  assert.ok(State.selected.has('keep'));
+  assert.equal(filterState.profileFilter, 'p1');
+  assert.ok(selectionState.selected.has('keep'));
   assert.equal(renders, 4);
 
   // Clicking a person in batch stats toggles #filterProfile while retaining selection.
   syncFilterControlStates = () => {};
   const calls = [];
-  refreshEntries = async () => calls.push(State.profileFilter);
+  refreshEntries = async () => calls.push(filterState.profileFilter);
   await toggleStatsProfile('p2');
-  assert.equal(State.profileFilter, 'p2');
-  assert.ok(State.selected.has('keep'));
+  assert.equal(filterState.profileFilter, 'p2');
+  assert.ok(selectionState.selected.has('keep'));
   await toggleStatsProfile('p2');
-  assert.equal(State.profileFilter, '');
+  assert.equal(filterState.profileFilter, '');
   assert.deepEqual(calls, ['p2', '']);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
@@ -184,7 +184,7 @@ def test_chip_grouping_and_person_summary_toggle_independently():
 
 def test_tag_groups_use_the_full_combination_without_duplicate_entries():
     run_selection(r"""
-State.groupBy = 'tag';
+filterState.groupBy = 'tag';
 const entries = [
   {id:'a', tags:['办公','采购']}, {id:'b', tags:['采购','办公']},
   {id:'c', tags:['办公']}, {id:'d', tags:[]}, {id:'e', tags:['办公、采购']},
@@ -207,10 +207,10 @@ def test_group_collapse_keeps_selection_and_survives_rerender():
     run_selection(r"""
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
 entryCardOrder.length = 0; entryCardPositions.clear(); entrySelectionGroups.clear();
-State.groupBy = 'title';
-State.batchFilter = 'one';
-State.entries = [{id:'a1',title:'甲',total:'1'}, {id:'b',title:'乙',total:'2'}, {id:'a2',title:'甲',total:'3'}];
-State.selected = new Set(['a1']);
+filterState.groupBy = 'title';
+batchState.batchFilter = 'one';
+entryState.entries = [{id:'a1',title:'甲',total:'1'}, {id:'b',title:'乙',total:'2'}, {id:'a2',title:'甲',total:'3'}];
+selectionState.selected = new Set(['a1']);
 const parent = document.querySelector('#entryList');
 updateListSummary = updateOcrSuggestBar = () => {};
 renderEntries();
@@ -220,14 +220,14 @@ assert.deepEqual([...group.content.children].map(card => card.dataset.entryId), 
 group.toggle.click();
 assert.equal(group.content.hidden, true);
 assert.equal(group.toggle.getAttribute('aria-expanded'), 'false');
-assert.deepEqual([...State.selected], ['a1']);
+assert.deepEqual([...selectionState.selected], ['a1']);
 assert.deepEqual(entryCards().map(card => card.dataset.entryId), ['b']);
 group.toggle.click();
 assert.equal(group.content.hidden, false);
 group.toggle.click();
 assert.equal(group.content.hidden, true);
 group.button.click();
-assert.deepEqual([...State.selected].sort(), ['a1', 'a2']);
+assert.deepEqual([...selectionState.selected].sort(), ['a1', 'a2']);
 assert.equal(group.button.getAttribute('aria-checked'), 'true');
 entryCardOrder.length = 0; entryCardPositions.clear(); entrySelectionGroups.clear();
 renderEntries();
@@ -251,28 +251,28 @@ def test_batch_navigation_limits_title_options_and_ignores_stale_responses():
   const b = {id: 'b', stats: {by_title: {'抬头乙': 3}}};
   const mixed = {id: 'mixed', stats: {by_title: {'抬头甲': 1, '抬头乙': 1}}};
   const blank = {id: 'blank', stats: {by_title: {'未标注抬头': 1}}};
-  State.batches = [a, b, mixed, blank];
-  State.quickView = 'all';
+  batchState.batches = [a, b, mixed, blank];
+  filterState.quickView = 'all';
   globalThis.Api = {
     listTitles: async () => ['抬头甲', '抬头乙', '其他批次抬头'],
-    getBatch: async id => State.batches.find(batch => batch.id === id),
+    getBatch: async id => batchState.batches.find(batch => batch.id === id),
     listEntries: async filters => {calls.push({...filters}); return [];},
     invoiceRecognitionNotice: async () => ({}),
-    listBatches: async () => ({batches: State.batches}),
+    listBatches: async () => ({batches: batchState.batches}),
   };
   renderEntries = renderBatchFolders =
     syncFilterControlStates = repaintEntryList = () => {};
 
-  State.activeTitle = '旧抬头';
+  filterState.activeTitle = '旧抬头';
   await focusBatch('a');
   assert.deepEqual(options(), ['', '抬头甲']);
-  assert.equal(State.activeTitle, '');
-  State.activeTitle = '抬头甲';
+  assert.equal(filterState.activeTitle, '');
+  filterState.activeTitle = '抬头甲';
   await refreshEntries();
   assert.equal(calls.at(-1).title, '抬头甲');
   await focusBatch('b');
   assert.deepEqual(options(), ['', '抬头乙']);
-  assert.equal(State.activeTitle, '');
+  assert.equal(filterState.activeTitle, '');
   assert.equal(calls.at(-1).title, undefined);
   await focusBatch('mixed');
   assert.deepEqual(options(), ['', '抬头甲', '抬头乙']);
@@ -309,7 +309,7 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
   taskProgress = () => ({update() {}, close() {}});
   toast = message => messages.push(message);
   openEntryDetail = id => opened.push(id);
-  State.entries = [{id: 'good'}, {id: 'bad', invoice_no: 'TEST-002'}];
+  entryState.entries = [{id: 'good'}, {id: 'bad', invoice_no: 'TEST-002'}];
   globalThis.Api = {
     recognitionPreview: async ids => {
       requested.push(ids); return {invoice: {total: ids.length, pending: ids.length}};
@@ -318,7 +318,7 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
       processed: 1, failed: id === 'bad' ? [{entry_id: id, error: '无法读取 <原发票>'}] : [],
     }}),
   };
-  refreshEntries = async () => {State.entries = [];};
+  refreshEntries = async () => {entryState.entries = [];};
   await batchReparse(['good', 'bad']);
   await dialogs[0].footer[1].onclick();
   assert.equal(dialogs[0].closed, true);
@@ -391,9 +391,9 @@ def test_reparse_newer_results_require_explicit_selection():
 def test_list_refresh_updates_batch_counts_without_using_filtered_entry_count():
     run_selection(r"""
 (async () => {
-  State.batchFilter = 'batch';
-  State.quickView = 'incomplete';
-  State.batches = [{id: 'batch', stats: {count: 11, incomplete: 1}}];
+  batchState.batchFilter = 'batch';
+  filterState.quickView = 'incomplete';
+  batchState.batches = [{id: 'batch', stats: {count: 11, incomplete: 1}}];
   const batch = {id: 'batch', stats: {count: 11, incomplete: 0}, entry_notes: {}};
   let matches = Array.from({length: 11}, (_, i) => ({id: 'e' + i}));
   globalThis.Api = {
@@ -403,22 +403,22 @@ def test_list_refresh_updates_batch_counts_without_using_filtered_entry_count():
     invoiceRecognitionNotice: async () => ({}),
   };
   refreshTitleOptions = async () => {};
-  currentFilters = () => ({batch_id: State.batchFilter || undefined, status: 'partial'});
+  currentFilters = () => ({batch_id: batchState.batchFilter || undefined, status: 'partial'});
   renderEntries = syncFilterControlStates = () => {};
   const displayed = [];
-  renderBatchFolders = () => displayed.push(State.batches[0].stats.incomplete);
+  renderBatchFolders = () => displayed.push(batchState.batches[0].stats.incomplete);
   await refreshEntries();
   assert.deepEqual(displayed, [0]);
-  assert.equal(State.batches[0].stats.count, 11);
-  assert.equal(State.entries.length, 11);
-  assert.equal(State.unbatchedCount, 3);
-  assert.equal(State.currentBatch.stats.incomplete, 0);
+  assert.equal(batchState.batches[0].stats.count, 11);
+  assert.equal(entryState.entries.length, 11);
+  assert.equal(batchState.unbatchedCount, 3);
+  assert.equal(batchState.currentBatch.stats.incomplete, 0);
   matches = [{id: 'matched'}];
-  State.batchFilter = '';
+  batchState.batchFilter = '';
   await refreshEntries();
-  assert.equal(State.entries.length, 1);
-  assert.equal(State.batches[0].stats.count, 11);
-  assert.equal(State.batches[0].stats.incomplete, 0);
+  assert.equal(entryState.entries.length, 1);
+  assert.equal(batchState.batches[0].stats.count, 11);
+  assert.equal(batchState.batches[0].stats.incomplete, 0);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
 
@@ -426,10 +426,10 @@ def test_list_refresh_updates_batch_counts_without_using_filtered_entry_count():
 def test_material_and_paid_amount_changes_refresh_batches_with_card_update():
     run_selection(r"""
 (async () => {
-  State.quickView = 'all';
-  State.batches = [{id: 'batch', stats: {count: 11, incomplete: 1}}];
-  State.currentBatch = {id: 'batch', stats: {count: 11, incomplete: 1}, entry_notes: {e: '保留备注'}};
-  State.keyword = '';
+  filterState.quickView = 'all';
+  batchState.batches = [{id: 'batch', stats: {count: 11, incomplete: 1}}];
+  batchState.currentBatch = {id: 'batch', stats: {count: 11, incomplete: 1}, entry_notes: {e: '保留备注'}};
+  filterState.keyword = '';
   document.querySelector('#filterCheck').value = '';
   let incomplete = 0, calls = 0;
   globalThis.Api = {listBatches: async () => {
@@ -438,9 +438,9 @@ def test_material_and_paid_amount_changes_refresh_batches_with_card_update():
   }};
   renderBatchFolders = () => {};
   refreshEntryCard = async () => {
-    assert.equal(State.batches[0].stats.incomplete, incomplete);
-    assert.equal(State.currentBatch.stats.incomplete, incomplete);
-    assert.equal(State.currentBatch.entry_notes.e, '保留备注');
+    assert.equal(batchState.batches[0].stats.incomplete, incomplete);
+    assert.equal(batchState.currentBatch.stats.incomplete, incomplete);
+    assert.equal(batchState.currentBatch.entry_notes.e, '保留备注');
   };
   refreshEntries = async () => {throw new Error('应保留单卡刷新');};
   await syncEntryAfterChange('e', {affectsStatus: true});
@@ -457,9 +457,9 @@ def test_batch_stats_failure_keeps_the_entry_list_and_previous_batch_counts():
     run_selection(r"""
 (async () => {
   const errors = [];
-  State.batches = [{id: 'batch', stats: {count: 11, incomplete: 0}}];
-  State.unbatchedCount = 3;
-  const previous = State.batches;
+  batchState.batches = [{id: 'batch', stats: {count: 11, incomplete: 0}}];
+  batchState.unbatchedCount = 3;
+  const previous = batchState.batches;
   globalThis.Api = {
     listBatches: async () => {throw new Error('读取失败');},
     listEntries: async () => [{id: 'entry'}],
@@ -471,12 +471,12 @@ def test_batch_stats_failure_keeps_the_entry_list_and_previous_batch_counts():
   renderBatchFolders = () => {throw new Error('不应清空批次栏');};
   toast = message => errors.push(message);
   await refreshEntries();
-  assert.deepEqual(State.entries.map(entry => entry.id), ['entry']);
-  assert.equal(State.batches, previous);
-  assert.equal(State.unbatchedCount, 3);
+  assert.deepEqual(entryState.entries.map(entry => entry.id), ['entry']);
+  assert.equal(batchState.batches, previous);
+  assert.equal(batchState.unbatchedCount, 3);
   await loadBatches();
-  assert.equal(State.batches, previous);
-  assert.equal(State.unbatchedCount, 3);
+  assert.equal(batchState.batches, previous);
+  assert.equal(batchState.unbatchedCount, 3);
   assert.deepEqual(errors, ['批次统计刷新失败：读取失败', '批次统计刷新失败：读取失败']);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
@@ -490,16 +490,16 @@ def test_parser_update_notice_scopes_actions_and_persists_dismissal():
     saved.push(version); return {version, dismissed: true};
   }};
   batchReparse = async (...args) => opened.push(args);
-  State.entries = [{id: 'old', invoice_recognition_outdated: true}, {id: 'current'}];
-  State.selected = new Set(['current']);
-  State.invoiceRecognitionNotice = {version: 'v1', dismissed: false};
+  entryState.entries = [{id: 'old', invoice_recognition_outdated: true}, {id: 'current'}];
+  selectionState.selected = new Set(['current']);
+  entryState.invoiceRecognitionNotice = {version: 'v1', dismissed: false};
   Vue.createApp(loadComponent('workspace/ReviewNotices')).mount(document.body.appendChild(document.createElement('div')));
   const node = document.querySelector('#invoiceRecognitionNotice');
   assert.equal(node.classList.contains('hidden'), false);
   assert.ok(document.querySelector('#invoiceRecognitionNoticeText').textContent.includes('1 张'));
   document.querySelector('#invoiceRecognitionNoticeRun').click();
   assert.deepEqual(opened, [[['old'], true]]);
-  assert.deepEqual([...State.selected], ['current']);
+  assert.deepEqual([...selectionState.selected], ['current']);
   document.querySelector('#invoiceRecognitionNoticeDismiss').click();
   await Promise.resolve();
   await Vue.nextTick();
@@ -507,10 +507,10 @@ def test_parser_update_notice_scopes_actions_and_persists_dismissal():
   assert.equal(node.classList.contains('hidden'), true);
   await Vue.nextTick();
   assert.equal(node.classList.contains('hidden'), true);
-  State.invoiceRecognitionNotice = {version: 'v2', dismissed: false};
+  entryState.invoiceRecognitionNotice = {version: 'v2', dismissed: false};
   await Vue.nextTick();
   assert.equal(node.classList.contains('hidden'), false);
-  State.entries = [{id: 'current'}];
+  entryState.entries = [{id: 'current'}];
   await Vue.nextTick();
   assert.equal(node.classList.contains('hidden'), true);
 })().catch(e => {console.error(e); process.exitCode = 1;});
@@ -523,8 +523,8 @@ def test_notice_dismissal_failure_remains_visible_and_retryable():
   let errors = [];
   globalThis.Api = {dismissInvoiceRecognitionNotice: async () => {throw new Error('写入失败');}};
   toast = message => errors.push(message);
-  State.entries = [{id: 'old', invoice_recognition_outdated: true}];
-  State.invoiceRecognitionNotice = {version: 'v1', dismissed: false};
+  entryState.entries = [{id: 'old', invoice_recognition_outdated: true}];
+  entryState.invoiceRecognitionNotice = {version: 'v1', dismissed: false};
   Vue.createApp(loadComponent('workspace/ReviewNotices')).mount(document.body.appendChild(document.createElement('div')));
   const button = document.querySelector('#invoiceRecognitionNoticeDismiss');
   button.click();
@@ -544,14 +544,14 @@ globalThis.localStorage = {setItem: (key, value) => saved.push([key, value])};
 const saved = [];
 systemThemeMedia.matches = true;
 applyTheme('system');
-assert.equal(State.themeMode, 'system');
+assert.equal(preferenceState.themeMode, 'system');
 assert.equal(document.documentElement.dataset.theme, 'dark');
 assert.equal(saved.length, 0);
 applyTheme('light', {persist: true});
 assert.equal(document.documentElement.style.colorScheme, 'light');
 assert.deepEqual(saved, [['tidoc.themeMode', 'light']]);
 applyTheme('unknown');
-assert.equal(State.themeMode, 'system');
+assert.equal(preferenceState.themeMode, 'system');
 """)
 
 
@@ -561,16 +561,16 @@ for (const id of ['filterTitle', 'filterCheck', 'filterProfile', 'filterKeyword'
   'filterAmountMin', 'filterAmountMax', 'filterDateFrom', 'filterDateTo', 'sortSelect']) {
   document.querySelector('#' + id).value = '';
 }
-State.quickView = 'all'; State.batchFilter = '';
+filterState.quickView = 'all'; batchState.batchFilter = '';
 assert.equal(currentFilters().active_only, true);
-State.batchFilter = ARCHIVED_BATCH_ID;
+batchState.batchFilter = ARCHIVED_BATCH_ID;
 assert.equal(currentFilters().archived_only, true);
 assert.equal(currentFilters().active_only, undefined);
-State.batchFilter = UNBATCHED_BATCH_ID;
+batchState.batchFilter = UNBATCHED_BATCH_ID;
 assert.equal(currentFilters().unbatched, true);
-State.batchFilter = 'batch-7'; State.paymentCountFilter = 'multiple';
-State.quickView = 'warning';
-State.keyword = '  samples  ';
+batchState.batchFilter = 'batch-7'; filterState.paymentCountFilter = 'multiple';
+filterState.quickView = 'warning';
+filterState.keyword = '  samples  ';
 const f = currentFilters();
 assert.equal(f.batch_id, 'batch-7');
 assert.equal(f.payment_count, 'multiple');
@@ -584,7 +584,7 @@ assert.equal(f.active_only, undefined);
 def test_payment_amount_mismatch_is_confirmed_and_manual_amount_is_preserved():
     run_selection(r"""
 (async () => {
-  State.paymentAiEnabled = true;
+  preferenceState.paymentAiEnabled = true;
   const writes = [], prompts = [];
   const entry = {total: '100.00', fields: {paid_amount: {current: '100.00'}}};
   globalThis.Api = {getEntry: async () => entry,
@@ -633,8 +633,8 @@ for (const version of ['0.1.41-beta.1', '']) {
 
 def test_export_name_uses_one_common_batch_and_falls_back_for_mixed_selection():
     run_selection(r"""
-State.batches = [{id:'a',name:'十月采购'}, {id:'b',name:'十一月采购'}];
-State.entries = [{id:'one',batch_id:'a'}, {id:'two',batches:[{id:'a'}]}, {id:'three',batch_id:'b'}, {id:'loose'}];
+batchState.batches = [{id:'a',name:'十月采购'}, {id:'b',name:'十一月采购'}];
+entryState.entries = [{id:'one',batch_id:'a'}, {id:'two',batches:[{id:'a'}]}, {id:'three',batch_id:'b'}, {id:'loose'}];
 assert.equal(exportDefaultName(['one','two']), '十月采购');
 assert.ok(exportDefaultName(['one','three']).startsWith('报账导出-'));
 assert.ok(exportDefaultName(['one','loose']).startsWith('报账导出-'));
@@ -644,7 +644,7 @@ assert.ok(exportDefaultName(['missing']).startsWith('报账导出-'));
 
 def test_card_title_tooltip_explains_missing_and_unconfigured_titles():
     run_selection(r"""
-State.titleProfiles = [{name: '示例大学'}];
+profileState.titleProfiles = [{name: '示例大学'}];
 assert.equal(entryTitleTooltip({}), '抬头：未填写');
 assert.equal(entryTitleTooltip({title: '示例大学'}), '抬头：示例大学');
 assert.equal(entryTitleTooltip({title: '其他单位'}), '抬头：其他单位（方案里没有这个抬头）');
@@ -654,7 +654,7 @@ assert.equal(entryTitleTooltip({title: '其他单位'}), '抬头：其他单位�
 def test_manual_amount_equal_to_invoice_and_refunds_still_require_deliberate_use():
     run_selection(r"""
 (async () => {
-  State.paymentAiEnabled = true;
+  preferenceState.paymentAiEnabled = true;
   const writes = [], prompts = [];
   const entry = {total:'27.00', fields:{paid_amount:{current:'27.00', value_source:'manual'}}};
   globalThis.Api = {getEntry:async () => entry, setRecognizedPaidAmount:async (...args) => writes.push(args)};
@@ -675,18 +675,18 @@ def test_manual_amount_equal_to_invoice_and_refunds_still_require_deliberate_use
 
 def test_sort_direction_follows_field_default_and_date_shortcuts_use_local_calendar():
     run_selection(r"""
-State.sortField = 'seller';
-State.sortDir = SORT_DEFAULT_DIR.seller;
+filterState.sortField = 'seller';
+filterState.sortDir = SORT_DEFAULT_DIR.seller;
 syncSortDirButton();
 assert.equal(currentFilters().sort, 'seller');
 assert.equal(currentFilters().sort_dir, 'asc');
 assert.equal(document.querySelector('#sortDirBtn').getAttribute('aria-label'), '按名称正序');
-State.sortField = 'amount';
-State.sortDir = 'asc';
+filterState.sortField = 'amount';
+filterState.sortDir = 'asc';
 syncSortDirButton();
 assert.equal(currentFilters().sort_dir, 'asc');
 assert.equal(document.querySelector('#sortDirBtn').getAttribute('aria-label'), '从低到高');
-State.sortField = 'updated';
+filterState.sortField = 'updated';
 assert.equal(currentFilters().sort, 'updated');
 const today = new Date(2026, 0, 15);
 assert.deepEqual(dateRangeOf('this_month', today), ['2026-01-01', '2026-01-31']);
@@ -776,7 +776,7 @@ document.createElement = () => {
   };
 };
 // 分组视图里折叠的组不进入详情翻页，翻页顺序就是屏幕上卡片的顺序。
-State.groupBy = 'passenger';
+filterState.groupBy = 'passenger';
 entrySelectionGroups.set('entry-1', { collapsed: true });
 entrySelectionGroups.set('entry-2', { collapsed: false });
 const ids = detailEntryIds();
@@ -785,7 +785,7 @@ assert.equal(ids[0], 'entry-0');
 assert.equal(ids[1], 'entry-2');
 const nav = buildDetailNav('entry-0', () => {});
 assert.equal(nav.children[1].innerHTML, `1 / ${ids.length}`);
-State.groupBy = 'none';
+filterState.groupBy = 'none';
 entrySelectionGroups.clear();
 assert.equal(detailEntryIds().length, 2000);
 """, railway=True)
@@ -800,7 +800,7 @@ def test_detail_save_completion_does_not_reopen_closed_or_navigated_dialog():
   syncEntryAfterChange = async (id) => updates.push(id);
   openEntryDetail = async (...args) => opened.push(args);
   const old = { mask: { isConnected: true }, close() { throw new Error('should replace in place'); } };
-  State.activeDetailModal = old;
+  entryState.activeDetailModal = old;
   let pending = reopenEntryDetail(old, 'entry-0');
   old.mask.isConnected = false;
   resolveEntry({ id: 'entry-0' });
@@ -830,8 +830,8 @@ def test_scoped_filter_options_keep_global_titles_available_for_entry_creation()
     run_selection(r"""
 (async () => {
   configuredTitleNames = () => ['方案抬头'];
-  State.activeTitle = '';
-  State.allTags = ['全库标签'];
+  filterState.activeTitle = '';
+  batchState.allTags = ['全库标签'];
   globalThis.Api = {
     scopeFilterOptions: async () => ({ titles: ['本批抬头'], profile_ids: [], tags: ['本批标签'] }),
     listTitles: async () => ['本批抬头', '其他批次抬头'],
@@ -841,7 +841,7 @@ def test_scoped_filter_options_keep_global_titles_available_for_entry_creation()
   assert.ok(options.includes('本批抬头'));
   assert.ok(!options.includes('其他批次抬头'));
   assert.ok(knownTitleValues().includes('其他批次抬头'));
-  assert.deepEqual(State.allTags, ['全库标签']);
+  assert.deepEqual(batchState.allTags, ['全库标签']);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)
 
@@ -856,12 +856,12 @@ list.append(first, last);
 for (const card of [first, last]) {
   card.scrollIntoView = () => {};
 }
-State.selected.add('entry-0');
+selectionState.selected.add('entry-0');
 restoreEntryDetailFocus('entry-3');
 assert.equal(document.activeElement, last);
-assert.equal(State.focusedEntryId, 'entry-3');
+assert.equal(selectionState.focusedEntryId, 'entry-3');
 assert.equal(last.classList.contains('detail-return-focus'), true);
-assert.deepEqual([...State.selected], ['entry-0']);
+assert.deepEqual([...selectionState.selected], ['entry-0']);
 
 // 有上层或来源弹窗时不把焦点抢回背景列表。
 const dummyModal = document.createElement('div');
@@ -917,10 +917,10 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     stats: {count: 2, total: '100.00', draft: 0, partial: 0, complete: 2, check_blocked: 0, check_warning: 0, by_profile: []},
     reimbursement_stage: 'organizing', reimbursement_date: '', reimbursement_note: '',
   };
-  State.batches = [batchObj];
-  State.batchFilter = 'b-1';
-  State.entries = [];
-  State.selected = new Set();
+  batchState.batches = [batchObj];
+  batchState.batchFilter = 'b-1';
+  entryState.entries = [];
+  selectionState.selected = new Set();
 
   let hubConnected = false, hubIsAdmin = false, hubShared = null;
   globalThis.HubUI = {
@@ -964,7 +964,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   assert.match(document.querySelector('#stats').innerHTML, /batch-stage-pill is-reimbursed/);
   assert.match(document.querySelector('#stats').innerHTML, /已报销 · 2026-07-05/);
 
-  State.batchFilter = '';
+  batchState.batchFilter = '';
   const cardNode = renderTestCard({
     id: 'e-1', profile_id: 'p-1', profile_name: '张三', seller: '测试店', total: '50.00',
     invoice_date: '2026-07-01', invoice_no: 'INV-1', status: 'complete', attachments: [],
@@ -972,7 +972,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     batches: [{ id: 'b-1', name: '七月采购', archived: false, reimbursement_stage: 'reimbursed', reimbursement_date: '2026-07-05' }],
     tags: [], check_lines: [],
   });
-  State.batchFilter = 'b-1';
+  batchState.batchFilter = 'b-1';
   const cardHtml = cardNode.innerHTML;
   assert.match(cardHtml, /badge batch badge-action is-reimbursed/);
 
@@ -1071,10 +1071,10 @@ def test_archived_search_match_hint_and_jump():
     run_selection(r"""
 (async () => {
   globalThis.AdapterUI = {cardActions: () => '', settings: () => ({}), bindCardActions() {}};
-  State.entries = [{id:'e-1', title:'示例', total:'9.00'}];
+  entryState.entries = [{id:'e-1', title:'示例', total:'9.00'}];
   updateListSummary = updateOcrSuggestBar = () => {};
   function archivedBar(matches) {
-    State.archivedSearchMatches = matches;
+    entryState.archivedSearchMatches = matches;
     renderEntries();
     return document.querySelector('#entryList').querySelector('.archived-match-bar');
   }
@@ -1083,13 +1083,13 @@ def test_archived_search_match_hint_and_jump():
   globalThis.renderBatchFolders = () => {};
 
   const focused = [];
-  globalThis.refreshEntries = async () => { focused.push([State.batchFilter, State.keyword, State.profileFilter]); };
+  globalThis.refreshEntries = async () => { focused.push([batchState.batchFilter, filterState.keyword, filterState.profileFilter]); };
 
-  State.keyword = '示波器';
-  State.profileFilter = 'p-1';
-  State.batchFilter = '';
-  State.selected = new Set(['e-1']);
-  State.tagFilter = '设备';
+  filterState.keyword = '示波器';
+  filterState.profileFilter = 'p-1';
+  batchState.batchFilter = '';
+  selectionState.selected = new Set(['e-1']);
+  filterState.tagFilter = '设备';
 
   // Case 1: matched_with_filters > 0 -> shows '查看已归档', keeps filters and switches to ARCHIVED_BATCH_ID
   const bar1 = archivedBar({ keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 });
@@ -1097,25 +1097,25 @@ def test_archived_search_match_hint_and_jump():
   assert.match(bar1.innerHTML, /已归档中还有 <b>2<\/b> 条匹配/);
   assert.match(bar1.innerHTML, /查看已归档/);
   bar1.querySelector('[data-jump-archived]').click();
-  assert.equal(State.selected.size, 0);
-  assert.equal(State.batchFilter, ARCHIVED_BATCH_ID);
-  assert.equal(State.keyword, '示波器');
-  assert.equal(State.profileFilter, 'p-1');
+  assert.equal(selectionState.selected.size, 0);
+  assert.equal(batchState.batchFilter, ARCHIVED_BATCH_ID);
+  assert.equal(filterState.keyword, '示波器');
+  assert.equal(filterState.profileFilter, 'p-1');
 
   // Case 2: matched_with_filters === 0 & matched_keyword_only === 3 -> shows '清空筛选并查看已归档', clears extra filters while keeping keyword
-  State.batchFilter = '';
-  State.selected = new Set(['e-2']);
-  State.profileFilter = 'p-1';
-  State.tagFilter = '设备';
+  batchState.batchFilter = '';
+  selectionState.selected = new Set(['e-2']);
+  filterState.profileFilter = 'p-1';
+  filterState.tagFilter = '设备';
   const bar2 = archivedBar({ keyword: '示波器', matched_with_filters: 0, matched_keyword_only: 3 });
   assert.ok(bar2);
   assert.match(bar2.innerHTML, /已归档中有 <b>3<\/b> 条匹配「示波器」（被当前筛选隐藏）/);
   assert.match(bar2.innerHTML, /清空筛选并查看已归档/);
   bar2.querySelector('[data-jump-archived]').click();
-  assert.equal(State.selected.size, 0);
-  assert.equal(State.batchFilter, ARCHIVED_BATCH_ID);
-  assert.equal(State.keyword, '示波器');
-  assert.equal(State.profileFilter, '');
-  assert.equal(State.tagFilter, '');
+  assert.equal(selectionState.selected.size, 0);
+  assert.equal(batchState.batchFilter, ARCHIVED_BATCH_ID);
+  assert.equal(filterState.keyword, '示波器');
+  assert.equal(filterState.profileFilter, '');
+  assert.equal(filterState.tagFilter, '');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)

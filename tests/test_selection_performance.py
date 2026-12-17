@@ -57,8 +57,8 @@ for (const name of ['qr-ticket.ts', 'bindle-ui.ts', 'payment-ai-ui.ts', ...(proc
   ctx.loadTsFile(path.join(FRONTEND_SRC, name));
 }
 ctx.run(`
-  State.entries = Array.from({length: 2000}, (_, index) => ({id: 'entry-' + index}));
-  State.entries.forEach((entry, index) => {
+  entryState.entries = Array.from({length: 2000}, (_, index) => ({id: 'entry-' + index}));
+  entryState.entries.forEach((entry, index) => {
     const card = makeNode(entry.id);
     entryCardNodes.set(entry.id, card);
     entryCardPositions.set(entry.id, index);
@@ -68,7 +68,7 @@ ctx.run(`
 ctx.sandbox.loadComponent = name => ctx.loadSubModule(path.join(FRONTEND_SRC, name + '.vue')).default;
 ctx.run(`
   function renderTestCard(entry) {
-    State.entries = [entry];
+    entryState.entries = [entry];
     const summary = updateListSummary, suggest = updateOcrSuggestBar;
     try {
       updateListSummary = updateOcrSuggestBar = () => {};
@@ -93,11 +93,11 @@ globalThis.HubUI = { batchReviewAvailable: () => false };
 Vue.createApp(loadComponent('workspace/SelectionBar')).mount(document.body.appendChild(document.createElement('div')));
 selectEntryFromCard('entry-7', false);
 selectEntryFromCard('entry-1500', false);
-State.selected.add('filtered-out');
+selectionState.selected.add('filtered-out');
 resetReads();
 clearEntrySelection();
-assert.equal(State.selected.size, 0);
-assert.equal(State.lastSelectedId, null);
+assert.equal(selectionState.selected.size, 0);
+assert.equal(selectionState.lastSelectedId, null);
 assert.equal(readCount(), 2);  // The other 1998 cards are untouched.
 for (const id of ['entry-7', 'entry-1500']) {
   assert.equal(entryCardNodes.get(id).getAttribute('aria-selected'), 'false');
@@ -113,10 +113,10 @@ def test_repeated_select_all_does_not_revisit_cards_and_updates_the_action():
 (async () => {
 globalThis.HubUI = { batchReviewAvailable: () => false };
 Vue.createApp(loadComponent('workspace/SelectionBar')).mount(document.body.appendChild(document.createElement('div')));
-State.selected.add('filtered-out');
+selectionState.selected.add('filtered-out');
 selectAllVisible();
-assert.equal(State.selected.size, 2001);
-assert.equal(State.selected.has('filtered-out'), true);
+assert.equal(selectionState.selected.size, 2001);
+assert.equal(selectionState.selected.has('filtered-out'), true);
 await Vue.nextTick();
 assert.equal(document.querySelector('#selCount').textContent, '已选 2001（筛选外 1）');
 assert.equal(document.querySelector('#selectAllBtn span').textContent, '取消全选');
@@ -124,9 +124,9 @@ resetReads();
 selectAllVisible();
 assert.equal(readCount(), 0);
 toggleSelectAllVisible();
-assert.deepEqual([...State.selected], ['filtered-out']);
+assert.deepEqual([...selectionState.selected], ['filtered-out']);
 clearEntrySelection();
-assert.equal(State.selected.size, 0);
+assert.equal(selectionState.selected.size, 0);
 await Vue.nextTick();
 assert.equal(document.querySelector('#selectAllBtn span').textContent, '全选');
 })().catch(e => {console.error(e); process.exitCode = 1;});
@@ -139,14 +139,14 @@ const group = {button: makeNode(), size: 3, selectedCount: 0};
 for (let index = 0; index < 3; index++) entrySelectionGroups.set('entry-' + index, group);
 selectEntryFromCard('entry-0', false);
 selectEntryFromCard('entry-2', true);
-assert.equal(State.selected.size, 3);
+assert.equal(selectionState.selected.size, 3);
 assert.equal(group.selectedCount, 3);
 assert.equal(group.button.textContent, '✓');
 selectEntryFromCard('entry-1', false);
 assert.equal(group.selectedCount, 2);
 assert.equal(group.button.textContent, '−');
 assert.equal(group.button.getAttribute('aria-checked'), 'mixed');
-State.lastSelectedId = 'filtered-out';
+selectionState.lastSelectedId = 'filtered-out';
 selectEntryFromCard('entry-1', true);
 assert.equal(group.selectedCount, 3);
 clearEntrySelection();
@@ -167,7 +167,7 @@ visible.forEach((id, index) => {
 });
 selectEntryFromCard('entry-0', false);
 selectEntryFromCard('entry-5', true);
-assert.deepEqual([...State.selected].sort(), ['entry-0', 'entry-5']);
+assert.deepEqual([...selectionState.selected].sort(), ['entry-0', 'entry-5']);
 """)
 
 
@@ -184,7 +184,7 @@ renderEntries = () => { renders++; };
 renderBatchFolders = () => {};
 syncFilterControlStates = () => {};
 (async () => {
-  State.quickView = 'warning';
+  filterState.quickView = 'warning';
   const first = refreshEntries();
   await new Promise((resolve) => setTimeout(resolve, 0));
   const second = refreshEntries();
@@ -193,11 +193,11 @@ syncFilterControlStates = () => {};
   await second;
   pending[0]([{id: 'old', check_open: ['payment']}]);
   await first;
-  assert.deepEqual(State.entries.map((entry) => entry.id), ['new']);
-  assert.equal(State.checkCategoryCounts.amount, 1);
-  assert.equal(State.checkCategoryCounts.payment, undefined);
+  assert.deepEqual(entryState.entries.map((entry) => entry.id), ['new']);
+  assert.equal(filterState.checkCategoryCounts.amount, 1);
+  assert.equal(filterState.checkCategoryCounts.payment, undefined);
   assert.equal(renders, 1);
-  assert.equal(State.batches[0].stats.incomplete, 2);
+  assert.equal(batchState.batches[0].stats.incomplete, 2);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """)
 
@@ -209,22 +209,22 @@ const entries = [
   { id: 'one', title: '甲', total: '15.00', batches: [{ id: 'b', name: '测试批次' }] },
   { id: 'two', title: '甲', total: '25.00' },
 ];
-State.entries = entries;
-State.groupBy = 'none';
+entryState.entries = entries;
+filterState.groupBy = 'none';
 updateListSummary = updateOcrSuggestBar = () => {};
 renderEntries();
 const first = entryCardNodes.get('one');
 const second = entryCardNodes.get('two');
 selectEntryFromCard('two', false);
-State.selected.clear();
-State.entries = [...entries].reverse();
+selectionState.selected.clear();
+entryState.entries = [...entries].reverse();
 renderEntries();
 assert.equal(entryCardOrder[0], second);
 assert.equal(entryCardOrder[1], first);
 assert.equal(second.getAttribute('aria-selected'), 'false');
 assert.equal(second.classList.contains('selected'), false);
 entries[1].total = '35.00';
-State.batches = [{id: 'b', name: '测试批次', reimbursement_stage: 'reimbursed'}];
+batchState.batches = [{id: 'b', name: '测试批次', reimbursement_stage: 'reimbursed'}];
 renderEntries();
 assert.equal(entryCardNodes.get('one'), first);
 assert.equal(entryCardNodes.get('two'), second);
@@ -233,7 +233,7 @@ toast = (message) => { notice = message; };
 entryCardNodes.get('one').querySelector('[data-card-action="paid"]').click();
 assert.match(notice, /已报销锁定/);
 assert.match(entryCardNodes.get('two').textContent, /35\.00/);
-State.entries = [entries[1]];
+entryState.entries = [entries[1]];
 renderEntries();
 assert.equal(entryCardNodes.has('one'), false);
 assert.equal(entryCardOrder.length, 1);
@@ -250,8 +250,8 @@ def test_single_card_refresh_patches_in_place_and_keeps_focus_and_group_meta():
     { id: 'a2', title: '甲', total: '20.00', attachments: [], fields: {} },
     { id: 'b1', title: '乙', total: '30.00', attachments: [], fields: {} },
   ];
-  State.entries = entries;
-  State.groupBy = 'title';
+  entryState.entries = entries;
+  filterState.groupBy = 'title';
   renderEntries();
   const cardA1 = entryCardNodes.get('a1');
   const cardA2 = entryCardNodes.get('a2');
@@ -278,15 +278,15 @@ def test_single_card_refresh_patches_in_place_and_keeps_focus_and_group_meta():
 def test_empty_state_renders_declaratively_and_clears_card_indices():
     run_selection(r"""
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
-State.entries = [{ id: 'e1', title: '甲', total: '12.00' }];
-State.groupBy = 'none';
+entryState.entries = [{ id: 'e1', title: '甲', total: '12.00' }];
+filterState.groupBy = 'none';
 renderEntries();
 assert.equal(entryCardNodes.size, 1);
 assert.equal(document.querySelector('#entryList').hidden, false);
 assert.equal(document.querySelector('#emptyState').hidden, true);
 
-State.entries = [];
-State.archivedSearchMatches = { keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 };
+entryState.entries = [];
+entryState.archivedSearchMatches = { keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 };
 renderEntries();
 assert.equal(entryCardNodes.size, 0);
 assert.equal(entryCardOrder.length, 0);
@@ -301,14 +301,14 @@ assert.match(emptyBox.querySelector('.archived-match-bar').textContent, /已归�
 def test_grouped_list_toggle_group_selection_and_mode_switching():
     run_selection(r"""
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
-State.batchFilter = 'batch-1';
-State.groupBy = 'title';
-State.entries = [
+batchState.batchFilter = 'batch-1';
+filterState.groupBy = 'title';
+entryState.entries = [
   { id: 'a1', title: '甲', total: '1.00' },
   { id: 'b1', title: '乙', total: '2.00' },
   { id: 'a2', title: '甲', total: '3.00' },
 ];
-State.selected = new Set(['a1']);
+selectionState.selected = new Set(['a1']);
 renderEntries();
 const list = document.querySelector('#entryList');
 assert.equal(list.children.length, 2);
@@ -319,7 +319,7 @@ assert.equal(group.content.hidden, true);
 assert.equal(group.toggle.getAttribute('aria-expanded'), 'false');
 assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['b1']);
 group.button.click();
-assert.deepEqual([...State.selected].sort(), ['a1', 'a2']);
+assert.deepEqual([...selectionState.selected].sort(), ['a1', 'a2']);
 assert.equal(group.button.getAttribute('aria-checked'), 'true');
 
 // Re-rendering keeps collapsed state and switches cleanly back to flat list.
@@ -329,7 +329,7 @@ entrySelectionGroups.get('a1').toggle.click();
 assert.equal(entrySelectionGroups.get('a1').content.hidden, false);
 assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['a1', 'a2', 'b1']);
 
-State.groupBy = 'none';
+filterState.groupBy = 'none';
 renderEntries();
 assert.equal(entrySelectionGroups.size, 0);
 assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['a1', 'b1', 'a2']);
@@ -343,14 +343,14 @@ selectEntryFromCard('entry-7');
 resetReads();
 replaceSelection(['entry-7', 'entry-9', 'entry-9']);
 assert.equal(readCount(), 2);
-assert.deepEqual([...State.selected], ['entry-7', 'entry-9']);
-assert.equal(State.lastSelectedId, null);
+assert.deepEqual([...selectionState.selected], ['entry-7', 'entry-9']);
+assert.equal(selectionState.lastSelectedId, null);
 assert.equal(entryCardNodes.get('entry-3').classList.contains('selected'), false);
 assert.equal(entryCardNodes.get('entry-9').classList.contains('selected'), true);
-State.lastSelectedId = 'entry-9';
+selectionState.lastSelectedId = 'entry-9';
 removeFromSelection('entry-9');
-assert.equal(State.lastSelectedId, null);
-assert.deepEqual([...State.selected], ['entry-7']);
+assert.equal(selectionState.lastSelectedId, null);
+assert.deepEqual([...selectionState.selected], ['entry-7']);
 assert.equal(entryCardNodes.get('entry-9').classList.contains('selected'), false);
 """)
 
@@ -376,7 +376,7 @@ def test_custom_material_button_tracks_role_and_lock_without_rebinding():
   button().click();
   await Vue.nextTick();
   assert.deepEqual(called, [role.id]);
-  assert.equal(State.selected.size, 0);
+  assert.equal(selectionState.selected.size, 0);
   entry.batches = [{id: 'batch', reimbursement_stage: 'reimbursed'}];
   renderTestCard(entry);
   button().click();
@@ -393,10 +393,10 @@ def test_custom_material_button_tracks_role_and_lock_without_rebinding():
 def test_bulk_lock_check_scans_visible_entries_once_and_falls_back_to_scope():
     run_selection(r"""
 let reads = 0;
-const ids = State.entries.map(e => e.id);
-State.entries = ids.map(id => ({get id() { reads++; return id; }}));
+const ids = entryState.entries.map(e => e.id);
+entryState.entries = ids.map(id => ({get id() { reads++; return id; }}));
 const locked = [{id: 'b', reimbursement_stage: 'reimbursed'}];
-State.hubScopeEntries = [{id: ids[0], batches: locked}, {id: 'hidden', batches: locked}];
+batchState.hubScopeEntries = [{id: ids[0], batches: locked}, {id: 'hidden', batches: locked}];
 assert.equal(selectionHasReimbursed(ids), false);
 assert.equal(reads, ids.length);
 assert.equal(selectionHasReimbursed(['hidden']), true);

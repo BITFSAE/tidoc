@@ -95,24 +95,24 @@ def test_blocked_entries_cannot_be_reviewed(api):
 
 def test_warning_view_counts_and_filters_by_category():
     run_selection(r"""
-State.quickView = 'warning';
+filterState.quickView = 'warning';
 const entries = [
   {id: 'a', check_open: ['amount', 'payment'], check_lines: [{reviewed: true}]},
   {id: 'b', check_open: ['payment']},
   {id: 'c', check_open: ['title']},
   {id: 'd', check_open: [], check_lines: [{reviewed: true}]},
 ];
-State.checkCategory = '';
+filterState.checkCategory = '';
 assert.deepEqual(applyCheckCategory(entries).map(e => e.id), ['a', 'b', 'c']);
-assert.deepEqual(State.checkCategoryCounts, {'': 3, reviewed: 2, amount: 1, payment: 2, title: 1});
-State.checkCategory = 'payment';
+assert.deepEqual(filterState.checkCategoryCounts, {'': 3, reviewed: 2, amount: 1, payment: 2, title: 1});
+filterState.checkCategory = 'payment';
 assert.deepEqual(applyCheckCategory(entries).map(e => e.id), ['a', 'b']);
 // 「已核对」列出核对过至少一条提醒的条目，包括还有别的提醒没核对的。
-State.checkCategory = 'reviewed';
+filterState.checkCategory = 'reviewed';
 assert.deepEqual(applyCheckCategory(entries).map(e => e.id), ['a', 'd']);
-State.quickView = 'all';
+filterState.quickView = 'all';
 assert.equal(applyCheckCategory(entries).length, 4);
-assert.equal(State.checkCategoryCounts, null);
+assert.equal(filterState.checkCategoryCounts, null);
 const badge = entryCheckBadgeData({check_status: 'warning', check_open: ['amount', 'payment'],
   check_lines: [{text: 'x', category: 'amount', reviewed: false}, {text: 'y', category: 'payment', reviewed: false},
     {text: 'z', category: 'title', reviewed: true}]});

@@ -497,13 +497,13 @@ def test_batch_button_follows_switch_key_and_platform():
 const button = makeNode();
 document.querySelectorAll = (selector) => selector === '[data-verification-auto-ui]' ? [button] : [];
 const hidden = () => { applyOcrUiVisibility(); return button.classList.contains('hidden'); };
-State.verificationAutoCaptcha = true; State.verificationAutoSupported = true; State.paymentAiAvailable = true;
+preferenceState.verificationAutoCaptcha = true; preferenceState.verificationAutoSupported = true; preferenceState.paymentAiAvailable = true;
 assert.equal(hidden(), false);
-State.paymentAiAvailable = false;
+preferenceState.paymentAiAvailable = false;
 assert.equal(hidden(), true, '没有 Key 时不显示');
-State.paymentAiAvailable = true; State.verificationAutoCaptcha = false;
+preferenceState.paymentAiAvailable = true; preferenceState.verificationAutoCaptcha = false;
 assert.equal(hidden(), true, '设置里关闭后不显示');
-State.verificationAutoCaptcha = true; State.verificationAutoSupported = false;
+preferenceState.verificationAutoCaptcha = true; preferenceState.verificationAutoSupported = false;
 assert.equal(hidden(), true, '系统不支持自动保存时不显示');
 """)
 

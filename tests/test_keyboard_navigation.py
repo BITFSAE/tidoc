@@ -6,7 +6,7 @@ from tests.test_selection_performance import run_selection
 def test_tab_walks_the_cards_one_by_one_and_leaves_the_list_at_both_ends():
     run_selection(r"""
 const focused = [];
-const stops = State.entries.slice(0, 3).map((entry) => {
+const stops = entryState.entries.slice(0, 3).map((entry) => {
   const card = entryCardNodes.get(entry.id);
   card.classList.toggle('entry-card', true);
   card.focus = () => focused.push(entry.id);

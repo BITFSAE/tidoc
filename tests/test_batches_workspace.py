@@ -108,7 +108,7 @@ def test_batch_folder_bar_order_and_filter_validation():
     reorderBatches: async (order) => {
       reorderedCalls.push(order);
       return {
-        batches: order.map((id) => State.batches.find((b) => b.id === id)).filter(Boolean),
+        batches: order.map((id) => batchState.batches.find((b) => b.id === id)).filter(Boolean),
         unbatched_count: 4,
       };
     },
@@ -123,28 +123,28 @@ def test_batch_folder_bar_order_and_filter_validation():
   assert.match(bar.innerHTML, /batch-folder-note/);
 
   // Reorder visible active batches keeps archived batches at the tail.
-  State.batches = [
+  batchState.batches = [
     { id: 'a1', name: '甲', archived: false, stats: { count: 1, incomplete: 0 } },
     { id: 'a2', name: '乙', archived: false, stats: { count: 1, incomplete: 0 } },
     { id: 'arch1', name: '旧档', archived: true, stats: { count: 1, incomplete: 0 } },
   ];
   await saveBatchOrder(['a2', 'a1']);
   assert.deepEqual(reorderedCalls, [['a2', 'a1', 'arch1']]);
-  assert.deepEqual(State.batches.map((b) => b.id), ['a2', 'a1', 'arch1']);
+  assert.deepEqual(batchState.batches.map((b) => b.id), ['a2', 'a1', 'arch1']);
 
   // Deleted restored batch filter resets to all, while special scopes are preserved.
-  State.batchFilter = 'missing';
+  batchState.batchFilter = 'missing';
   assert.equal(validateRestoredBatchFilter(), true);
-  assert.equal(State.batchFilter, '');
-  State.batchFilter = 'unbatched';
+  assert.equal(batchState.batchFilter, '');
+  batchState.batchFilter = 'unbatched';
   assert.equal(validateRestoredBatchFilter(), false);
-  State.batchFilter = 'a2';
+  batchState.batchFilter = 'a2';
   assert.equal(validateRestoredBatchFilter(), false);
 
   // Empty state hides the bar cleanly.
-  State.batches = [];
-  State.batchFilter = '';
-  State.unbatchedCount = 0;
+  batchState.batches = [];
+  batchState.batchFilter = '';
+  batchState.unbatchedCount = 0;
   renderBatchFolders();
   assert.equal(bar.classList.contains('hidden'), true);
   assert.equal(bar.innerHTML, '');
@@ -227,16 +227,16 @@ def test_batch_lifecycle_modals_and_tag_flows():
   };
 
   let tags = ['差旅', '办公'];
-  State.batches = [{ id: 'b1', name: '七月', archived: false, stats: { count: 1 } }];
-  State.entries = [{ id: 'e1', tags: ['差旅'] }, { id: 'e2', tags: [] }];
-  State.selected = new Set(['e1', 'e2']);
-  State.tagFilter = '差旅';
+  batchState.batches = [{ id: 'b1', name: '七月', archived: false, stats: { count: 1 } }];
+  entryState.entries = [{ id: 'e1', tags: ['差旅'] }, { id: 'e2', tags: [] }];
+  selectionState.selected = new Set(['e1', 'e2']);
+  filterState.tagFilter = '差旅';
   HubUI = { ...HubUI, isConnected: () => true, isAdmin: () => true, syncBatch: async (b) => apiCalls.push(['sync', b.id]), refreshState: async () => apiCalls.push('hubRefresh') };
   Api = {
-    listBatches: async () => ({ batches: State.batches, unbatched_count: 0 }),
+    listBatches: async () => ({ batches: batchState.batches, unbatched_count: 0 }),
     createBatch: async (name, note, ids) => { apiCalls.push(['create', name, note, ids]); return { id: 'b-new', name }; },
     hubLinkBatch: async (id) => { apiCalls.push(['link', id]); },
-    listEntries: async () => State.entries,
+    listEntries: async () => entryState.entries,
     getBatch: async (id) => ({ id, name: '七月', count: 2, entry_ids: ['e1', 'e2'], archived: false, stats: { count: 2 } }),
     deleteBatch: async (id, del) => { apiCalls.push(['delete', id, del]); return { deleted_entries: del ? 2 : 0 }; },
     archiveBatch: async (id, arch) => { apiCalls.push(['archive', id, arch]); },
@@ -301,13 +301,13 @@ def test_batch_lifecycle_modals_and_tag_flows():
   renameInput.value = '出差';
   renameInput.dispatchEvent(new Event('input', { bubbles: true }));
   await curModal.footer[1].onclick();
-  assert.equal(State.tagFilter, '出差');
+  assert.equal(filterState.tagFilter, '出差');
   assert.ok(apiCalls.some((c) => Array.isArray(c) && c[0] === 'renameTag' && c[1] === '差旅' && c[2] === '出差'));
 
   await flush();
   curModal.body.querySelector('[data-delete-tag="出差"]').click();
   await flush();
-  assert.equal(State.tagFilter, '');
+  assert.equal(filterState.tagFilter, '');
   assert.ok(apiCalls.some((c) => Array.isArray(c) && c[0] === 'deleteTag' && c[1] === '出差'));
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 """)
@@ -334,17 +334,17 @@ def test_batch_reimbursement_and_membership_flows():
     return curModal;
   };
 
-  State.profiles = [{ id: 'p1', name: '张三', reviewer: '李四' }, { id: 'p2', name: '王五', reviewer: '李四' }];
-  State.currentProfileId = 'p1';
-  State.batches = [
+  profileState.profiles = [{ id: 'p1', name: '张三', reviewer: '李四' }, { id: 'p2', name: '王五', reviewer: '李四' }];
+  profileState.currentProfileId = 'p1';
+  batchState.batches = [
     { id: 'b1', name: '本地批', archived: false, stats: { count: 2, incomplete: 1 } },
     { id: 'b2', name: '共享批', archived: false, stats: { count: 1, incomplete: 0 }, shared_batch: { space_id: 's1', space_name: '十月组' } },
   ];
-  State.entries = [{ id: 'e1', batches: [] }];
-  State.selected = new Set(['e1']);
+  entryState.entries = [{ id: 'e1', batches: [] }];
+  selectionState.selected = new Set(['e1']);
 
   Api = {
-    listBatches: async () => ({ batches: State.batches, unbatched_count: 1 }),
+    listBatches: async () => ({ batches: batchState.batches, unbatched_count: 1 }),
     getBatch: async () => ({
       id: 'b1',
       name: '本地批',

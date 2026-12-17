@@ -473,7 +473,7 @@ def test_pasted_images_in_an_entry_detail_stay_materials_and_are_never_checked_f
     run_web(DROP_HARNESS + r"""
 const state = makeQrApi({ 'shot.png': ticket('N1', files('n1')) });
 installApi(state);
-State.activeDetailEntryId = 'entry-9';
+entryState.activeDetailEntryId = 'entry-9';
 (async () => {
   await handlers.paste(pasteEvent(['shot.png']));
   assert.equal(state.previews.length + state.fetches.length, 0);
@@ -487,7 +487,7 @@ def test_pasted_screenshot_of_a_ticket_qr_outside_the_detail_goes_through_ticket
     run_web(DROP_HARNESS + r"""
 const state = makeQrApi({ 'image.png': ticket('N1', files('n1')) });
 installApi(state);
-State.activeDetailEntryId = null;
+entryState.activeDetailEntryId = null;
 (async () => {
   await handlers.paste(pasteEvent(['image.png']));
   assert.equal(previews.length, 1);
@@ -554,22 +554,22 @@ globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null)
 globalThis.Api = { appPreference: async () => '', setAppPreference: async (k, v) => { prefs.push([k, v]); } };
 (async () => {
   await loadQrTipPreference();
-  assert.equal(State.qrTipDismissed, false);
+  assert.equal(preferenceState.qrTipDismissed, false);
   dismissQrTip();
-  assert.equal(State.qrTipDismissed, true);
+  assert.equal(preferenceState.qrTipDismissed, true);
   assert.equal(store.get(QR_TIP_KEY), '1');
   assert.deepEqual(prefs, [[QR_TIP_KEY, '1']]);
   // 重新启动：本地缓存没有、但后端记着已关闭
-  State.qrTipDismissed = false; store.clear();
+  preferenceState.qrTipDismissed = false; store.clear();
   globalThis.Api.appPreference = async () => '1';
   await loadQrTipPreference();
-  assert.equal(State.qrTipDismissed, true);
+  assert.equal(preferenceState.qrTipDismissed, true);
   assert.equal(store.get(QR_TIP_KEY), '1');
   // 后端出错时当作没关过，不影响启动
-  State.qrTipDismissed = true; store.clear();
+  preferenceState.qrTipDismissed = true; store.clear();
   globalThis.Api.appPreference = async () => { throw new Error('boom'); };
   await loadQrTipPreference();
-  assert.equal(State.qrTipDismissed, false);
+  assert.equal(preferenceState.qrTipDismissed, false);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """)
 

@@ -5,8 +5,8 @@ from tests.test_selection_performance import run_selection
 
 def test_bindle_entry_points_preview_the_scheme_used_for_import():
     run_selection(r"""
-State.currentProfileId = 'person';
-State.scheme = {id: 'selected-scheme'};
+profileState.currentProfileId = 'person';
+profileState.scheme = {id: 'selected-scheme'};
 const calls = [];
 globalThis.Api = {inspectBindle: async (path, scheme) => {
   calls.push([path, scheme]); return {entries: []};
@@ -170,10 +170,10 @@ modal = options => {
   modalRoot.appendChild(maskNode);
   return {mask: maskNode, body: options.body, close() { options.onClose?.(); }};
 };
-State.batches = [];
-State.allTags = ['历史标签'];
-State.currentProfileId = 'person';
-State.scheme = {id: 'scheme-1'};
+batchState.batches = [];
+batchState.allTags = ['历史标签'];
+profileState.currentProfileId = 'person';
+profileState.scheme = {id: 'scheme-1'};
 
 const inspectCalls = [];
 const importCalls = [];
@@ -294,7 +294,7 @@ const flush = async () => {
 
 def test_secondary_launch_opens_batch_dialog_for_multiple_files():
     run_selection(r"""
-State.currentProfileId = 'person';
+profileState.currentProfileId = 'person';
 window.ActiveBindleBatch = null;
 document.querySelector = () => ({lastChild: null});
 const queued = ['/tmp/1.tidoc', '/tmp/2.tidoc'];

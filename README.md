@@ -56,6 +56,7 @@ pip install -r requirements-ocr.txt     # 可选：启用阿里云云识别组�
 # 需要 Node.js 20 或更高版本，CI 使用 Node.js 22
 npm --prefix frontend ci
 python -m scripts.build_frontend --typecheck
+npm --prefix frontend test
 python -m tidoc                    # 启动应用
 python -m tidoc --debug            # 打开 WebView 调试
 pytest                             # 运行测试

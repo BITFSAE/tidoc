@@ -30,6 +30,8 @@
 - 前端入口为 `frontend/src/main.ts`。Vite 将 Vue 3 和业务代码打成一个经典脚本 `tidoc/web/dist/tidoc.js`，并按 `frontend/src/styles/index.css` 的导入顺序将各模块样式合并为 `tidoc/web/dist/tidoc.css`。`index.html` 用相对路径加载这两个文件。打包后仍使用本地文件，不依赖运行时 Node.js、开发服务器或 CDN。
 - `frontend/src/bridge.d.ts` 声明 PyWebView 方法与响应类型，业务数据类型按模块放在 `frontend/src/api/`。`api.ts` 等待桥就绪并解包响应。TypeScript 开启严格检查，测试会核对前端调用的方法名和参数个数是否匹配 Python 实现。
 - `App.vue` 组合顶栏、筛选、批量操作和列表区域。工作区按报账人、筛选、条目、选择、批次、偏好和更新分开管理浅层响应式状态。`workspace/state.ts` 通过引用提供兼容的 `State` 入口，避免维护两份数据。常规筛选从状态生成查询。批量替换选择时只更新差异卡片，并清除旧的范围选择起点。列表、分组和卡片由 Vue 按稳定键更新。原生事件负责焦点、拖放、快捷键和浮层定位。
+- 批量导入、导出和方案动态表单由 Vue 组件管理输入与校验。批次、协同、绑定包和方案按业务流程拆分，弹窗关闭时卸载对应组件。新下拉控件可用 `SelectField.vue` 绑定选项和值，已有原生下拉框通过适配层共用菜单和键盘操作。
+- `npm --prefix frontend test` 用 Vite 加载 Vue 组件，在 jsdom 中验证筛选、列表、弹窗和核对操作。涉及 Python 桥接、离线资源及跨模块流程的回归检查由 pytest 运行。
 - 后端用 Python，直接复用移植自 `engine.py` 的解析引擎。
 - 打包用 PyInstaller，产物按"核心 + 可选组件"拆分。
 

@@ -1,231 +1,55 @@
-export type HubRole = 'admin' | 'member' | '';
+import type {
+  Batch,
+  CheckLine,
+  Entry,
+  HubBatchLink,
+  HubEntryMeta,
+  HubLocalProfile,
+  HubSyncReport,
+} from '../api';
 
-export type HubReviewState = 'submitted' | 'needs_fix' | 'updated' | 'locked' | 'withdrawn' | '';
+export type {
+  ApiError,
+  HubBatchLink,
+  HubEntryMeta,
+  HubInvite,
+  HubLocalProfile,
+  HubMemberCandidate,
+  HubMemberSetupRow,
+  HubReportCounts,
+  HubReviewState,
+  HubRole,
+  HubRosterStaleProfile,
+  HubRosterSyncRow,
+  HubSettingsState,
+  HubSpace,
+  HubSpaceEntry,
+  HubSpaceStatus,
+  HubSyncReport,
+  HubSyncReportItem,
+  HubSyncState,
+  HubUser,
+  HubWithdrawnLocalItem,
+} from '../api';
 
-export type HubSpaceStatus = 'active' | 'closed' | 'archived';
+export type TidocCheckLine = Partial<CheckLine>;
 
-export type HubSyncState =
-  | 'manual'
-  | 'idle'
-  | 'syncing'
-  | 'synced'
-  | 'stopped'
-  | 'conflict'
-  | 'partial'
-  | 'error'
-  | 'paused'
-  | 'offline';
+export type TidocBatch = Pick<Batch, 'id' | 'name'> &
+  Partial<Omit<Batch, 'id' | 'name' | 'shared_batch'>> & {
+    shared_batch?: HubBatchLink | null;
+    stats?: { count?: number };
+  };
 
-export interface HubSettingsState {
-  connected: boolean;
-  default_url: string;
-  server_url: string;
-  user_id: string;
-  name: string;
-  reviewer: string;
-  role: HubRole | string;
-  last_space_id: string;
-  auto_receive_batches?: boolean;
-  token_masked?: string;
-}
+export type TidocProfile = HubLocalProfile;
 
-export interface HubReportCounts {
-  pushed?: number;
-  pulled?: number;
-  status_updated?: number;
-  unchanged?: number;
-  conflict?: number;
-  locked?: number;
-  duplicate?: number;
-  other_space?: number;
-  remote_unavailable?: number;
-  stopped?: number;
-  pending?: number;
-  error?: number;
-  [key: string]: number | undefined;
-}
-
-export interface HubBatchLink {
-  space_id: string;
-  space_name?: string;
-  server_url?: string;
-  user_id?: string;
-  state?: HubSyncState | string;
-  auto_sync?: boolean;
-  message?: string;
-  last_sync?: string;
-  can_stop?: boolean;
-  can_resume?: boolean;
-  stopping?: boolean;
-  conflict_count?: number;
-  other_space_count?: number;
-  other_space_names?: string[];
-  issue_count?: number;
-  needs_fix_count?: number;
-  updated_count?: number;
-  submitted_count?: number;
-  locked_count?: number;
-  report_counts?: HubReportCounts;
-  reimbursement_needs_upgrade?: boolean;
-  reimbursement_revision?: number;
-  checking?: boolean;
-  progress?: { done?: number };
-}
-
-export interface HubSyncReportItem {
-  entry_id?: string;
-  seller?: string;
-  title?: string;
-  invoice_no?: string;
-  total?: number | string | null;
-  status?: string;
-  message?: string;
-}
-
-export interface HubSyncReport {
-  error?: boolean;
-  message?: string;
-  counts?: HubReportCounts;
-  items?: HubSyncReportItem[];
-  unchanged_count?: number;
-}
-
-export interface HubEntryMeta {
-  remote_entry_id?: string;
-  server_url?: string;
-  space_id?: string;
-  space_name?: string;
-  review_state?: HubReviewState | string;
-  review_note?: string;
-  owner_user_id?: string;
-  owner_name?: string;
-}
-
-export interface TidocCheckLine {
-  reviewed?: boolean;
-  text?: string;
-}
-
-export interface TidocBatch {
-  id: string;
-  name: string;
-  archived?: boolean;
-  shared_batch?: HubBatchLink | null;
-  reimbursement_stage?: string;
-  reimbursement_date?: string;
-  reimbursement_note?: string;
-  entry_notes?: Record<string, string>;
-  stats?: { count?: number };
-}
-
-export interface TidocProfile {
-  id: string;
-  name: string;
-  reviewer?: string;
-  is_default?: boolean;
-  hub?: Record<string, unknown> | null;
-}
-
-export interface TidocEntry {
-  id: string;
-  seller?: string;
-  title?: string;
-  invoice_no?: string;
-  total?: number | string | null;
-  profile_id?: string;
-  profile_name?: string;
-  batches?: TidocBatch[];
-  batch_id?: string | null;
-  check_lines?: TidocCheckLine[];
-  hub?: HubEntryMeta | null;
-}
-
-export interface HubSpace {
-  id: string;
-  name: string;
-  description?: string;
-  status: HubSpaceStatus | string;
-  entry_count?: number;
-  submitted_count?: number;
-  needs_fix_count?: number;
-  updated_count?: number;
-  locked_count?: number;
-}
-
-export interface HubSpaceEntry {
-  id?: string;
-  seller?: string;
-  title?: string;
-  invoice_no?: string;
-  owner_name?: string;
-  total?: number | string | null;
-  review_state?: HubReviewState | string;
-  review_note?: string;
-}
-
-export interface HubUser {
-  id: string;
-  name: string;
-  reviewer?: string;
-  role: 'admin' | 'member' | string;
-  disabled?: boolean;
-  device_name?: string;
-  created_at?: string;
-  has_login_code?: boolean;
-  login_code_version?: number | string;
-  local_login_code?: string;
-  local_login_code_status?: string;
-}
-
-export interface HubInvite {
-  code: string;
-  role: 'admin' | 'member' | string;
-  uses?: number;
-  max_uses?: number;
-  revoked?: boolean;
-  note?: string;
-}
-
-export interface HubMemberCandidate {
-  id: string;
-  name: string;
-  reviewer?: string;
-  disabled?: boolean;
-  created_at?: string;
-  device_name?: string;
-}
-
-export interface HubMemberSetupRow {
-  id: string;
-  name: string;
-  reviewer?: string;
-  conflict_reason?: string;
-  user_id?: string;
-  binding_conflict?: boolean;
-  bound_user_id?: string;
-  candidates?: HubMemberCandidate[];
-  entry_count?: number;
-}
-
-export interface HubRosterSyncRow {
-  user?: HubUser;
-  bound_profile?: TidocProfile | null;
-  local_candidates?: TidocProfile[];
-  action?: string;
-  conflict_reason?: string;
-  choice?: string;
-}
-
-export interface HubRosterStaleProfile {
-  id: string;
-  name: string;
-}
-
-export interface HubWithdrawnLocalItem {
-  owner_name?: string;
-  invoice_no?: string;
-  seller?: string;
-}
+export type TidocEntry = Pick<Entry, 'id'> &
+  Partial<Omit<Entry, 'id' | 'total' | 'batches' | 'check_lines' | 'hub'>> & {
+    total?: number | string | null;
+    profile_name?: string;
+    batches?: TidocBatch[];
+    check_lines?: TidocCheckLine[];
+    hub?: HubEntryMeta | null;
+  };
 
 export interface ModalHandle {
   mask?: HTMLElement;
@@ -236,9 +60,14 @@ export interface ModalHandle {
   requestClose?: () => Promise<void>;
 }
 
-export interface ApiError extends Error {
-  code?: string;
-  status?: number;
+export interface ModalOptions {
+  title: string;
+  footer: HTMLElement[];
+  wide?: boolean;
+  compact?: boolean;
+  key?: string;
+  guard?: () => boolean | Promise<boolean>;
+  onClose?: () => void;
 }
 
 export type OnDoneCallback = (res?: unknown) => void | Promise<void>;
@@ -260,6 +89,31 @@ export type BatchReviewAction = 'locked' | 'needs_fix' | 'submitted';
 export interface BatchReviewOutcome {
   status: 'ok' | 'unconfirmed' | 'conflict' | 'failed';
   error?: string;
+}
+
+export interface BatchReviewPlan {
+  targets: TidocEntry[];
+  skipParts: string[];
+}
+
+export interface BatchReviewIssueRow {
+  id: string;
+  label: string;
+  tag: string;
+  detail: string;
+}
+
+export interface BatchReviewResultView {
+  stopped: boolean;
+  summary: string;
+  issues: BatchReviewIssueRow[];
+}
+
+export interface BatchReviewDialogState {
+  started: boolean;
+  modeLocked: boolean;
+  statusText: string;
+  resultView: BatchReviewResultView | null;
 }
 
 export interface BatchBarSnapshot {

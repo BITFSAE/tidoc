@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
 import { loadProfiles, refreshEntries, toast } from '../app';
 import HubAdminPanel from './HubAdminPanel.vue';
@@ -55,6 +55,18 @@ const showConnected = ref(!!hubStore.state.connected);
 const isConnected = computed(() => showConnected.value && !!hubStore.state.connected);
 const isAdmin = computed(() => isConnected.value && hubStore.state.role === 'admin');
 const roleLabel = computed(() => (isAdmin.value ? '管理员' : '队员'));
+
+watch(
+  () => hubStore.state.connected,
+  (connected) => {
+    if (!connecting.value) {
+      showConnected.value = !!connected;
+      if (!connected) {
+        serverUrl.value = hubStore.state.server_url || hubStore.state.default_url;
+      }
+    }
+  },
+);
 
 async function handleConnect(): Promise<void> {
   const url = serverUrl.value.trim();

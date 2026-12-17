@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue';
 import { Api } from '../api';
 import { toast } from '../app';
-import { enhanceSelectsIn } from './state';
+import { enhanceSelectsIn, isAdmin as isHubAdmin } from './state';
 import {
   SYNC_LABELS,
   type ApiError,
@@ -15,13 +15,14 @@ const props = defineProps<{
   batch: TidocBatch | null;
   shared: HubBatchLink | null;
   choices: HubSpace[];
-  isAdmin: boolean;
-  allowNewSpace: boolean;
+  canCreateSpace: boolean;
   canDetachOtherSpace: boolean;
   onAutoSyncChanged: () => Promise<void>;
   onDetachSuccess: () => Promise<void>;
 }>();
 
+const isAdmin = computed(() => isHubAdmin());
+const allowNewSpace = computed(() => isAdmin.value && props.canCreateSpace);
 const rootRef = ref<HTMLElement | null>(null);
 const autoSync = ref<boolean>(props.shared ? !!props.shared.auto_sync : false);
 const autoSyncBusy = ref(false);
@@ -32,7 +33,7 @@ const statusText = ref<string>(
     : '',
 );
 const selectedSpaceId = ref<string>(
-  props.allowNewSpace ? '' : (props.choices[0]?.id || ''),
+  allowNewSpace.value ? '' : (props.choices[0]?.id || ''),
 );
 
 const otherCount = computed(() => Number(props.shared?.other_space_count || 0));
@@ -42,7 +43,7 @@ const otherNamesText = computed(() => {
   return `（${names.slice(0, 2).join('、')}${names.length > 2 ? '等' : ''}）`;
 });
 
-const noChoices = computed(() => !props.choices.length && !props.allowNewSpace);
+const noChoices = computed(() => !props.choices.length && !allowNewSpace.value);
 
 async function handleAutoSyncChange(): Promise<void> {
   if (!props.batch) return;

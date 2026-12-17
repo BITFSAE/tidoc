@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { Api } from '../api';
 import { toast } from '../app';
-import { hubStore } from './state';
+import { hubStore, isAdmin as isHubAdmin } from './state';
 import {
   SPACE_STATUS_LABELS,
   type ApiError,
@@ -10,7 +10,6 @@ import {
 } from './types';
 
 const props = defineProps<{
-  isAdmin: boolean;
   onSyncVisibility: () => void;
   onRefreshState: () => Promise<unknown>;
   onLoadBatches: () => Promise<void>;
@@ -18,6 +17,8 @@ const props = defineProps<{
   onViewEntries: (space: HubSpace) => void;
   onOpenBatch: (space: HubSpace, linkedBatchId: string) => Promise<void>;
 }>();
+
+const isAdmin = computed(() => isHubAdmin());
 
 const loading = ref(true);
 const loadError = ref('');
@@ -29,7 +30,7 @@ const createJoinLocal = ref(true);
 const creating = ref(false);
 
 const roleLabel = computed(() => (
-  props.isAdmin ? '管理员（可查看全部成员条目）' : '队员（仅同步自己的条目）'
+  isAdmin.value ? '管理员（可查看全部成员条目）' : '队员（仅同步自己的条目）'
 ));
 
 function linkedBatchIdFor(spaceId: string): string {

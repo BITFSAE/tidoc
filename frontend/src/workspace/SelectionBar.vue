@@ -28,6 +28,11 @@ const countLabel = computed(() => {
 });
 const selectLabel = computed(() => allSelected.value ? '取消选择当前列表' : '选择当前列表');
 const selectHint = computed(() => `${selectLabel.value}（${allSelected.value ? 'Esc' : MOD_KEY + 'A'}）`);
+const batchReviewVisible = computed(() => (
+  typeof HubUI !== 'undefined'
+  && typeof HubUI.batchReviewAvailable === 'function'
+  && HubUI.batchReviewAvailable()
+));
 
 function fillSelection() {
   const ids = [...State.selected];
@@ -77,7 +82,7 @@ function fillSelection() {
     <button :disabled="!selectedCount" class="btn small ghost" id="batchExportBtn" @click="doExport([...State.selected])">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg><span>导出</span>
     </button>
-    <button :disabled="!selectedCount" class="btn small ghost" :class="{ hidden: !HubUI.batchReviewAvailable() }" id="batchHubReviewBtn" @click="HubUI.openBatchReviewDialog([...State.selected])" title="批量审核所选共享条目：通过并锁定、退回修改或恢复待审核（仅管理员）">
+    <button :disabled="!selectedCount" class="btn small ghost" :class="{ hidden: !batchReviewVisible }" id="batchHubReviewBtn" @click="HubUI.openBatchReviewDialog([...State.selected])" title="批量审核所选共享条目：通过并锁定、退回修改或恢复待审核（仅管理员）">
       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m9 12 2 2 4-4"/></svg><span>批量审核</span>
     </button>
     <button :disabled="!selectedCount" class="btn small ghost" id="batchPrintBtn" @click="openPrintDialog([...State.selected])">

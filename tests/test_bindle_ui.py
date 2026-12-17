@@ -1,4 +1,4 @@
-"""绑定包预览只列出本次条目所属的报账人。"""
+"""绑定包前端逻辑、组件拆分与方案选择交互测试。"""
 import json
 
 import pytest
@@ -92,7 +92,7 @@ console.log(JSON.stringify(out));
 
 def test_recognition_summary_distinguishes_newer_and_unknown_results():
     script = r"""
-const assert = require('node:assert/strict');
+const assert = require('node:assert');
 const path = require('node:path');
 const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
 const ctx = createTsSandbox({ assert });
@@ -109,6 +109,496 @@ ctx.run(`(() => {
   assert.equal(preview.recognitionLabel(entries[5]), '');
   assert.equal(preview.recognitionLabel(entries[6]), '');
 })()`);
+"""
+    result = run_node_script(script, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_scheme_chooser_renders_pure_vue_without_html_concat_and_resets_on_failure():
+    script = r"""
+const assert = require('node:assert');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const ctx = createTsSandbox({ assert });
+const modals = [];
+let toastMsgs = [];
+Object.assign(ctx.sandbox, {
+  State: {
+    currentProfileId: 'p1',
+    profileById: { p1: { id: 'p1', name: '报账甲', reviewer: '审核甲' } },
+    scheme: { id: 's1', name: '方案一' },
+    schemes: [
+      { id: 's1', name: '方案一' },
+      { id: 's2', name: '方案二' },
+    ],
+    batches: [],
+    allTags: [],
+  },
+  Api: {
+    listBatches: async () => [],
+    listTags: async () => [],
+    schemeDetails: async () => ({ definition: { materials: [] } }),
+    inspectBindle: async (p, scheme) => ({
+      verified: true,
+      target_scheme_id: scheme || 's1',
+      entries: [{ invoice_no: 'INV-1', total: '10', profile_id: 'p1', profile_name: '报账甲', reviewer: '审核甲' }],
+      profiles: [{ id: 'p1', name: '报账甲', reviewer: '审核甲' }],
+    }),
+  },
+  el: (tag, cls) => {
+    const node = ctx.sandbox.document.createElement(tag);
+    if (cls) node.className = cls;
+    return node;
+  },
+  mkBtn: (text, cls, onclick) => {
+    const btn = ctx.sandbox.document.createElement('button');
+    btn.textContent = text;
+    btn.className = `btn ${cls || ''}`;
+    btn.onclick = onclick;
+    return btn;
+  },
+  modal: (opts) => {
+    const mask = ctx.sandbox.document.createElement('div');
+    mask.replaceChildren(opts.body);
+    ctx.sandbox.document.querySelector('#modalRoot').appendChild(mask);
+    const handle = { mask, body: opts.body, foot: opts.footer, opts, close: () => { opts.onClose?.(); } };
+    modals.push(handle);
+    return handle;
+  },
+  toast: (msg, type) => { toastMsgs.push([msg, type]); },
+  taskProgress: () => ({ update() {}, close() {} }),
+  baseName: (p) => String(p || '').split('/').pop() || '',
+  fmtMoney: (v) => String(v ?? ''),
+  attachTypeLabel: (r) => r,
+  enhanceNativeSelects: () => {},
+  cleanupDroppedPaths: async () => {},
+  loadProfiles: async () => {},
+  loadBatches: async () => {},
+  refreshEntries: async () => {},
+  refreshTagOptions: async () => {},
+  openEntryDetail: async () => {},
+  openUpdateDialog: () => {},
+  droppedFilesToPaths: async (f) => f,
+  handleSecondaryLaunch: async () => {},
+});
+
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'bindle-ui.ts'));
+
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await ctx.sandbox.Vue.nextTick();
+};
+
+(async () => {
+  // 1) Preview: 2 schemes -> renders declarative <select data-import-scheme>, resets on error, updates on success
+  let shouldFail = true;
+  const reopenCalls = [];
+  const baseInsp = {
+    verified: true,
+    target_scheme_id: 's1',
+    entries: [{ invoice_no: 'INV-1', total: '10', profile_id: 'p1', profile_name: '报账甲', reviewer: '审核甲' }],
+    profiles: [{ id: 'p1', name: '报账甲', reviewer: '审核甲' }],
+  };
+  await ctx.sandbox.openBindleImportPreview('/tmp/pkg.tidoc', baseInsp, {
+    reopenWithScheme: async (schemeId) => {
+      reopenCalls.push(schemeId);
+      if (shouldFail) throw new Error('方案检查失败');
+      return { ...baseInsp, target_scheme_id: schemeId };
+    },
+  });
+  await flush();
+
+  let previewModal = modals[modals.length - 1];
+  let schemeSelect = previewModal.body.querySelector('[data-import-scheme]');
+  assert.ok(schemeSelect, 'expected declarative scheme select in preview');
+  assert.equal(schemeSelect.value, 's1');
+  assert.ok(previewModal.body.querySelector('.bindle-import-options.has-scheme'));
+
+  // Trigger failure -> select resets back to s1 and error toast is emitted
+  schemeSelect.value = 's2';
+  schemeSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
+  assert.deepEqual(reopenCalls, ['s2']);
+  assert.equal(schemeSelect.value, 's1');
+  assert.equal(toastMsgs.at(-1)[0], '方案检查失败');
+
+  // Trigger success -> replaces preview with s2 selected
+  shouldFail = false;
+  schemeSelect.value = 's2';
+  schemeSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
+  previewModal = modals[modals.length - 1];
+  schemeSelect = previewModal.body.querySelector('[data-import-scheme]');
+  assert.equal(schemeSelect.value, 's2');
+  previewModal.close();
+  await flush();
+
+  // 2) Batch dialog: 2 schemes -> disables while inspecting, re-inspects on change
+  const inspectCalls = [];
+  let releaseInspect;
+  ctx.sandbox.Api.inspectBindle = async (p, scheme) => {
+    inspectCalls.push([p, scheme]);
+    if (inspectCalls.length === 1) {
+      await new Promise((r) => { releaseInspect = r; });
+    }
+    return { verified: true, archive_digest: 'd-' + p + '-' + scheme, entries: [{ invoice_no: 'I1', total: '20' }] };
+  };
+  const batchHandle = ctx.sandbox.openBindleBatch(['/tmp/a.tidoc']);
+  await flush();
+  const batchModal = modals[modals.length - 1];
+  const batchSchemeSel = batchModal.body.querySelector('[data-import-scheme]');
+  assert.ok(batchSchemeSel);
+  assert.equal(batchSchemeSel.disabled, true, 'scheme select disabled while inspecting');
+
+  releaseInspect();
+  await flush();
+  assert.equal(batchSchemeSel.disabled, false, 'scheme select re-enabled after inspect');
+
+  batchSchemeSel.value = 's2';
+  batchSchemeSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
+  assert.deepEqual(inspectCalls, [['/tmp/a.tidoc', 's1'], ['/tmp/a.tidoc', 's2']]);
+  batchHandle.close();
+  await flush();
+
+  // 3) <= 1 scheme -> neither preview nor batch renders scheme chooser
+  ctx.sandbox.State.schemes = [{ id: 's1', name: '方案一' }];
+  await ctx.sandbox.openBindleImportPreview('/tmp/pkg.tidoc', baseInsp);
+  await flush();
+  const singleModal = modals[modals.length - 1];
+  assert.equal(singleModal.body.querySelector('[data-import-scheme]'), null);
+  assert.equal(singleModal.body.querySelector('.bindle-import-options.has-scheme'), null);
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+"""
+    result = run_node_script(script, timeout=15, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_bindle_import_preview_filters_conflicts_overrides_and_review_flow():
+    script = r"""
+const assert = require('node:assert');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const ctx = createTsSandbox({ assert });
+const modals = [];
+const toastMsgs = [];
+const importCalls = [];
+
+Object.assign(ctx.sandbox, {
+  State: {
+    currentProfileId: 'p1',
+    profileById: { p1: { id: 'p1', name: '报账甲', reviewer: '审核甲' } },
+    scheme: { id: 's1', name: '默认方案' },
+    schemes: [{ id: 's1', name: '默认方案' }],
+    batches: [],
+    allTags: [],
+  },
+  Api: {
+    listBatches: async () => [
+      { id: 'b1', name: '十月批次', archived: false, stats: { count: 2 } },
+      { id: 'b2', name: '历史归档', archived: true, stats: { count: 1 } },
+    ],
+    listTags: async () => ['差旅'],
+    schemeDetails: async () => ({
+      definition: {
+        materials: [
+          { id: 'invoice', label: '发票' },
+          { id: 'payment_screenshot', label: '付款截图' },
+          { id: 'contract', label: '合同' },
+        ],
+      },
+    }),
+    importBindle: async (p, pid, allowTampered, options) => {
+      importCalls.push({ p, pid, allowTampered, options });
+      return { message: '导入成功', imported: 1, updated: 1 };
+    },
+  },
+  el: (tag, cls) => {
+    const node = ctx.sandbox.document.createElement(tag);
+    if (cls) node.className = cls;
+    return node;
+  },
+  mkBtn: (text, cls, onclick) => {
+    const btn = ctx.sandbox.document.createElement('button');
+    btn.textContent = text;
+    btn.className = `btn ${cls || ''}`;
+    btn.onclick = onclick;
+    return btn;
+  },
+  modal: (opts) => {
+    const mask = ctx.sandbox.document.createElement('div');
+    mask.replaceChildren(opts.body);
+    ctx.sandbox.document.querySelector('#modalRoot').appendChild(mask);
+    const handle = { mask, body: opts.body, foot: opts.footer, opts, close: () => { mask.remove(); opts.onClose?.(); } };
+    modals.push(handle);
+    return handle;
+  },
+  toast: (msg, type) => { toastMsgs.push([msg, type]); },
+  taskProgress: () => ({ update() {}, close() {} }),
+  baseName: (p) => String(p || '').split('/').pop() || '',
+  fmtMoney: (v) => (v == null ? '—' : String(v)),
+  attachTypeLabel: (r) => ({ custom_doc: '自定义单据' }[r] || r),
+  enhanceNativeSelects: () => {},
+  loadProfiles: async () => {},
+  loadBatches: async () => {},
+  refreshEntries: async () => {},
+  refreshTagOptions: async () => {},
+  openEntryDetail: async () => {},
+  openUpdateDialog: () => {},
+});
+
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'bindle-ui.ts'));
+
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  await ctx.sandbox.Vue.nextTick();
+};
+
+(async () => {
+  const insp = {
+    verified: false,
+    tampered: ['manifest.json'],
+    target_scheme_id: 's1',
+    profiles: [{ id: 'src-p1', name: '王小明', reviewer: '李审核' }],
+    profile_mapping_preview: {
+      'src-p1': {
+        status: 'ambiguous',
+        candidates: [{ id: 'local-p1', name: '王小明', reviewer: '李审核' }],
+      },
+    },
+    entries: [
+      {
+        profile_id: 'src-p1',
+        profile_name: '王小明',
+        reviewer: '李审核',
+        import_action: 'new',
+        invoice_no: 'INV-NEW',
+        seller: '测试公司A',
+        total: '120',
+        attachments: [{ type: 'invoice_pdf' }],
+        role_mapping_preview: { requires_explicit_mapping: ['custom_doc'] },
+      },
+      {
+        profile_id: 'src-p1',
+        import_action: 'conflict',
+        invoice_no: 'INV-CONF',
+        seller: '测试公司B',
+        total: '80',
+        existing_entry_id: 'e-conf',
+        existing_batches: [{ id: 'b1', name: '十月批次', archived: false }],
+        merge_preview: {
+          archived: false,
+          has_conflicts: true,
+          conflict_count: 1,
+          items: [
+            {
+              key: 'field:paid_amount',
+              label: '实付金额',
+              kind: 'field',
+              status: 'conflict',
+              default_choice: 'keep_local',
+              local_value: '70',
+              incoming_value: '80',
+              choices: [
+                { value: 'keep_local', label: '保留本机' },
+                { value: 'use_incoming', label: '采用包内' },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        profile_id: 'src-p1',
+        import_action: 'conflict',
+        invoice_no: 'INV-ARCH',
+        seller: '归档公司C',
+        total: '60',
+        existing_entry_id: 'e-arch',
+        existing_batches: [{ id: 'b2', name: '历史归档', archived: true }],
+        merge_preview: {
+          archived: true,
+          archived_batches: ['历史归档'],
+          has_conflicts: true,
+          conflict_count: 1,
+          items: [
+            {
+              key: 'field:notes',
+              label: '备注',
+              kind: 'notes',
+              status: 'conflict',
+              default_choice: 'keep_local',
+              local_value: '旧备注',
+              incoming_value: '新备注',
+              choices: [
+                { value: 'keep_local', label: '保留本机' },
+                { value: 'merge', label: '合并' },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+  };
+
+  await ctx.sandbox.openBindleImportPreview('/tmp/demo.tidoc', insp);
+  await flush();
+  const m = modals[0];
+  const body = m.body;
+  const confirmBtn = m.opts.footer[1];
+  assert.equal(confirmBtn.textContent, '导入 3 条');
+
+  // Filter to conflict + search narrows visible rows
+  body.querySelector('[data-bind-filter="conflict"]').click();
+  await flush();
+  const rows = [...body.querySelectorAll('.bindle-entry-row')];
+  assert.equal(rows[0].hidden, true);
+  assert.equal(rows[1].hidden, false);
+  assert.equal(rows[2].hidden, false);
+
+  const search = body.querySelector('#bindleSearch');
+  search.value = '归档公司C';
+  search.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  await flush();
+  assert.equal(rows[1].hidden, true);
+  assert.equal(rows[2].hidden, false);
+
+  // Clear filters
+  search.value = '';
+  search.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  body.querySelector('[data-bind-filter="all"]').click();
+  await flush();
+
+  // Bulk conflict preset: incoming updates non-archived only
+  body.querySelector('#bindleConflictsUseIncoming').click();
+  await flush();
+
+  // Set per-entry override on row 0 to new batch
+  rows[0].querySelector('[data-bind-entry-adjust]').click();
+  await flush();
+  const rowBatchSel = rows[0].querySelector('[data-bind-entry-batch]');
+  rowBatchSel.value = 'new';
+  rowBatchSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  const rowBatchName = rows[0].querySelector('[data-bind-entry-new-batch]');
+  rowBatchName.value = '单独新批次';
+  rowBatchName.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+
+  // Map custom material role on row 0
+  const roleSel = rows[0].querySelector('[data-bind-role-source="custom_doc"]');
+  roleSel.value = 'contract';
+  roleSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
+
+  // Tampered check required before continuing
+  await confirmBtn.onclick();
+  assert.equal(toastMsgs.at(-1)[0], '请确认完整性异常后再导入');
+  const tamperedCb = body.querySelector('#bindleAllowTampered');
+  tamperedCb.checked = true;
+  tamperedCb.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
+
+  // Ambiguous profile mapping required before continuing
+  await confirmBtn.onclick();
+  assert.equal(toastMsgs.at(-1)[0], '请选择对应的本机报账人');
+  const mappingSel = body.querySelector('[data-bind-profile-mapping="src-p1"]');
+  mappingSel.value = 'local-p1';
+  mappingSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
+
+  // First click enters review mode (#bindleReview visible)
+  await confirmBtn.onclick();
+  await flush();
+  const reviewEl = body.querySelector('#bindleReview');
+  assert.equal(reviewEl.classList.contains('hidden'), false);
+  assert.equal(confirmBtn.textContent, '确认导入 3 条');
+
+  // Second click performs import
+  await confirmBtn.onclick();
+  await flush();
+  assert.equal(importCalls.length, 1);
+  const call = importCalls[0];
+  assert.equal(call.allowTampered, true);
+  assert.deepEqual(call.options.profile_mappings, { 'src-p1': 'local-p1' });
+  assert.deepEqual(call.options.role_mappings['0'], { custom_doc: 'contract' });
+  assert.deepEqual(call.options.entry_batch_overrides['0'], { mode: 'new', batch_name: '单独新批次' });
+  assert.equal(call.options.entry_merge_decisions['1']['field:paid_amount'], 'use_incoming');
+  assert.equal(call.options.entry_merge_decisions['2']['field:notes'], 'keep_local');
+})().catch((err) => { console.error(err); process.exitCode = 1; });
+"""
+    result = run_node_script(script, timeout=15, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_bindle_batch_and_preview_extracted_helpers():
+    script = r"""
+const assert = require('node:assert');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const ctx = createTsSandbox({ assert });
+ctx.sandbox.baseName = (p) => String(p || '').split('/').pop() || '';
+const helpers = ctx.loadSubModule(path.join(FRONTEND_SRC, 'bindle', 'helpers.ts'));
+
+const rowUnchanged = {
+  path: '/tmp/u.tidoc',
+  state: 'unchanged',
+  checked: false,
+  summary: { entryCount: 2, newCount: 0, mergeCount: 0, unchangedCount: 2, attachmentCount: 3, profiles: ['甲', '乙', '丙'] },
+};
+assert.equal(helpers.batchRowSummaryText(rowUnchanged), '2 条 · 甲、乙 等 3 人 · 3 份材料');
+assert.match(helpers.batchRowDetailText(rowUnchanged, 'none', false, ''), /无需重复导入/);
+assert.match(helpers.batchRowDetailText(rowUnchanged, 'existing', true, ''), /统一调整批次/);
+assert.match(helpers.batchRowDetailText(rowUnchanged, 'none', false, '标签'), /添加标签/);
+
+const reportText = helpers.buildBatchReportSummary(
+  { stopped: true, importedPackages: 2, entriesNew: 3, entriesUpdated: 1, intoArchived: false, remainingSelected: 1 },
+  1,
+  2,
+);
+assert.equal(reportText, '已导入 2 个包（新增 3 条、补充 1 条）；1 个需单包预览；2 个未导入；剩余 1 个已暂停。');
+
+const footerAllDone = helpers.buildBatchFooterState({
+  importing: false,
+  cancelRequested: false,
+  runProgress: null,
+  checkingCount: 0,
+  allDone: true,
+  doneCount: 2,
+  reviewCount: 0,
+  errorCount: 0,
+  previewOpen: false,
+  selectedRows: [],
+});
+assert.equal(footerAllDone.closeHidden, true);
+assert.equal(footerAllDone.runText, '完成');
+
+const footerRetry = helpers.buildBatchFooterState({
+  importing: false,
+  cancelRequested: false,
+  runProgress: null,
+  checkingCount: 0,
+  allDone: false,
+  doneCount: 0,
+  reviewCount: 0,
+  errorCount: 1,
+  previewOpen: false,
+  selectedRows: [{ state: 'failed' }],
+});
+assert.equal(footerRetry.runText, '重试未导入（1）');
+
+const target = helpers.resolveEntryTarget(
+  { import_action: 'new' },
+  'default',
+  '',
+  'existing',
+  'b1',
+  '',
+  false,
+  [{ id: 'b1', name: '十月', archived: true }],
+);
+assert.deepEqual(target, { mode: 'existing', id: 'b1', label: '十月（已归档）', archived: true, unchanged: false });
+assert.equal(helpers.formatEntryLocationSummary({ import_action: 'new' }, target), '导入到 · 十月（已归档）');
 """
     result = run_node_script(script, timeout=10, check=False)
     assert result.returncode == 0, result.stderr

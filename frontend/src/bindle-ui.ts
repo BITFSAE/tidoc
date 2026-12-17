@@ -1,15 +1,10 @@
 import { createApp } from 'vue';
-import { AdapterUI } from './adapter-ui';
 import { Api } from './api';
 import {
   cleanupDroppedPaths,
   el,
-  loadBatches,
-  loadProfiles,
   mkBtn,
   modal,
-  refreshEntries,
-  refreshTagOptions,
   State,
   taskProgress,
   toast,
@@ -17,9 +12,12 @@ import {
 import BindleBatchDialog from './bindle/BindleBatchDialog.vue';
 import BindleImportPreview from './bindle/BindleImportPreview.vue';
 import {
+  availableBindleSchemes,
   BindleBatch,
   bindleBatchOptionLabel,
   BindlePreview,
+  fetchBindleLookups,
+  refreshWorkspaceAfterBindleImport,
   sortBindleBatches,
 } from './bindle/helpers';
 import type {
@@ -32,7 +30,6 @@ import type {
   BindleInspection,
   BindlePreviewActions,
   BindlePreviewFooterState,
-  BindleWindowGlobals,
   MaterialRole,
   ModalHandle,
   SchemeDetails,
@@ -74,14 +71,7 @@ export async function openBindleImportPreview(
   insp: BindleInspection,
   options: BindleImportPreviewOptions = {},
 ): Promise<void> {
-  const [batchResult, tagsResult] = await Promise.all([
-    Api.listBatches(true),
-    Api.listTags(),
-  ]);
-  const batches: BindleBatchRecord[] = Array.isArray(batchResult)
-    ? batchResult
-    : (batchResult as { batches?: BindleBatchRecord[] } | null)?.batches || [];
-  const tags: string[] = Array.isArray(tagsResult) ? tagsResult : [];
+  const { batches, tags } = await fetchBindleLookups();
   const entries = insp.entries || [];
   const sourceScheme = insp.target_scheme_id || null;
   const targetScheme = (await Api.schemeDetails(sourceScheme)) as SchemeDetails;
@@ -100,11 +90,6 @@ export async function openBindleImportPreview(
       entryMaterialRoles[index] = roles;
     }
   }
-
-  const schemeChooserHtml =
-    typeof AdapterUI?.chooser === 'function'
-      ? AdapterUI.chooser(sourceScheme || State.scheme?.id || '')
-      : '';
 
   const verb = options.confirmLabel || '导入';
   let reopening = false;
@@ -142,8 +127,7 @@ export async function openBindleImportPreview(
     const progress = taskProgress(
       options.progressText || '正在导入条目和材料…',
     );
-    const winGlobals = window as unknown as BindleWindowGlobals;
-    winGlobals.TidocUI?.setBusy(
+    window.TidocUI?.setBusy(
       importButton,
       true,
       options.busyText || '正在导入…',
@@ -160,10 +144,7 @@ export async function openBindleImportPreview(
       options.onImported?.(r);
       progress.update('正在刷新条目列表…');
       m?.close();
-      await loadProfiles();
-      await loadBatches();
-      await refreshEntries();
-      await refreshTagOptions();
+      await refreshWorkspaceAfterBindleImport();
       toast(r.message, r.tampered && r.tampered.length ? 'err' : 'ok');
     } catch (e) {
       toast((e as Error).message, 'err');
@@ -172,7 +153,7 @@ export async function openBindleImportPreview(
       progress.close();
       // 窗口还开着（失败或只是停留）时恢复按钮；已关闭就不必再动它。
       if (m?.mask?.isConnected) {
-        winGlobals.TidocUI?.setBusy(importButton, false);
+        window.TidocUI?.setBusy(importButton, false);
         applyFooterState();
       }
     }
@@ -186,7 +167,7 @@ export async function openBindleImportPreview(
     batches,
     tags,
     entryMaterialRoles,
-    schemeChooserHtml,
+    schemes: availableBindleSchemes(),
     sourceScheme,
     onFooterUpdate: (state: BindlePreviewFooterState) => {
       selectedCount = state.selectedCount;
@@ -194,7 +175,10 @@ export async function openBindleImportPreview(
       applyFooterState();
     },
     onChangeScheme: async (nextScheme: string, resetSelect: () => void) => {
-      if (importing) return;
+      if (importing) {
+        resetSelect();
+        return;
+      }
       importing = true;
       try {
         const updated = options.reopenWithScheme
@@ -277,10 +261,6 @@ export function openBindleBatch(
   const initialBatches: BindleBatchRecord[] = [...(State.batches || [])];
   const initialTags: string[] = [...(State.allTags || [])];
   const initialScheme: string = State.scheme?.id || '';
-  const schemeChooserHtml =
-    typeof AdapterUI?.chooser === 'function'
-      ? AdapterUI.chooser(initialScheme)
-      : '';
 
   const actionsRef: { current: BindleBatchActions | null } = { current: null };
   let dialog: ModalHandle | null = null;
@@ -309,7 +289,7 @@ export function openBindleBatch(
     initialBatches,
     initialTags,
     initialScheme,
-    schemeChooserHtml,
+    schemes: availableBindleSchemes(),
     cleanupSet,
     onFooterUpdate: applyFooter,
     onOpenPreview: (
@@ -326,7 +306,6 @@ export function openBindleBatch(
   });
   app.mount(body);
 
-  const winGlobals = window as unknown as BindleWindowGlobals;
   dialog = modal({
     title: '批量导入绑定包',
     key: 'bindle-batch',
@@ -337,8 +316,8 @@ export function openBindleBatch(
     onClose: () => {
       actionsRef.current?.markClosed();
       app.unmount();
-      if (winGlobals.ActiveBindleBatch?.mask === dialog?.mask) {
-        winGlobals.ActiveBindleBatch = null;
+      if (window.ActiveBindleBatch?.mask === dialog?.mask) {
+        window.ActiveBindleBatch = null;
       }
       releaseAllStaged();
     },
@@ -350,7 +329,7 @@ export function openBindleBatch(
     return dialog;
   }
 
-  winGlobals.ActiveBindleBatch = {
+  window.ActiveBindleBatch = {
     mask: dialog.mask,
     isBusy: () => actionsRef.current?.isBusy() ?? false,
     addPaths: (paths: string[], stagedPaths?: string[]) =>

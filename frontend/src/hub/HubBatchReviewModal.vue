@@ -1,70 +1,43 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
+import { isAdmin as isHubAdmin } from './state';
 import {
   BATCH_REVIEW_ACTION_META,
   type BatchReviewAction,
-  type TidocEntry,
+  type BatchReviewDialogState,
+  type BatchReviewPlan,
 } from './types';
-
-export interface BatchReviewPlan {
-  targets: TidocEntry[];
-  skipParts: string[];
-}
-
-export interface BatchReviewIssueRow {
-  id: string;
-  label: string;
-  tag: string;
-  detail: string;
-}
-
-export interface BatchReviewResultView {
-  stopped: boolean;
-  summary: string;
-  issues: BatchReviewIssueRow[];
-}
 
 const props = defineProps<{
   totalSelected: number;
   hiddenCount: number;
   initialAction: BatchReviewAction;
+  dialogState: BatchReviewDialogState;
   summarizeAction: (act: BatchReviewAction) => BatchReviewPlan;
   onActionChanged: (act: BatchReviewAction, plan: BatchReviewPlan) => void;
 }>();
 
 const action = ref<BatchReviewAction>(props.initialAction);
 const returnNote = ref('');
-const started = ref(false);
-const modeLocked = ref(false);
-const statusText = ref('');
-const resultView = ref<BatchReviewResultView | null>(null);
 const noteRef = ref<HTMLTextAreaElement | null>(null);
 
+const isAdmin = computed(() => isHubAdmin());
 const meta = computed(() => BATCH_REVIEW_ACTION_META[action.value]);
 const plan = computed(() => props.summarizeAction(action.value));
 const hiddenPart = computed(() => (props.hiddenCount ? `（含当前筛选外 ${props.hiddenCount} 条）` : ''));
+const controlsDisabled = computed(() => props.dialogState.modeLocked || (!props.dialogState.started && !isAdmin.value));
+
+watch(isAdmin, () => {
+  if (!props.dialogState.started) {
+    props.onActionChanged(action.value, plan.value);
+  }
+});
 
 function handleActionChange(): void {
-  if (started.value) return;
-  statusText.value = '';
-  resultView.value = null;
+  if (props.dialogState.started) return;
+  props.dialogState.statusText = '';
+  props.dialogState.resultView = null;
   props.onActionChanged(action.value, plan.value);
-}
-
-function setStarted(val: boolean): void {
-  started.value = val;
-}
-
-function setModeLocked(val: boolean): void {
-  modeLocked.value = val;
-}
-
-function setStatusText(text: string): void {
-  statusText.value = text;
-}
-
-function setResultView(view: BatchReviewResultView | null): void {
-  resultView.value = view;
 }
 
 function getAction(): BatchReviewAction {
@@ -80,10 +53,6 @@ function focusNote(): void {
 }
 
 defineExpose({
-  setStarted,
-  setModeLocked,
-  setStatusText,
-  setResultView,
   getAction,
   getReturnNote,
   focusNote,
@@ -99,7 +68,7 @@ defineExpose({
           type="radio"
           name="hubBatchReviewAction"
           value="locked"
-          :disabled="modeLocked"
+          :disabled="controlsDisabled"
           @change="handleActionChange"
         />
         审核通过并锁定
@@ -110,7 +79,7 @@ defineExpose({
           type="radio"
           name="hubBatchReviewAction"
           value="needs_fix"
-          :disabled="modeLocked"
+          :disabled="controlsDisabled"
           @change="handleActionChange"
         />
         退回修改
@@ -121,7 +90,7 @@ defineExpose({
           type="radio"
           name="hubBatchReviewAction"
           value="submitted"
-          :disabled="modeLocked"
+          :disabled="controlsDisabled"
           @change="handleActionChange"
         />
         恢复待审核
@@ -147,19 +116,19 @@ defineExpose({
         v-model="returnNote"
         rows="2"
         placeholder="例如：请补全付款截图后再提交"
-        :disabled="modeLocked"
+        :disabled="controlsDisabled"
       />
     </div>
 
     <div id="hubBatchApproveStatus" class="hub-batch-approve-status" role="status">
-      {{ statusText }}
+      {{ !dialogState.started && !isAdmin ? '当前账号权限已变更，仅管理员可执行批量审核。' : dialogState.statusText }}
     </div>
 
     <div id="hubBatchApproveResult">
-      <div v-if="resultView" class="diagnostic-section is-warning hub-push-result">
-        <b role="status">{{ resultView.stopped ? '已停止。' : '' }}{{ resultView.summary }}。</b>
-        <ul v-if="resultView.issues.length" class="diagnostic-list">
-          <li v-for="issue in resultView.issues" :key="issue.id">
+      <div v-if="dialogState.resultView" class="diagnostic-section is-warning hub-push-result">
+        <b role="status">{{ dialogState.resultView.stopped ? '已停止。' : '' }}{{ dialogState.resultView.summary }}。</b>
+        <ul v-if="dialogState.resultView.issues.length" class="diagnostic-list">
+          <li v-for="issue in dialogState.resultView.issues" :key="issue.id">
             <b>{{ issue.label }} · {{ issue.tag }}</b>
             <div>{{ issue.detail }}</div>
           </li>

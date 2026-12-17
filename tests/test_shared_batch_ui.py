@@ -854,15 +854,9 @@ assert.equal(currentFilters().hub_review_state, undefined);
 def test_quick_single_review_return_revert_and_member_isolation():
     run_hub(r"""
 // 1. Member sees no admin review actions and batch review button stays hidden.
-const approveBtnEl = el('button', 'hidden');
-context.$ = (selector) => {
-  if (selector === '#hubBatchBar') return barEl;
-  if (selector === '#batchHubReviewBtn') return approveBtnEl;
-  return doc.querySelector(selector);
-};
 settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', role: 'member'};
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.classList.contains('hidden'), true);
+assert.equal(!run('HubUI.batchReviewAvailable()'), true);
 const subEntry = {id: 'e1', seller: '商店A', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', review_state: 'submitted', review_note: '旧意见'}};
 assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(subEntry)})`), false);
 assert.equal(run(`HubUI.canQuickReturn(${JSON.stringify(subEntry)})`), false);
@@ -873,19 +867,19 @@ settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', r
 // 本地批次未关联共享区时批量审核按钮同样隐藏。
 links = {};
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.classList.contains('hidden'), true);
+assert.equal(!run('HubUI.batchReviewAvailable()'), true);
 // 切到共享批次后恢复显示。
 links = {batch: {space_id: 'nov', space_name: '十一月'}};
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.classList.contains('hidden'), false);
+assert.equal(!run('HubUI.batchReviewAvailable()'), false);
 // 「未进批次」看板没有可审核的共享条目，隐藏按钮。
 context.State.batchFilter = 'unbatched';
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.classList.contains('hidden'), true);
+assert.equal(!run('HubUI.batchReviewAvailable()'), true);
 // 回到共享批次继续核对单条快捷审核条件。
 context.State.batchFilter = 'batch';
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.classList.contains('hidden'), false);
+assert.equal(!run('HubUI.batchReviewAvailable()'), false);
 const lockedEntry = {id: 'e2', seller: '商店B', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', review_state: 'locked'}};
 const withdrawnEntry = {id: 'e3', seller: '商店C', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', review_state: 'withdrawn'}};
 const otherServerEntry = {id: 'e4', seller: '商店D', hub: {remote_entry_id: 'r4', server_url: 'http://other.test', review_state: 'submitted'}};

@@ -180,7 +180,7 @@ export interface EntryCardViewModel {
   inspectTooltip: string;
   inspectionBadgeHtml: string;
   onlineVerify: boolean;
-  adapterActionsHtml: string;
+  customActions: { id: string; label: string; count: number; title: string }[];
   showPhysicalAction: boolean;
   hasPhysical: boolean;
   physicalTooltip: string;
@@ -202,6 +202,7 @@ export interface EntryCardHandlers {
   onBatchClick: () => void;
   onCardAction: (action: EntryCardAction, button: HTMLElement | null) => void | Promise<void>;
   onAttachmentContextMenu: (action: AttachmentCardAction) => void | Promise<void>;
+  onCustomMaterial: (roleId: string, action: 'add' | 'open') => Promise<void>;
   onLockedAction: () => void;
   onMount: (card: HTMLElement, right: HTMLElement, main: HTMLElement) => void;
   onUpdate?: (card: HTMLElement, right: HTMLElement, main: HTMLElement) => void;

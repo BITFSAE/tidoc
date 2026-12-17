@@ -1,5 +1,4 @@
 import { RailwayUI, type RailwayEntry } from '../railway-ui';
-import { AdapterUI } from '../adapter-ui';
 import { type Profile } from '../api';
 import { HubUI } from '../hub-ui';
 import type { TidocEntry } from '../hub/types';
@@ -156,7 +155,15 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     inspectTooltip,
     inspectionBadgeHtml: inspectionBadge.html || '',
     onlineVerify,
-    adapterActionsHtml: AdapterUI.cardActions(e as unknown as Parameters<typeof AdapterUI.cardActions>[0]),
+    customActions: (e.material_roles || [])
+      .filter(role => role.id.startsWith('custom:') && quickRole(role.id))
+      .sort((a, b) => (a.order || 0) - (b.order || 0))
+      .map(role => {
+        const count = e.role_counts?.[role.id] || 0;
+        const label = role.label || role.id;
+        const title = count ? `已有 ${count} 份${label}；左键继续添加，右键打开最近一份` : `添加${label}`;
+        return { id: role.id, label, count, title };
+      }),
     showPhysicalAction,
     hasPhysical: !!e.has_physical,
     physicalTooltip: e.has_physical ? '左键继续添加实物图；右键打开已有实物图' : '添加实物图',

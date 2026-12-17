@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { ref } from 'vue';
+import ReviewerField from '../settings/ReviewerField.vue';
 import { AdapterUI } from '../adapter-ui';
 import { Api, type Profile } from '../api';
 import { HubUI } from '../hub-ui';
@@ -12,8 +13,7 @@ const props = defineProps<{
 }>();
 
 const nameInput = ref('');
-const formGrid = ref<HTMLElement | null>(null);
-const reviewerControlHtml = computed(() => AdapterUI.reviewerControl('pfReviewer'));
+const reviewerInput = ref('');
 
 function hubNote(profile: Profile): string {
   if (profile.hub && typeof HubUI !== 'undefined' && HubUI.isConnected()) {
@@ -43,8 +43,7 @@ async function onDelete(profile: Profile): Promise<void> {
 
 async function submitAdd(): Promise<void> {
   const name = nameInput.value.trim();
-  const reviewerEl = formGrid.value?.querySelector('#pfReviewer') as HTMLInputElement | null;
-  const reviewer = (reviewerEl?.value || '').trim();
+  const reviewer = reviewerInput.value.trim();
   if (!name || (AdapterUI.reviewerRequired() && !reviewer)) {
     toast(AdapterUI.reviewerRequired() ? '请填写姓名与审核人' : '请填写姓名', 'err');
     return;
@@ -53,7 +52,7 @@ async function submitAdd(): Promise<void> {
     await Api.createProfile(name, reviewer, State.profiles.length === 0, {});
     await loadProfiles();
     nameInput.value = '';
-    if (reviewerEl) reviewerEl.value = '';
+    reviewerInput.value = '';
     toast('报账人已添加', 'ok');
   } catch (e) {
     toast((e as Error).message, 'err');
@@ -88,12 +87,12 @@ defineExpose({ submitAdd });
       <span>新增报账人</span>
       <span class="h3-line"></span>
     </h3>
-    <div class="form-grid" ref="formGrid">
+    <div class="form-grid">
       <div class="form-row">
         <label>姓名 *</label>
         <input id="pfName" v-model="nameInput" placeholder="必填" />
       </div>
-      <div style="display: contents" v-html="reviewerControlHtml"></div>
+      <ReviewerField id="pfReviewer" v-model="reviewerInput" />
     </div>
   </div>
 </template>

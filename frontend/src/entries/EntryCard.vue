@@ -263,7 +263,11 @@ onUnmounted(() => {
           @contextmenu.prevent.stop="onAttachmentContextMenu('inspect')"
           @dblclick.prevent.stop
         ><span class="action-state"></span>查验<HtmlFragment v-if="model.inspectionBadgeHtml" :html="model.inspectionBadgeHtml" /></button>
-        <HtmlFragment v-if="model.adapterActionsHtml" :html="model.adapterActionsHtml" />
+        <button v-for="role in model.customActions" :key="role.id" tabindex="-1"
+          :class="{ done: role.count > 0 }" :data-card-role="role.id" :title="role.title"
+          @click.prevent.stop="$event.detail <= 1 && handlers.onCustomMaterial(role.id, 'add')"
+          @contextmenu.prevent.stop="handlers.onCustomMaterial(role.id, 'open')"
+          @dblclick.prevent.stop><span class="action-state"></span>{{ role.label }}</button>
         <button
           v-if="model.showPhysicalAction"
           :class="{ done: model.hasPhysical }"

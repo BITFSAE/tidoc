@@ -353,3 +353,38 @@ assert.equal(State.lastSelectedId, null);
 assert.deepEqual([...State.selected], ['entry-7']);
 assert.equal(entryCardNodes.get('entry-9').classList.contains('selected'), false);
 """)
+
+
+def test_custom_material_button_tracks_role_and_lock_without_rebinding():
+    run_selection(r"""
+(async () => {
+  const role = {id: 'custom:proof', label: '凭据 <原件>', quick_action: true};
+  const entry = {id: 'one', material_roles: [role], role_counts: {[role.id]: 2}};
+  const called = [];
+  globalThis.AdapterUI = {
+    settings: () => ({}),
+    attachRole: async (_, item) => called.push(item.id),
+    roleAttachments: () => [{id: 'old'}, {id: 'new'}],
+  };
+  globalThis.Api = {getEntry: async () => entry, openAttachment: async id => called.push(id)};
+  toast = () => {};
+  const card = renderTestCard(entry);
+  const button = () => card.querySelector('[data-card-role]');
+  assert.equal(button().textContent, role.label);
+  assert.equal(button().tabIndex, -1);
+  assert.equal(button().classList.contains('done'), true);
+  button().click();
+  await Vue.nextTick();
+  assert.deepEqual(called, [role.id]);
+  assert.equal(State.selected.size, 0);
+  entry.batches = [{id: 'batch', reimbursement_stage: 'reimbursed'}];
+  renderTestCard(entry);
+  button().click();
+  button().dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));
+  await Vue.nextTick();
+  assert.deepEqual(called, [role.id, 'new']);
+  role.presentation = 'hidden';
+  renderTestCard(entry);
+  assert.equal(button(), null);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+""")

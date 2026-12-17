@@ -386,30 +386,16 @@ export async function reopenEntryDetail(
   await openEntryDetail(entryId, detail, { replaceModal: modalRef });
 }
 
-function bindCardInnerElements(
-  card: HTMLElement,
-  right: HTMLElement,
-  entry: WorkspaceEntry,
-  model: EntryCardViewModel,
-): void {
-  if (model.adapterActionsHtml) {
-    AdapterUI.bindCardActions(right, entry as unknown as Parameters<typeof AdapterUI.bindCardActions>[1]);
-  }
-  // Tab 在卡片之间移动（见 stepEntryTab），卡片里的按钮不进 Tab 顺序；
-  // 键盘操作这些按钮的功能走 Enter 打开的详情，或菜单键打开的条目菜单。
-  if (model.adapterActionsHtml || model.hubBadgeHtml) {
-    card.querySelectorAll('button').forEach((button) => {
-      button.tabIndex = -1;
-    });
-  }
-}
-
 function buildEntryCardHandlers(
   entryRef: { current: WorkspaceEntry },
   model: EntryCardViewModel,
 ): EntryCardHandlers {
   const lockedMessage = '已报销锁定，如需调整请先撤回已报销';
   const currentEntry = () => entryRef.current;
+  function registerCard(card: HTMLElement): void {
+    entryCardNodes.set(currentEntry().id, card);
+    if (model.hubBadgeHtml) card.querySelectorAll('button').forEach(button => { button.tabIndex = -1; });
+  }
   return {
     onCardClick(card, shiftKey) {
       syncEntryCardFocus(card);
@@ -494,16 +480,27 @@ function buildEntryCardHandlers(
     onLockedAction() {
       toast(lockedMessage, 'err');
     },
-    onMount(card, right) {
-      const entry = currentEntry();
-      entryCardNodes.set(entry.id, card);
-      bindCardInnerElements(card, right, entry, model);
+    async onCustomMaterial(roleId, action) {
+      if (action === 'add' && model.reimbLocked) {
+        toast(lockedMessage, 'err');
+        return;
+      }
+      try {
+        const detail = await Api.getEntry(currentEntry().id);
+        if (action === 'open') {
+          const latest = AdapterUI.roleAttachments(detail, roleId).at(-1);
+          if (!latest) return void toast('当前条目还没有该材料', 'err');
+          await Api.openAttachment(latest.id);
+          return;
+        }
+        const role = detail.material_roles?.find(item => item.id === roleId);
+        if (role) await AdapterUI.attachRole(detail, role, () => syncEntryAfterChange(detail.id, { affectsStatus: true }));
+      } catch (err) {
+        toast((err as Error).message, 'err');
+      }
     },
-    onUpdate(card, right) {
-      const entry = currentEntry();
-      entryCardNodes.set(entry.id, card);
-      bindCardInnerElements(card, right, entry, model);
-    },
+    onMount: registerCard,
+    onUpdate: registerCard,
     onUnmount(card, id) {
       if (entryCardNodes.get(id) === card) entryCardNodes.delete(id);
       if (focusedEntryCard === card) focusedEntryCard = null;

@@ -12,8 +12,10 @@ import { HubUI } from './hub-ui';
 import { importBindleFlow, openBindleBatch } from './bindle-ui';
 
 import { createApp } from 'vue';
+import App from './App.vue';
 import NoticeList from './feedback/NoticeList.vue';
 
+createApp(App).mount('#app');
 createApp(NoticeList).mount('#toastRoot');
 
 // Only the local documentation harness drives these actions from outside the bundle.

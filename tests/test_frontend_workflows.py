@@ -25,21 +25,20 @@ def test_deleting_one_entry_clears_only_its_selection_and_anchor():
 
 def test_orthogonal_filters_keep_the_current_status_view_and_manual_check_resets_it():
     run_selection(r"""
-document.querySelectorAll = () => [];
-document.addEventListener = () => {};
-setupGlobalDrop = () => {};
-setupClipboardUpload = () => {};
 syncFilterControlStates = () => {};
 updateQuickViewButtons = () => {};
 refreshEntries = async () => {};
 let hubRenders = 0;
 globalThis.HubUI = {renderBatchBar: () => {hubRenders++;}};
-bindEvents();
+const host = document.body.appendChild(document.createElement('div'));
+const toolbar = Vue.createApp(loadComponent('workspace/FilterToolbar'));
+toolbar.mount(host);
+document.querySelector('#filterTag').add(Object.assign(document.createElement("option"), {value:"待检查"}));
 State.quickView = 'warning';
 State.checkCategory = 'payment';
 for (const [id, value] of [['filterTag','待检查'], ['filterNotes','yes'], ['filterPaymentCount','none']]) {
   document.querySelector('#' + id).value = value;
-  document.querySelector('#' + id).onchange();
+  document.querySelector('#' + id).dispatchEvent(new Event('change', { bubbles: true }));
   assert.equal(State.quickView, 'warning');
   assert.equal(State.checkCategory, 'payment');
 }
@@ -47,10 +46,11 @@ assert.equal(State.tagFilter, '待检查');
 assert.equal(State.notesFilter, 'yes');
 assert.equal(State.paymentCountFilter, 'none');
 document.querySelector('#filterCheck').value = 'blocked';
-document.querySelector('#filterCheck').onchange();
+document.querySelector('#filterCheck').dispatchEvent(new Event('change', { bubbles: true }));
 assert.equal(State.quickView, 'all');
 assert.equal(State.checkCategory, '');
 assert.equal(hubRenders, 1);
+toolbar.unmount();
 """)
 
 
@@ -308,7 +308,7 @@ def test_batch_navigation_limits_title_options_and_ignores_stale_responses():
     invoiceRecognitionNotice: async () => ({}),
     listBatches: async () => ({batches: State.batches}),
   };
-  renderEntries = renderBatchFolders = renderInvoiceRecognitionNotice =
+  renderEntries = renderBatchFolders =
     syncFilterControlStates = repaintEntryList = () => {};
 
   title.value = State.activeTitle = '旧抬头';
@@ -550,23 +550,25 @@ def test_parser_update_notice_scopes_actions_and_persists_dismissal():
   State.entries = [{id: 'old', invoice_recognition_outdated: true}, {id: 'current'}];
   State.selected = new Set(['current']);
   State.invoiceRecognitionNotice = {version: 'v1', dismissed: false};
+  Vue.createApp(loadComponent('workspace/ReviewNotices')).mount(document.body.appendChild(document.createElement('div')));
   const node = document.querySelector('#invoiceRecognitionNotice');
-  renderInvoiceRecognitionNotice();
   assert.equal(node.classList.contains('hidden'), false);
   assert.ok(document.querySelector('#invoiceRecognitionNoticeText').textContent.includes('1 张'));
-  await document.querySelector('#invoiceRecognitionNoticeRun').onclick();
+  document.querySelector('#invoiceRecognitionNoticeRun').click();
   assert.deepEqual(opened, [[['old'], true]]);
   assert.deepEqual([...State.selected], ['current']);
-  await document.querySelector('#invoiceRecognitionNoticeDismiss').onclick();
+  document.querySelector('#invoiceRecognitionNoticeDismiss').click();
+  await Promise.resolve();
+  await Vue.nextTick();
   assert.deepEqual(saved, ['v1']);
   assert.equal(node.classList.contains('hidden'), true);
-  renderInvoiceRecognitionNotice();
+  await Vue.nextTick();
   assert.equal(node.classList.contains('hidden'), true);
   State.invoiceRecognitionNotice = {version: 'v2', dismissed: false};
-  renderInvoiceRecognitionNotice();
+  await Vue.nextTick();
   assert.equal(node.classList.contains('hidden'), false);
   State.entries = [{id: 'current'}];
-  renderInvoiceRecognitionNotice();
+  await Vue.nextTick();
   assert.equal(node.classList.contains('hidden'), true);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
@@ -580,9 +582,11 @@ def test_notice_dismissal_failure_remains_visible_and_retryable():
   toast = message => errors.push(message);
   State.entries = [{id: 'old', invoice_recognition_outdated: true}];
   State.invoiceRecognitionNotice = {version: 'v1', dismissed: false};
-  renderInvoiceRecognitionNotice();
+  Vue.createApp(loadComponent('workspace/ReviewNotices')).mount(document.body.appendChild(document.createElement('div')));
   const button = document.querySelector('#invoiceRecognitionNoticeDismiss');
-  await button.onclick();
+  button.click();
+  await Promise.resolve();
+  await Vue.nextTick();
   assert.equal(button.disabled, false);
   assert.equal(document.querySelector('#invoiceRecognitionNotice').classList.contains('hidden'), false);
   assert.deepEqual(errors, ['写入失败']);

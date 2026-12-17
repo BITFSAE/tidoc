@@ -3,11 +3,10 @@ import { RailwayUI } from '../railway-ui';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
 import { State } from './state';
-import { $, esc, toast, CHECK_CATEGORIES } from './common';
+import { $, toast } from './common';
 import { consumeBatchListing, refreshTitleOptions, syncViewFilterControls } from './startup';
-import { renderEntries, isEntryReimbursed, syncFilterControlStates, setQuickView } from './entries';
+import { renderEntries, syncFilterControlStates } from './entries';
 import { applyBatchListing } from './batches';
-import { batchReparse } from './ocr';
 
 // ------------------------------------------------------------------ 筛选
 export const UNBATCHED_BATCH_ID = 'unbatched';
@@ -156,6 +155,7 @@ export async function refreshEntries(): Promise<void> {
       needHubScopeList ? Api.listEntries({ ...filters, hub_review_state: undefined }) : null,
       needArchivedMatches ? (Api.countArchivedMatches(filters) as Promise<ArchivedMatchCounts | null>).catch((): null => null) : null,
     ]);
+    if (sequence !== entryRefreshSequence) return;
     if (State.quickView === 'incomplete') {
       entries = entries.filter((e) => (e.completeness?.status || e.status) !== 'complete');
       if (hubScopeEntries) {
@@ -166,7 +166,7 @@ export async function refreshEntries(): Promise<void> {
     if (hubScopeEntries) hubScopeEntries = applyCheckCategoryFilter(hubScopeEntries);
   } catch (e) {
     if (sequence !== entryRefreshSequence) return;
-    toast(e.message, 'err');
+    toast(e instanceof Error ? e.message : String(e), 'err');
     currentBatch = null;
     entries = [];
     hubScopeEntries = null;
@@ -192,7 +192,6 @@ export async function refreshEntries(): Promise<void> {
   }
   syncViewFilterControls(entries);
   State.invoiceRecognitionNotice = recognitionNotice;
-  renderInvoiceRecognitionNotice();
   renderEntries();
   // 换了批次、搜索词或筛选就回到列表顶部，免得停在旧位置像没切换。
   if (listKey !== renderedListKey) list.scrollTop = 0;
@@ -209,7 +208,7 @@ export function applyCheckCategoryFilter<T extends CheckableEntry>(entries: T[])
     return entries.filter((e) => (e.check_lines || []).some((line) => line.reviewed));
   }
   const open = entries.filter((e) => (e.check_open || []).length);
-  return State.checkCategory ? open.filter((e) => e.check_open.includes(State.checkCategory)) : open;
+  return State.checkCategory ? open.filter((e) => e.check_open?.includes(State.checkCategory)) : open;
 }
 
 export function applyCheckCategory<T extends CheckableEntry>(entries: T[]): T[] {
@@ -220,32 +219,10 @@ export function applyCheckCategory<T extends CheckableEntry>(entries: T[]): T[] 
   const open = entries.filter((e) => (e.check_open || []).length);
   const reviewed = entries.filter((e) => (e.check_lines || []).some((line) => line.reviewed));
   const counts: Record<string, number> = { '': open.length, reviewed: reviewed.length };
-  open.forEach((e) => e.check_open.forEach((id) => { counts[id] = (counts[id] || 0) + 1; }));
+  open.forEach((e) => e.check_open?.forEach((id) => { counts[id] = (counts[id] || 0) + 1; }));
   State.checkCategoryCounts = counts;
   if (State.checkCategory === 'reviewed') return reviewed;
-  return State.checkCategory ? open.filter((e) => e.check_open.includes(State.checkCategory)) : open;
-}
-
-export function renderCheckCategoryBar(): void {
-  const bar = $('#checkCategoryBar') as HTMLElement;
-  const counts = State.checkCategoryCounts as Record<string, number> | null;
-  bar.classList.toggle('hidden', !counts);
-  if (!counts) { bar.replaceChildren(); return; }
-  const chip = (id: string, label: string, extra = ''): string => {
-    const active = State.checkCategory === id;
-    return `<button type="button" class="check-category-btn${extra}${active ? ' active' : ''}" data-check-category="${id}" aria-pressed="${active}">` +
-      `${esc(label)}<span>${counts[id] || 0}</span></button>`;
-  };
-  // 只列有条目的类别；选中的类别核对完变成 0 时仍留着，免得列表突然换成全部。
-  const showReviewed = (counts.reviewed || 0) > 0 || State.checkCategory === 'reviewed';
-  bar.innerHTML = chip('', '全部') + CHECK_CATEGORIES
-    .filter(([id]) => counts[id] || State.checkCategory === id)
-    .map(([id, label]) => chip(id, label)).join('') +
-    (showReviewed ? '<span class="check-category-divider" aria-hidden="true"></span>' + chip('reviewed', '已核对', ' reviewed') : '') +
-    '<span class="check-category-hint">点卡片上的提醒标记可逐条核对</span>';
-  bar.querySelectorAll<HTMLButtonElement>('[data-check-category]').forEach((button) => {
-    button.onclick = () => setQuickView('warning', button.dataset.checkCategory);
-  });
+  return State.checkCategory ? open.filter((e) => e.check_open?.includes(State.checkCategory)) : open;
 }
 
 // macOS 的 WebKit 在滚动容器整体换内容后偶尔沿用旧画面，直到鼠标移动或滚动才重绘。
@@ -254,26 +231,4 @@ export function repaintEntryList(list: HTMLElement): void {
   if (document.documentElement.dataset.engine !== 'webkit') return;
   list.style.transform = 'translateZ(0)';
   requestAnimationFrame(() => { list.style.transform = ''; });
-}
-
-export function renderInvoiceRecognitionNotice(): void {
-  const node = $('#invoiceRecognitionNotice') as HTMLElement;
-  const notice = State.invoiceRecognitionNotice as InvoiceRecognitionNotice | null;
-  const ids = State.entries.filter((entry) => entry.invoice_recognition_outdated && !isEntryReimbursed(entry)).map((entry) => entry.id);
-  node.classList.toggle('hidden', !ids.length || !notice || notice.dismissed);
-  if (!ids.length || !notice || notice.dismissed) return;
-  ($('#invoiceRecognitionNoticeText') as HTMLElement).textContent = `当前列表有 ${ids.length} 张发票可在本机重新识别，不联网、不计费。`;
-  ($('#invoiceRecognitionNoticeRun') as HTMLElement).onclick = () => batchReparse(ids, true);
-  const dismiss = $('#invoiceRecognitionNoticeDismiss') as HTMLButtonElement;
-  dismiss.onclick = async () => {
-    dismiss.disabled = true;
-    try {
-      const saved = await Api.dismissInvoiceRecognitionNotice(notice.version) as InvoiceRecognitionNotice;
-      if (State.invoiceRecognitionNotice?.version === saved.version) {
-        State.invoiceRecognitionNotice = saved;
-        renderInvoiceRecognitionNotice();
-      }
-    } catch (e) { toast((e as Error).message, 'err'); }
-    finally { dismiss.disabled = false; }
-  };
 }

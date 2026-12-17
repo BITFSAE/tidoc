@@ -424,14 +424,23 @@ applyProfileOptions({ profile_ids: ['p1', 'p2'] }, [{ ...oneGeneral, profile_id:
 assert.deepEqual(selNodes.filterProfile._opts.map((o) => o.value), ['', 'p1', 'p2']);
 assert.equal(selNodes.filterProfile.value, 'p1');
 
-// Non-empty review category bar hides 'reviewed' chip when counts.reviewed is 0.
-const barNode = { innerHTML: '', classList: { toggle() {} }, replaceChildren() {}, querySelectorAll() { return []; } };
-document.querySelector = (sel) => sel === '#checkCategoryBar' ? barNode : prevQS(sel);
+""", railway=True)
+
+
+def test_review_category_shows_reviewed_only_when_available_or_selected():
+    run_selection(r"""
+(async () => {
 State.checkCategoryCounts = { '': 1, reviewed: 0, amount: 1 };
 State.checkCategory = '';
-renderCheckCategoryBar();
-assert.ok(!barNode.innerHTML.includes('已核对'));
-State.checkCategoryCounts.reviewed = 2;
-renderCheckCategoryBar();
-assert.ok(barNode.innerHTML.includes('已核对'));
+const barNode = document.createElement('div');
+Vue.createApp(loadComponent('workspace/ReviewNotices')).mount(barNode);
+assert.ok(!barNode.textContent.includes('已核对'));
+State.checkCategoryCounts = { ...State.checkCategoryCounts, reviewed: 2 };
+await Vue.nextTick();
+assert.ok(barNode.textContent.includes('已核对'));
+State.checkCategory = 'reviewed';
+State.checkCategoryCounts = { reviewed: 0 };
+await Vue.nextTick();
+assert.equal(barNode.querySelector('[data-check-category="reviewed"]').getAttribute('aria-pressed'), 'true');
+})().catch(e => {console.error(e); process.exitCode = 1;});
 """, railway=True)

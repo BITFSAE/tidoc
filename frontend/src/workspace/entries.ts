@@ -60,7 +60,6 @@ import {
   inArchivedShelf,
   dateRangeOf,
   refreshEntries,
-  renderCheckCategoryBar,
 } from './filters';
 import { toggleSelect, selectEntryFromCard, syncVisibleSelectionState, selectAllVisible, clearEntrySelection } from './selection';
 import { loadBatches, focusBatch, openBatchReimbursementDialog, batchSharedInfo, openEntryBatchFlow, changeSelectionProfile } from './batches';
@@ -135,7 +134,6 @@ export function renderEntries(): void {
 
   updateListSummary();
   updateOcrSuggestBar();
-  renderCheckCategoryBar();
 
   list.hidden = emptyAll;
   empty.hidden = !emptyAll;

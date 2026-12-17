@@ -757,7 +757,7 @@ async function attachRole(
 
 const decoratedEntryCleanups = new WeakMap<HTMLElement, () => void>();
 
-// 详情页的材料分组由 app.js 渲染（与改动前一致）；这里只补一个折叠的方案信息区：报账字段、规则提示、来源方案和变更记录。
+// 详情页的材料分组由 DetailAttachments.vue 渲染；这里只补一个折叠的方案信息区：报账字段、规则提示、来源方案和变更记录。
 function decorateEntry(
   body: HTMLElement,
   entry: EntryRecord,

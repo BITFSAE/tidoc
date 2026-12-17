@@ -124,7 +124,7 @@ function batchReviewAvailable(): boolean {
   if (typeof State === 'undefined') return false;
   if (String(State.batchFilter || '') === 'unbatched') return false;
   const filter = String(State.batchFilter || '');
-  // 没有 app.js 的 actualBatchId 时（例如单独加载 hub-ui.js）按批次筛选值判断。
+  // 单独加载协同模块时按批次筛选值判断。
   const batchId = typeof actualBatchId === 'function'
     ? actualBatchId()
     : (filter === 'archived' || filter.startsWith('__') ? '' : filter);

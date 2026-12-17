@@ -113,12 +113,48 @@ assert.deepEqual(applyCheckCategory(entries).map(e => e.id), ['a', 'd']);
 State.quickView = 'all';
 assert.equal(applyCheckCategory(entries).length, 4);
 assert.equal(State.checkCategoryCounts, null);
-const badge = entryCheckBadge({check_status: 'warning', check_open: ['amount', 'payment'],
+const badge = entryCheckBadgeData({check_status: 'warning', check_open: ['amount', 'payment'],
   check_lines: [{text: 'x', category: 'amount', reviewed: false}, {text: 'y', category: 'payment', reviewed: false},
     {text: 'z', category: 'title', reviewed: true}]});
-assert.ok(badge.includes('发票金额等 2 类'));
-assert.ok(badge.includes('data-card-check'));
-assert.ok(!badge.includes('z'));
-assert.equal(entryCheckBadge({check_status: 'warning', check_open: [], check_lines: [{text: 'z', category: 'title', reviewed: true}]}), '');
-assert.equal(entryCheckBadge({check_status: 'pass', check_open: [], check_lines: []}), '');
+assert.equal(badge.label, '发票金额等 2 类');
+assert.equal(badge.kind, 'warning');
+assert.ok(!badge.tooltip.includes('z'));
+assert.equal(entryCheckBadgeData({check_status: 'warning', check_open: [], check_lines: [{text: 'z', category: 'title', reviewed: true}]}), null);
+assert.equal(entryCheckBadgeData({check_status: 'pass', check_open: [], check_lines: []}), null);
+""")
+
+
+def test_review_component_orders_lines_and_only_submits_pending_texts():
+    run_selection(r"""
+const host = document.createElement('div');
+const entry = {
+  id: 'e', check_status: 'warning',
+  check_lines: [
+    {text: '已核对', category: 'title', reviewed: true},
+    {text: '付款 <示例>', category: 'payment', reviewed: false},
+    {text: '金额差异', category: 'amount', reviewed: false},
+  ],
+};
+const actions = [];
+const component = loadComponent('entries/CheckLines');
+const renderLines = () => Vue.render(Vue.h(component, {
+  entry: {...entry}, onReview: (...args) => actions.push(args),
+}), host);
+renderLines();
+assert.deepEqual([...host.querySelectorAll('.check-line-text')].map(el => el.textContent),
+  ['金额差异', '付款 <示例>', '已核对']);
+host.querySelector('[data-check-review]').click();
+host.querySelector('[data-reviewed="0"]').click();
+host.querySelector('[data-check-review-all]').click();
+assert.deepEqual(actions, [
+  [['金额差异'], true], [['已核对'], false], [['付款 <示例>', '金额差异'], true],
+]);
+entry.check_status = 'blocked';
+renderLines();
+assert.equal(host.querySelectorAll('button').length, 0);
+entry.check_status = 'warning';
+entry.batches = [{id:'b', reimbursement_stage:'reimbursed'}];
+renderLines();
+assert.equal(host.querySelectorAll('button').length, 0);
+Vue.render(null, host);
 """)

@@ -10,7 +10,6 @@ import {
   verificationVisible,
   syncEntryAfterChange,
   sameMoney,
-  checkLinesHtml,
   setQuickView,
   type WorkspaceEntry,
 } from './entries';
@@ -31,7 +30,8 @@ import QuickNoteModal from '../actions/QuickNoteModal.vue';
 import QuickPaidModal from '../actions/QuickPaidModal.vue';
 import RecognizedPaymentModal from '../actions/RecognizedPaymentModal.vue';
 import UseInvoiceTotalModal from '../actions/UseInvoiceTotalModal.vue';
-import { buildEntryContextMenu, dismissContextMenu, presentContextMenu } from '../actions/contextMenu';
+import CheckLines from '../entries/CheckLines.vue';
+import { type ContextMenuElement, buildEntryContextMenu, dismissContextMenu, presentContextMenu } from '../actions/contextMenu';
 import {
   asErrorMessage,
   formatVerificationAttachmentDetail,
@@ -701,17 +701,9 @@ export function openCheckMenu(x: number, y: number, e: ActionEntryLike): void {
       toast(asErrorMessage(err), 'err');
     }
   };
-  const menu = el('div', 'entry-context-menu check-menu') as HTMLElement;
-  menu.innerHTML = checkLinesHtml(e as WorkspaceEntry);
-  menu.querySelectorAll('[data-check-review]').forEach((node) => {
-    const button = node as HTMLButtonElement;
-    button.onclick = () => {
-      const line = lines[Number(button.dataset.checkReview)];
-      if (line) void run([line.text], button.dataset.reviewed === '1');
-    };
-  });
-  const all = menu.querySelector('[data-check-review-all]') as HTMLButtonElement | null;
-  if (all) all.onclick = () => void run(lines.filter((line) => !line.reviewed).map((line) => line.text), true);
+  const menu = el('div', 'entry-context-menu check-menu') as ContextMenuElement;
+  const mounted = mountVue(menu, CheckLines, { entry: e, onReview: run });
+  menu._unmount = mounted.unmount;
   showContextMenu(menu, x, y);
 }
 

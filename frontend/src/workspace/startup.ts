@@ -215,7 +215,7 @@ export function ocrReady(): boolean {
 }
 
 // 原生 select 的弹出列表由系统绘制、样式不可控，这里换成应用自绘的下拉
-// （组件见 select.js）。行内 chip、表单行、弹窗和网格单元格里的下拉都会接管，
+// （组件见 select.ts）。行内 chip、表单行、弹窗和网格单元格里的下拉都会接管，
 // display:none 藏起来的保持原生。
 export function enhanceNativeSelects(root?: ParentNode): SelectRecord[] {
   return window.TidocSelect?.enhanceSelects(root) || [];

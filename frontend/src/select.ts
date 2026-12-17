@@ -365,7 +365,7 @@ function positionMenu(record: SelectRecord): void {
     menuRenderer.update({ dropUp: pos.side === 'top' });
     return;
   }
-  // 兜底：脱离 ui-primitives.js 独立运行时仍正常定位
+  // 兜底：脱离 ui-primitives.ts 独立运行时仍正常定位
   const scrimTop = [...document.querySelectorAll('.modal-mask')]
     .reduce((max, el) => Math.max(max, parseInt(getComputedStyle(el).zIndex, 10) || 0), 0);
   node.style.zIndex = String(Math.max(MENU_Z, scrimTop + 2));

@@ -18,7 +18,6 @@ import {
   entryCards,
   syncEntryCardFocus,
   restoreEntryDetailFocus,
-  bindCheckLineActions,
   type WorkspaceEntry,
 } from './entries';
 import { onlineVerificationFlow } from './actions';
@@ -275,7 +274,6 @@ export async function openEntryDetail(
     if (!canStepDetail()) return;
     stepDetail(ev.button === 3 ? -1 : 1, false);
   });
-  if (!reimbLocked) bindCheckLineActions(body, entryId, e.check_lines || []);
   AdapterUI.decorateEntry(body, e as any, () => reopen({ affectsStatus: true }));
   if (reimbLocked) {
     body.querySelectorAll('.adapter-entry button').forEach((node) => {

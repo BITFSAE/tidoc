@@ -3,7 +3,7 @@ import { type EntryDetail, type ReimbursementStage } from '../api';
 import type { TidocEntry } from '../hub/types';
 import type { CheckLine, EntryAttachment, EntryCardCheckBadge, MaterialRole, WorkspaceBatch, WorkspaceEntry, WorkspaceEntryBatch } from '../entries/types';
 import { State } from './state';
-import { esc, CHECK_LABEL, CHECK_CATEGORY_LABEL, historyFieldLabel, fmtMoney } from './common';
+import { CHECK_LABEL, CHECK_CATEGORY_LABEL, historyFieldLabel, fmtMoney } from './common';
 
 export const REIMB_STAGE_LABELS: Record<string, string> = {
   organizing: '整理中',
@@ -160,17 +160,6 @@ export function entryCheckBadgeData(e: WorkspaceEntry): EntryCardCheckBadge | nu
 
 // 卡片上的校验标记：识别提醒写出类别，点开可逐条核对；全部核对过后不占卡片视觉。
 // 严重问题照旧，只显示不可点。
-export function entryCheckBadge(e: WorkspaceEntry): string {
-  const badge = entryCheckBadgeData(e);
-  if (!badge) return '';
-  if (badge.kind === 'warning') {
-    return `<button type="button" class="badge warning badge-action" data-card-check data-tooltip="${esc(badge.tooltip)}">${esc(badge.label)}</button>`;
-  }
-  return `<span class="badge ${esc(badge.status)}"${badge.tooltip ? ` data-tooltip="${esc(badge.tooltip)}"` : ''}>${esc(badge.label)}</span>`;
-}
-
-// 待核对的按类别排在前面，已核对的排在后面；index 是在 check_lines 里的原位置。
-
 export function entryModifiedTooltip(entry?: WorkspaceEntry | null): string {
   const fields = entry?.fields || {};
   const changes: string[] = [];

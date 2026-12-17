@@ -282,10 +282,14 @@ SHIM = """<script>(function () {
             && document.querySelector("#batchHubReviewBtn:not(.hidden)");
         }, function () {
           State.entries.forEach(function (entry) { selectEntryFromCard(entry.id, false); });
-          document.getElementById("batchHubReviewBtn").click();
           until(function () {
-            return document.querySelector("#hubBatchApproveSummary")?.textContent.includes("本次可通过");
-          }, settle);
+            return document.querySelector("#batchHubReviewBtn:enabled:not(.hidden)");
+          }, function () {
+            document.getElementById("batchHubReviewBtn").click();
+            until(function () {
+              return document.querySelector("#hubBatchApproveSummary")?.textContent.includes("本次可通过");
+            }, settle);
+          });
         });
       });
     },

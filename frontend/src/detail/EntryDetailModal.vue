@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, shallowRef, ref } from 'vue';
 import { Api } from '../api';
 import { RailwayUI } from '../railway-ui';
 import RailwayDetailSummary from '../railway/RailwayDetailSummary.vue';
 import { State } from '../workspace/state';
-import { toast } from '../workspace/common';
+import { CHECK_LABEL, toast } from '../workspace/common';
 import { profileOptionsHtml } from '../workspace/startup';
-import { checkLinesHtml, detailCheckBadge, syncEntryAfterChange, type WorkspaceEntry } from '../workspace/entries';
+import CheckLines from '../entries/CheckLines.vue';
+import { syncEntryAfterChange } from '../workspace/entries';
 import LockedField from './LockedField.vue';
 import EditableField from './EditableField.vue';
 import DetailAttachments from './DetailAttachments.vue';
@@ -37,8 +38,27 @@ const props = defineProps<{
   onOnlineVerification: () => void;
 }>();
 
-const checkBadgeRef = ref<HTMLElement | null>(null);
-const checkBlockRef = ref<HTMLElement | null>(null);
+const reviewEntry = shallowRef(props.entry);
+const reviewing = ref(false);
+const badge = computed(() => {
+  const { check_status: status, check_open: open } = reviewEntry.value;
+  if (!status || status === 'pass' || (status === 'warning' && !open?.length)) return null;
+  return status;
+});
+
+async function review(texts: string[], reviewed: boolean) {
+  if (props.reimbLocked || reviewing.value) return;
+  reviewing.value = true;
+  try {
+    const detail = await Api.reviewCheckLines(props.entry.id, texts, reviewed, State.currentProfileId);
+    reviewEntry.value = detail;
+    await syncEntryAfterChange(props.entry.id, { affectsStatus: true }, detail);
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 'err');
+  } finally {
+    reviewing.value = false;
+  }
+}
 
 const fields = computed(() => props.entry.fields || {});
 const ticketNumber = computed(() => (
@@ -46,12 +66,6 @@ const ticketNumber = computed(() => (
 ));
 const profileOptionsMarkup = profileOptionsHtml(props.entry.profile_id);
 const completenessText = computed(() => completenessLineText(props.entry));
-
-onMounted(() => {
-  const workspaceEntry = props.entry as unknown as WorkspaceEntry;
-  if (checkBadgeRef.value) checkBadgeRef.value.innerHTML = detailCheckBadge(workspaceEntry);
-  if (checkBlockRef.value) checkBlockRef.value.innerHTML = checkLinesHtml(workspaceEntry);
-});
 
 function onProfileChange(ev: Event): void {
   if (props.reimbLocked) return;
@@ -119,7 +133,7 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
 
   <div class="detail-top-grid">
     <div class="detail-section">
-      <h3>{{ railway ? '发票信息' : '关键信息' }} <span ref="checkBadgeRef" data-detail-check-badge></span><span class="h3-line"></span></h3>
+      <h3>{{ railway ? '发票信息' : '关键信息' }} <span data-detail-check-badge><span v-if="badge" class="badge" :class="badge">{{ CHECK_LABEL[badge] }}</span></span><span class="h3-line"></span></h3>
       <div class="kv compact">
         <LockedField
           label="发票号码"
@@ -193,7 +207,7 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
           </span>
         </template>
       </div>
-      <div ref="checkBlockRef" data-check-block></div>
+      <div data-check-block><CheckLines :entry="reviewEntry" :busy="reviewing" :on-review="review" /></div>
     </div>
 
     <div class="detail-section">

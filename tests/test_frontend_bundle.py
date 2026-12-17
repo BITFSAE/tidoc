@@ -1,4 +1,6 @@
 """Exercise the shipped classic script and the Python bridge together with fictional data."""
+import inspect
+import json
 from pathlib import Path
 import subprocess
 
@@ -39,3 +41,32 @@ def test_file_bundle_workflow(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_bridge_calls_match_python_method_signatures():
+    """TypeScript checks the declared bridge. Verify the Python end without invoking it."""
+    frontend = Path(__file__).resolve().parents[1] / "frontend"
+    script = r"""
+const ts = require('typescript');
+const fs = require('node:fs');
+const source = fs.readFileSync('src/api.ts', 'utf8');
+const file = ts.createSourceFile('api.ts', source, ts.ScriptTarget.Latest, true);
+const calls = [];
+function visit(node) {
+  if (ts.isCallExpression(node) && node.expression.getText(file) === 'call') {
+    const [method, ...args] = node.arguments;
+    calls.push([method.text, args.length]);
+  }
+  ts.forEachChild(node, visit);
+}
+visit(file);
+console.log(JSON.stringify(calls));
+"""
+    calls = json.loads(subprocess.check_output(["node", "-e", script], cwd=frontend))
+    assert calls
+    for name, count in calls:
+        method = getattr(Api, name)
+        try:
+            inspect.signature(method).bind(None, *([None] * count))
+        except TypeError as error:
+            pytest.fail(f"Api.{name} called with {count} arguments: {error}")

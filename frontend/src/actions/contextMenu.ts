@@ -8,6 +8,7 @@ import { State } from '../workspace/state';
 import type { ActionEntryLike, ContextMenuOptions } from './types';
 
 export interface ContextMenuElement extends HTMLElement {
+  _unmount?: () => void;
   _opener?: Element | null;
   _onKeydown?: (ev: KeyboardEvent) => void;
   _onViewport?: (ev: Event) => void;
@@ -45,6 +46,7 @@ export function dismissContextMenu({ restoreFocus = false }: { restoreFocus?: bo
     window.removeEventListener('scroll', menu._onViewport, true);
   }
   document.removeEventListener('click', onDocumentMenuClick);
+  menu._unmount?.();
   menu.remove();
   if (restoreFocus && menu._opener instanceof HTMLElement && menu._opener.isConnected) {
     menu._opener.focus({ preventScroll: true });

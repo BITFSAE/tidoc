@@ -1,8 +1,4 @@
-export interface OcrStatus {
-  available: boolean;
-  credentials_configured?: boolean;
-  needs_repair?: boolean;
-}
+export type { OcrComponentStatus as OcrStatus } from '../../api';
 
 export interface OcrPreviewEntry {
   entry_id: string;

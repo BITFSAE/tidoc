@@ -109,7 +109,7 @@ export async function openOcrDialog(ids: string[]): Promise<void> {
   let paymentAi: PaymentAiConfig;
   try {
     [status, preview, recognition, paymentAi] = await Promise.all([
-      Api.ocrComponentStatus() as Promise<OcrStatus>,
+      Api.ocrComponentStatus(),
       Api.ocrPreview(ids) as Promise<OcrPreviewResponse>,
       Api.recognitionPreview(ids) as Promise<RecognitionPreviewResponse>,
       Api.paymentAiSettings() as Promise<PaymentAiConfig>,

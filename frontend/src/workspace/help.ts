@@ -25,9 +25,9 @@ export function openUpdateDialog() {
 }
 
 export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
-  let appInfo: AppInfo = { version: '', releases: 'https://github.com/totok22/tidoc/releases/latest' };
+  let appInfo: AppInfo = { name: 'Tidoc', repository: 'https://github.com/totok22/tidoc', version: '', releases: 'https://github.com/totok22/tidoc/releases/latest' };
   try {
-    appInfo = (await Api.appInfo()) as AppInfo;
+    appInfo = await Api.appInfo();
   } catch (e) {}
   if (!pending.mask.isConnected) return;
 

@@ -27,7 +27,7 @@
 用户拿到的是一个 `tidoc.app`（Mac）/ `tidoc.exe`（Win），**双击即进主界面**，有独立 Dock / 任务栏图标，不进目录、不弹浏览器、不点脚本。这一条专门解决旧仓库"进目录双击脚本再弹浏览器"的别扭体验。
 
 - 窗口内核用系统自带 WebView（macOS 的 WKWebView、Windows 的 WebView2），**不打包浏览器内核**，因此体积小。
-- 前端入口为 `frontend/src/main.ts`。Vite 将 Vue 3 和业务代码打成一个经典脚本 `tidoc/web/dist/tidoc.js`，由 `index.html` 用相对路径加载。打包后仍使用本地文件，不依赖运行时 Node.js、开发服务器或 CDN。
+- 前端入口为 `frontend/src/main.ts`。Vite 将 Vue 3 和业务代码打成一个经典脚本 `tidoc/web/dist/tidoc.js`，并按 `frontend/src/styles/index.css` 的导入顺序将各模块样式合并为 `tidoc/web/dist/tidoc.css`。`index.html` 用相对路径加载这两个文件。打包后仍使用本地文件，不依赖运行时 Node.js、开发服务器或 CDN。
 - `frontend/src/bridge.d.ts` 声明 PyWebView 方法与响应类型，业务数据类型按模块放在 `frontend/src/api/`。`api.ts` 等待桥就绪并解包响应。TypeScript 开启严格检查，测试会核对前端调用的方法名和参数个数是否匹配 Python 实现。
 - `App.vue` 组合顶栏、筛选、批量操作和列表区域。工作区按报账人、筛选、条目、选择、批次、偏好和更新分开管理浅层响应式状态。`workspace/state.ts` 通过引用提供兼容的 `State` 入口，避免维护两份数据。常规筛选从状态生成查询。批量替换选择时只更新差异卡片，并清除旧的范围选择起点。列表、分组和卡片由 Vue 按稳定键更新。原生事件负责焦点、拖放、快捷键和浮层定位。
 - 后端用 Python，直接复用移植自 `engine.py` 的解析引擎。

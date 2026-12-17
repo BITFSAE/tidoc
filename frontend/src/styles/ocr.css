@@ -1,0 +1,233 @@
+@media (max-width: 760px) {
+  .ocr-compare { grid-template-columns: 1fr; }
+  .ocr-key-controls { justify-content: flex-start; }
+}
+
+/* ------------------------------------------------------------------ 阿里云 OCR */
+.badge.ocr { background: var(--ocr-soft); color: var(--ocr); border: 1px solid var(--ocr-line); }
+.badge-action.ocr:hover { border-color: var(--ocr); color: var(--ocr); background: var(--ocr-hover); }
+
+/* 识别提醒视图下的建议条：自动建议、手动触发，不自动花钱 */
+.ocr-suggest {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--ocr-line-soft);
+  border-radius: 10px;
+  background: var(--ocr-panel);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.ocr-suggest-text b { color: var(--ocr); }
+
+.ocr-summary-list { display: flex; flex-direction: column; gap: 4px; }
+.ocr-summary-list.muted-list { margin-top: 10px; opacity: .75; }
+.ocr-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--paper);
+  font-size: 12.5px;
+  text-align: left;
+  font-family: inherit;
+  width: 100%;
+}
+button.ocr-summary-row { cursor: pointer; transition: border-color .12s, background .12s; }
+button.ocr-summary-row:hover { border-color: var(--primary); background: var(--primary-soft); }
+.ocr-summary-row .ocr-summary-icon { width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; flex: none; }
+.ocr-summary-row.ok .ocr-summary-icon { background: var(--pass-soft); color: var(--pass); }
+.ocr-summary-row.warn .ocr-summary-icon { background: var(--warn-soft); color: var(--warn); }
+.ocr-summary-row.err .ocr-summary-icon { background: var(--blocked-soft); color: var(--blocked); }
+.ocr-summary-row.muted .ocr-summary-icon { background: var(--paper-2); color: var(--ink-faint); }
+.ocr-summary-row.err .ocr-summary-icon,
+.ocr-summary-row.muted .ocr-summary-icon { width: 18px; height: 18px; }
+.ocr-summary-label { font-weight: 600; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ocr-summary-note { color: var(--ink-soft); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 详情页：阿里云识别折叠区 */
+.ocr-detail-body { display: flex; flex-direction: column; gap: 10px; }
+.ocr-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--ink-soft); }
+.ocr-detail-meta .sep { color: var(--ink-faint); }
+.ocr-detail-actions { display: flex; gap: 8px; margin-top: 2px; }
+.ocr-applied-log {
+  border: 1px solid var(--ocr-line-soft);
+  border-radius: 9px;
+  background: var(--ocr-panel);
+  overflow: hidden;
+}
+.ocr-applied-log > summary {
+  cursor: pointer;
+  padding: 8px 10px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.ocr-applied-log-body { display: flex; flex-direction: column; gap: 10px; padding: 0 10px 10px; }
+
+.ocr-diff-table { width: 100%; border-collapse: collapse; font-size: 12.5px; table-layout: fixed; }
+.ocr-diff-table th, .ocr-diff-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+.ocr-diff-table th { color: var(--ink-soft); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.ocr-diff-table td.num, .ocr-diff-table td.ocr-ocr-col { font-variant-numeric: tabular-nums; }
+.ocr-field-table .ocr-field-name { width: 15%; }
+.ocr-field-table .ocr-field-current, .ocr-field-table .ocr-field-cloud { width: 31%; }
+.ocr-field-table .ocr-field-action { width: 23%; }
+.ocr-field-table td { overflow-wrap: anywhere; }
+.ocr-field-table td:first-child { font-weight: 600; color: var(--ink-soft); overflow-wrap: normal; }
+.ocr-field-decision { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ocr-field-decision .btn { flex: none; min-width: 48px; white-space: nowrap; word-break: keep-all; }
+.ocr-status { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 6px; white-space: nowrap; }
+.ocr-status.same { background: var(--paper-2); color: var(--ink-faint); }
+.ocr-status.ocr_empty { background: var(--paper-2); color: var(--ink-faint); }
+.ocr-status.fill, .ocr-status.autofix { background: var(--pass-soft); color: var(--pass); }
+.ocr-status.local_preferred { background: var(--paper-2); color: var(--ink-soft); }
+.ocr-status.pending { background: var(--warn-soft); color: var(--warn); }
+
+.ocr-compare { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.ocr-compare > div { min-width: 0; padding: 10px 12px 4px; border: 1px solid var(--line-soft); border-radius: 9px; background: var(--paper); }
+.ocr-compare-title { font-size: 12.5px; font-weight: 700; color: var(--ink); margin-bottom: 7px; }
+.ocr-items-scroll { width: 100%; overflow-x: auto; }
+.ocr-items-table { width: 100%; min-width: 430px; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.ocr-items-table .ocr-item-name { width: 42%; }
+.ocr-items-table .ocr-item-spec { width: 18%; }
+.ocr-items-table .ocr-item-unit { width: 10%; }
+.ocr-items-table .ocr-item-qty { width: 12%; }
+.ocr-items-table .ocr-item-money { width: 18%; }
+.ocr-items-table th, .ocr-items-table td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+.ocr-items-table th { color: var(--ink-soft); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; word-break: keep-all; }
+.ocr-items-table td { overflow-wrap: anywhere; }
+.ocr-items-table td:nth-child(3), .ocr-items-table td:nth-child(4), .ocr-items-table td:nth-child(5) { white-space: nowrap; overflow-wrap: normal; }
+.ocr-items-table td.num { font-variant-numeric: tabular-nums; text-align: right; }
+.ocr-items-table td.ocr-cell-diff { color: var(--warn); font-weight: 700; background: var(--warn-soft); }
+
+/* 设置：密钥填写 */
+.ocr-key-controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.ocr-key-controls input {
+  width: 180px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  background: var(--panel-raised);
+  color: var(--ink);
+}
+.ocr-key-controls input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-ring); }
+.ocr-key-row { align-items: center; }
+
+@media (max-width: 980px) {
+  .ocr-compare { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  .ocr-field-table .ocr-field-name { width: 18%; }
+  .ocr-field-table .ocr-field-current, .ocr-field-table .ocr-field-cloud { width: 29%; }
+  .ocr-field-table .ocr-field-action { width: 24%; }
+  .ocr-field-decision { align-items: flex-start; flex-direction: column; gap: 4px; }
+}
+
+.payment-ai-settings [hidden] { display: none !important; }
+.payment-ai-settings.is-saving { cursor: progress; }
+.payment-ai-settings .link-btn { margin-left: 6px; }
+.payment-ai-settings .settings-row-control .link-btn { margin-left: 0; white-space: nowrap; }
+.payment-ai-settings .settings-input, .payment-ai-settings textarea {
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; font-family: inherit;
+  background: var(--panel-raised); color: var(--ink);
+}
+.payment-ai-settings .settings-input:focus, .payment-ai-settings textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-ring); }
+.payment-ai-settings .settings-input { width: 280px; }
+.payment-ai-settings .settings-input.narrow { width: 96px; }
+.payment-ai-settings .settings-row-control .select-field, .payment-ai-settings .settings-row-control .settings-select { width: 280px; }
+.payment-ai-key input { width: 180px; }
+.payment-ai-key { gap: 8px; }
+.payment-ai-settings .is-missing { color: var(--warn); }
+.payment-ai-cost { font-variant-numeric: tabular-nums; }
+.payment-ai-prices label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-soft); }
+.payment-ai-advanced { margin-top: 0; padding-bottom: 4px; }
+.payment-ai-advanced > summary + .settings-row { padding-top: 10px; }
+.payment-ai-prompt-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.payment-ai-prompt-head small { color: var(--ink-soft); font-size: 11px; font-weight: normal; }
+.payment-ai-settings textarea.payment-ai-prompt { min-height: 150px; font-size: 11.5px; line-height: 1.6; resize: vertical; }
+.payment-ai-requirements { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink-soft); }
+.payment-ai-requirements textarea { resize: vertical; min-height: 52px; line-height: 1.55; }
+.payment-ai-note { margin: 0; padding: 10px 0 2px; color: var(--ink-faint); font-size: 11.5px; line-height: 1.7; }
+.payment-ai-settings > .hint.warn { margin: 4px 0 8px; }
+@media (max-width: 720px) {
+  .payment-ai-settings .settings-row:not(.is-stacked) { flex-wrap: wrap; }
+  .payment-ai-settings .settings-row-control { flex: 1 1 100%; flex-wrap: wrap; }
+  .payment-ai-settings .settings-input, .payment-ai-settings .settings-row-control .select-field { width: 100%; }
+}
+
+/* 云识别弹窗：选项更紧凑，费用说明各跟各的选项 */
+.recognition-choice { padding: 8px 12px; }
+.recognition-choice b { font-size: 13px; }
+.cloud-estimate { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; padding: 8px 12px; border-radius: 8px; background: var(--paper-2); font-size: 12.5px; color: var(--ink-soft); line-height: 1.6; }
+.cloud-estimate[hidden] { display: none; }
+.cloud-estimate b { color: var(--ink); }
+.cloud-settings-line { font-size: 12px; color: var(--ink-faint); }
+
+/* 详情页「付款截图识别」区块 */
+.pay-ai-table td.num, .pay-ai-table th.num { text-align: right; white-space: nowrap; }
+.pay-ai-table td.pay-ai-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pay-ai-status { font-size: 11.5px; padding: 1px 6px; border-radius: 5px; background: var(--paper-2); color: var(--ink-soft); white-space: nowrap; }
+.pay-ai-status.recognized { background: var(--pass-soft); color: var(--pass); }
+.pay-ai-status.review, .pay-ai-status.unrecognized, .pay-ai-status.pending { background: var(--warn-soft); color: var(--warn); }
+.pay-ai-status.error { background: var(--blocked-soft); color: var(--blocked); }
+.pay-ai-compare { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 8px 0; font-size: 12.5px; color: var(--ink-soft); }
+.pay-ai-compare b { color: var(--ink); }
+.pay-ai-compare .mismatch { color: var(--warn); }
+.attachment-ai-amount { margin-left: 6px; font-size: 11.5px; color: var(--ink-soft); white-space: nowrap; }
+.attachment-ai-amount.warn { color: var(--warn); }
+.cloud-summary-title { margin: 12px 0 6px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.cloud-summary-title:first-child { margin-top: 0; }
+.entry-list.is-refreshing { opacity: .55; transition: opacity .12s; pointer-events: none; }
+.check-lines { padding-left: 26px; }
+.check-lines li + li { margin-top: 2px; }
+/* 详情里的逐条提醒：类别小标签 + 文字 + 核对按钮；已核对的灰显。 */
+.check-lines-block .check-lines { margin: 0; padding: 0; list-style: none; }
+.check-lines-block .check-lines li + li { margin-top: 5px; }
+.check-line { display: flex; align-items: baseline; gap: 8px; }
+.check-line-cat {
+  flex: 0 0 auto; font-size: 10.5px; font-weight: 700; padding: 0 6px; border-radius: 5px;
+  background: var(--panel-raised); color: var(--warn); border: 1px solid var(--warn-line);
+}
+.check-line-text { flex: 1 1 auto; min-width: 0; }
+.check-line .link-btn { flex: 0 0 auto; font-size: 11.5px; white-space: nowrap; }
+.check-line-state { flex: 0 0 auto; font-size: 11px; color: var(--ink-faint); }
+.check-line.reviewed { color: var(--ink-soft); }
+.check-line.reviewed .check-line-text { text-decoration: line-through; text-decoration-color: var(--line); }
+.check-line.reviewed .check-line-cat { color: var(--ink-faint); border-color: var(--line); }
+.check-review-all { margin-top: 8px; }
+/* 「识别提醒」视图的类别筛选，只在该视图出现。 */
+.check-category-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.check-category-bar.hidden { display: none; }
+.check-category-btn {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; font-size: 12px; font-weight: 600;
+  border: 1px solid var(--line-soft); border-radius: 7px; background: var(--paper-2); color: var(--ink-soft); cursor: pointer;
+}
+.check-category-btn span { font-family: var(--font-mono); font-size: 11px; color: var(--ink-faint); }
+.check-category-btn:hover { color: var(--ink); }
+.check-category-btn.active { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn); }
+.check-category-btn.active span { color: var(--warn); }
+.check-category-hint { margin-left: 4px; font-size: 11.5px; color: var(--ink-faint); }
+.check-category-divider { width: 1px; height: 16px; margin: 0 2px; background: var(--line); }
+.check-category-btn.reviewed.active { background: var(--pass-soft); border-color: var(--pass-line); color: var(--pass); }
+.check-category-btn.reviewed.active span { color: var(--pass); }
+/* 卡片上全部核对过的提醒：灰色小标记，点开可撤销。 */
+.badge-action.warning:hover { border-color: var(--warn-line); color: var(--warn); background: var(--warn-soft); }
+.badge.reviewed { background: var(--paper-2); color: var(--ink-faint); border: 1px solid var(--line-soft); font-weight: 600; }
+/* 卡片提醒弹层复用详情的提醒块，不再嵌套一层菜单外观。 */
+.entry-context-menu.check-menu {
+  width: 460px; min-width: 0; max-width: calc(100vw - 16px); padding: 0;
+  background: transparent; border: none; box-shadow: none;
+}
+.check-menu .check-lines-block { margin: 0; }
+.check-menu .check-line-text { overflow-wrap: anywhere; }
+.entry-context-menu.check-menu .link-btn {
+  width: auto; padding: 0; border-radius: 3px; color: var(--primary); font-weight: inherit;
+}

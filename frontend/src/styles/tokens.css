@@ -1,0 +1,240 @@
+/* tidoc 前端样式 — refined editorial / paper aesthetic. */
+
+:root {
+  /* Windows 上 Latin/数字先走 Segoe UI，中文回退雅黑；macOS 仍由系统字体接管。 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-zh-serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Consolas", monospace;
+
+  --paper: #f4f1ea;
+  --paper-2: #efeae0;
+  --panel: #fbf9f4;
+  --panel-raised: #ffffff;
+  --panel-glass: rgba(251, 249, 244, .85);
+  /* 抬头纯色底：以纸面为主，只保留少量色差。 */
+  --card-blue: #f4f5f6;
+  --card-green: #f2f7f1;
+  --card-amber: #fbf6ec;
+  --card-purple: #f7f3f5;
+  --card-teal: #f0f6f6;
+  --card-red: #fbf3ef;
+  --ink: #1a1d24;
+  --ink-soft: #5d6273;
+  --ink-faint: #9aa0ad;
+  --ink-on-color: #ffffff;
+  --line: #e2ddd2;
+  --line-soft: #ece8dd;
+  --line-hover: #cfd6e0;
+
+  --primary: #2b5fd1;
+  --primary-ink: #ffffff;
+  --primary-soft: #e7effc;
+  --primary-hover: #f5f8ff;
+  --primary-line: #a9c3f2;
+  --primary-line-soft: #c6d8f7;
+  --primary-ring: rgba(43, 95, 209, .12);
+  --primary-ring-strong: rgba(43, 95, 209, .32);
+  --primary-tint: rgba(43, 95, 209, .10);
+  --primary-tint-strong: rgba(43, 95, 209, .16);
+  --card-selected-wash: rgba(43, 95, 209, .10);
+  --primary-shadow: rgba(43, 95, 209, .25);
+  --selection-hover: rgba(255, 255, 255, .72);
+  --selection-divider: #cbd7e8;
+
+  --univ: #1f4ed8;
+  --univ-soft: #e3ecfc;
+  --univ-ink: #1a3f9e;
+  --univ-line: rgba(31, 78, 216, .18);
+  --found: #0f7d5e;
+  --found-soft: #def3eb;
+  --found-ink: #0a5a44;
+  --found-line: rgba(15, 125, 94, .18);
+  --purple: #7048a8;
+  --purple-soft: #eee6f8;
+  --purple-line: rgba(112, 72, 168, .2);
+  --teal: #1b7a78;
+  --teal-soft: #dcf1ef;
+  --teal-line: rgba(27, 122, 120, .2);
+
+  --warn: #965909;
+  --warn-soft: #fbf0d8;
+  --warn-line: #f0dcb0;
+  --blocked: #b3261e;
+  --blocked-soft: #fbe5e2;
+  --blocked-line: #e8b8b3;
+  --pass: #1f7a3c;
+  --pass-soft: #dff0e4;
+  --pass-line: #cde4d4;
+  --modified: #b25a14;
+  --modified-soft: #fbecd6;
+  --modified-line: #e7c392;
+
+  --canvas-warm: rgba(255, 248, 230, .85);
+  --canvas-cool: rgba(210, 224, 248, .32);
+  --canvas-grid: rgba(60, 50, 30, .012);
+  --modal-scrim: rgba(20, 18, 10, .5);
+  --neutral-chip: #e5e9f0;
+  --person-bg: #edf4f0;
+  --person-ink: #1f7a5b;
+  --person-line: rgba(31, 122, 91, .18);
+  --draft-bg: #eceae3;
+  --draft-ink: #6b7280;
+  --ocr: #4a63b8;
+  --ocr-soft: #eef2fb;
+  --ocr-hover: #e6ecfa;
+  --ocr-panel: #f3f6fd;
+  --ocr-line: rgba(74, 99, 184, .25);
+  --ocr-line-soft: rgba(74, 99, 184, .22);
+  --drag-surface: rgba(255, 255, 255, .96);
+  --scroll-thumb: rgba(91, 98, 112, .24);
+  --scroll-thumb-hover: rgba(91, 98, 112, .38);
+  --toast-bg: #1e2128;
+  --toast-working: #222834;
+  --toast-ok: #1b6d36;
+  --toast-error: #a9241c;
+  --toast-ink: #ffffff;
+  --toast-dot: #5b8def;
+
+  --tooltip-bg: #20232a;
+  --tooltip-ink: #f7f8fa;
+  --tooltip-border: rgba(255, 255, 255, .08);
+
+  --panel-chrome: #f7f4ed;
+  --surface-hover: rgba(26, 29, 36, .045);
+  --surface-active: rgba(26, 29, 36, .08);
+  --switch-track: #d5cfc2;
+  --switch-thumb: #ffffff;
+
+  --control-h-xs: 26px;
+  --control-h-sm: 28px;
+  --control-h: 34px;
+  --control-h-lg: 36px;
+
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius: 10px;
+  --radius-lg: 14px;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --dur-press: 120ms;
+  --dur-fast: 150ms;
+  --dur-ui: 190ms;
+  --dur-modal: 220ms;
+
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, .68);
+  --shadow-control: 0 1px 1px rgba(28, 24, 16, .045), 0 1px 2px rgba(28, 24, 16, .03);
+  --shadow-sm: 0 1px 2px rgba(30, 25, 10, .05);
+  --shadow: 0 1px 3px rgba(30, 25, 10, .06), 0 8px 24px rgba(30, 25, 10, .05);
+  --shadow-popover: 0 6px 20px -4px rgba(20, 16, 8, .13), 0 2px 6px -1px rgba(20, 16, 8, .06);
+  --shadow-lg: 0 14px 44px -6px rgba(20, 15, 5, .20), 0 4px 12px -2px rgba(20, 15, 5, .08);
+}
+
+:root[data-theme="dark"] {
+  /* 纯中性近黑（r=g=b，无蓝紫偏色）：画布最暗、面板逐级提亮；强调色用天蓝（色相约 210°），不用偏紫的薰衣草蓝。 */
+  --paper: #141414;
+  --paper-2: #1c1c1c;
+  --panel: #181818;
+  --panel-raised: #212121;
+  --panel-glass: rgba(24, 24, 24, .92);
+  --panel-chrome: #1b1b1b;
+  --surface-hover: rgba(255, 255, 255, .06);
+  --surface-active: rgba(255, 255, 255, .10);
+  --switch-track: #3a3a3a;
+  --switch-thumb: #f2f2f2;
+  /* 深色卡片底色：在中性 #1a1a1a 上叠克制色相，保持清晰区分同时不显沉重浑浊。 */
+  --card-blue: #18212c;
+  --card-green: #172420;
+  --card-amber: #262118;
+  --card-purple: #211c2b;
+  --card-teal: #162425;
+  --card-red: #2a1a1b;
+  --ink: #e6e6e6;
+  --ink-soft: #a6a6a6;
+  --ink-faint: #7b7b7b;
+  --ink-on-color: #f8f8f8;
+  --line: #303030;
+  --line-soft: #262626;
+  --line-hover: #484848;
+
+  --primary: #59a6f8;
+  --primary-ink: #0b1928;
+  --primary-soft: #172e45;
+  --primary-hover: #222b35;
+  --primary-line: #47739e;
+  --primary-line-soft: #395979;
+  --primary-ring: rgba(89, 166, 248, .22);
+  --primary-ring-strong: rgba(89, 166, 248, .38);
+  --primary-tint: rgba(89, 166, 248, .13);
+  --primary-tint-strong: rgba(89, 166, 248, .20);
+  --card-selected-wash: rgba(89, 166, 248, .13);
+  --primary-shadow: rgba(14, 36, 60, .55);
+  --selection-hover: rgba(255, 255, 255, .08);
+  --selection-divider: #3b5268;
+
+  --univ: #6ab2fb;
+  --univ-soft: #19334d;
+  --univ-ink: #afd6fd;
+  --univ-line: rgba(106, 178, 251, .28);
+  --found: #5bcaa0;
+  --found-soft: #173a31;
+  --found-ink: #9ae4c5;
+  --found-line: rgba(91, 202, 160, .26);
+  --purple: #c0a2f0;
+  --purple-soft: #2d2145;
+  --purple-line: rgba(192, 162, 240, .28);
+  --teal: #62cfc9;
+  --teal-soft: #163a38;
+  --teal-line: rgba(98, 207, 201, .26);
+
+  --warn: #efb35e;
+  --warn-soft: #3b2c19;
+  --warn-line: #6c512a;
+  --blocked: #ff8581;
+  --blocked-soft: #452426;
+  --blocked-line: #75403e;
+  --pass: #62cf8b;
+  --pass-soft: #1a2a22;
+  --pass-line: #2c463a;
+  --modified: #f0a35a;
+  --modified-soft: #3c2b1d;
+  --modified-line: #6e4f32;
+
+  --canvas-warm: rgba(128, 128, 128, .05);
+  --canvas-cool: rgba(70, 120, 180, .05);
+  --canvas-grid: rgba(255, 255, 255, .012);
+  --modal-scrim: rgba(0, 0, 0, .66);
+  --neutral-chip: #282828;
+  --person-bg: #19362d;
+  --person-ink: #80d8b4;
+  --person-line: rgba(128, 216, 180, .24);
+  --draft-bg: #282828;
+  --draft-ink: #aaaaaa;
+  --ocr: #89c7e6;
+  --ocr-soft: #203946;
+  --ocr-hover: #294b5b;
+  --ocr-panel: #1c313b;
+  --ocr-line: rgba(137, 199, 230, .30);
+  --ocr-line-soft: rgba(137, 199, 230, .24);
+  --drag-surface: rgba(33, 33, 33, .97);
+  --scroll-thumb: rgba(200, 200, 200, .26);
+  --scroll-thumb-hover: rgba(200, 200, 200, .4);
+  --toast-bg: #262626;
+  --toast-working: #2b2b2b;
+  --toast-ok: #236340;
+  --toast-error: #9c3836;
+  --toast-ink: #f8f8f8;
+  --toast-dot: #59a6f8;
+
+  --tooltip-bg: #2c2c2c;
+  --tooltip-ink: #f0f0f0;
+  --tooltip-border: rgba(255, 255, 255, .12);
+
+  --highlight-top: inset 0 1px 0 rgba(255, 255, 255, .055);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, .26);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .24);
+  --shadow: 0 2px 5px rgba(0, 0, 0, .28), 0 12px 30px rgba(0, 0, 0, .20);
+  --shadow-popover: 0 10px 30px -4px rgba(0, 0, 0, .50), 0 2px 8px rgba(0, 0, 0, .32);
+  --shadow-lg: 0 20px 56px -6px rgba(0, 0, 0, .62), 0 4px 14px rgba(0, 0, 0, .34);
+}

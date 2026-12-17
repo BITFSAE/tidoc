@@ -1,0 +1,215 @@
+/* ---------------------------------------------------------------- controls */
+button, select, input, textarea { font-family: inherit; font-size: 13px; }
+/* 基础控件样式使用 :where 保持零权重，避免覆盖上下文里的复合/紧凑输入框（如 .search / .adv-range / 表格内编辑）。 */
+:where(select, textarea, input:not([type="checkbox"]):not([type="radio"]):not([type="range"])) {
+  border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: var(--panel-raised); color: var(--ink); outline: none;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select) {
+  min-height: var(--control-h);
+}
+input::placeholder, textarea::placeholder { color: var(--ink-faint); opacity: 1; }
+select option { background: var(--panel-raised); color: var(--ink); }
+:where(select:focus, textarea:focus, input:not([type="checkbox"]):not([type="radio"]):focus) { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
+:where(input:not([type="checkbox"]):not([type="radio"]):hover:not(:disabled):not(:focus), textarea:hover:not(:disabled):not(:focus)) { border-color: var(--line-hover); }
+
+/* 统一原生复选框外观（使用 :where 保持零权重，避免覆盖专用复选框/开关；Windows 与 macOS 观感一致） */
+:where(input[type="checkbox"]) {
+  appearance: none; -webkit-appearance: none;
+  position: relative; display: inline-grid; place-items: center; flex: 0 0 auto;
+  width: 16px; height: 16px; min-height: 16px; margin: 0; padding: 0;
+  border: 1.5px solid var(--line-hover); border-radius: 5px;
+  background: var(--panel-raised); cursor: pointer; vertical-align: middle;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform var(--dur-press) var(--ease-out);
+}
+:where(input[type="checkbox"])::after {
+  content: ""; width: 9px; height: 7px; background: var(--primary-ink);
+  clip-path: polygon(10% 48%, 0% 59%, 38% 96%, 100% 18%, 88% 8%, 38% 74%);
+  transform: scale(0); transition: transform 130ms var(--ease-out);
+}
+:where(input[type="checkbox"]):hover:not(:disabled) { border-color: var(--primary-line); }
+:where(input[type="checkbox"]):active:not(:disabled) { transform: scale(0.92); }
+:where(input[type="checkbox"]):checked { border-color: var(--primary); background: var(--primary); }
+:where(input[type="checkbox"]):checked::after { transform: scale(1); }
+:where(input[type="checkbox"]):indeterminate { border-color: var(--primary); background: var(--primary); }
+:where(input[type="checkbox"]):indeterminate::after {
+  width: 8px; height: 2px; border-radius: 1px; clip-path: none; transform: scale(1);
+}
+:where(input[type="checkbox"]):focus-visible { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
+:where(input[type="checkbox"]):disabled { opacity: .48; cursor: default; }
+
+select:not([multiple]) {
+  appearance: none; -webkit-appearance: none; -moz-appearance: none;
+  padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23737b89' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px;
+  cursor: pointer;
+}
+select:not([multiple]):hover { border-color: var(--primary-line); }
+.chip-select select:not([multiple]), .chip-toggle select:not([multiple]) {
+  padding-right: 18px;
+  background-position: right 1px center;
+}
+.adv-field.is-filtered select:not([multiple]) {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23737b89' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+}
+.chip-select::after, .chip-toggle.sort-chip::after { display: none; }
+input[type="date"] { color: var(--ink-soft); }
+
+/* ------------------------------------------------ 自绘下拉（原生 select 的替身外观）
+   原生 select 仍在 DOM 里提供数据与 API，这里只画触发器与浮层列表。
+   浮层与右键菜单同族：--panel-raised 底 + --shadow-popover，风格跟应用其他浮层一致。 */
+.select-field { position: relative; display: inline-block; min-width: 0; }
+/* 包装盒不生成行内盒，原生控件仍在文档里但不可见；具体 display 由脚本按原生控件的
+   display 写入内联样式，行内 / 块级 / 网格三种上下文都能保持拆包前的排布。 */
+.select-field > select {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+  opacity: 0; visibility: hidden; pointer-events: none;
+}
+/* 块级上下文里触发器撑满包装盒；行内上下文收缩到内容宽度（display 由脚本按原生控件写入） */
+.select-field.is-block > .select-trigger { width: 100%; }
+.select-trigger {
+  display: inline-flex; align-items: center; justify-content: space-between; gap: 8px;
+  box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; min-height: var(--control-h);
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+  background: var(--panel-raised); color: var(--ink); font-family: inherit; font-size: 13px;
+  line-height: 1.35; text-align: left; cursor: pointer; box-shadow: var(--shadow-control);
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+}
+.select-trigger:hover:not(:disabled) { border-color: var(--line-hover); }
+.select-trigger:focus-visible { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
+.select-trigger:disabled { cursor: default; opacity: .58; box-shadow: none; }
+.select-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-chevron { flex: 0 0 auto; color: var(--ink-faint); transition: color var(--dur-fast) ease; }
+/* 展开只做轻微提示，不旋转箭头：箭头上下翻转在工具条里很吵 */
+.select-trigger[aria-expanded="true"] { border-color: var(--primary); }
+.select-trigger[aria-expanded="true"] .select-chevron { color: var(--primary); }
+
+/* 工具条 chip：外壳与激活态由 .chip-select 负责，触发器只留图标与文字。
+   触发器收缩到内容宽度，箭头才会紧贴文字，不会被 space-between 推到整块最右边。 */
+.chip-select .select-trigger, .chip-toggle .select-trigger {
+  width: auto; min-height: 0; flex: 0 1 auto; gap: 3px; border: 0; border-radius: 0;
+  padding: 0; background: transparent; box-shadow: none; font-size: 12px; font-weight: 500;
+}
+.chip-select .select-trigger:hover:not(:disabled), .chip-toggle .select-trigger:hover:not(:disabled) { border: 0; }
+.chip-split .select-trigger { min-height: calc(var(--control-h) - 2px); }
+.chip-select .select-trigger:focus-visible, .chip-toggle .select-trigger:focus-visible { box-shadow: none; }
+.chip-select .select-value, .chip-toggle .select-value { max-width: 124px; }
+.chip-select.is-filtered .select-trigger, .chip-toggle.is-filtered .select-trigger { color: var(--univ-ink); font-weight: 600; }
+.chip-toggle.sort-chip .select-trigger { padding-right: 2px; }
+.chip-select .select-chevron, .chip-toggle .select-chevron { margin-left: -2px; }
+
+/* 高级筛选面板的下拉沿用原有盒子尺寸 */
+.adv-field .select-trigger { min-width: 116px; height: var(--control-h); min-height: var(--control-h); padding: 0 11px; }
+/* 设置行：和原生 .settings-select 同一尺寸 */
+.settings-row .select-trigger { height: var(--control-h); min-height: var(--control-h); padding: 0 11px; }
+/* 详情头部报账人 */
+.detail-profile-select { padding: 6px 10px; }
+.adv-field.is-filtered .select-trigger {
+  background: var(--primary-soft); border-color: var(--primary-line); color: var(--univ-ink); font-weight: 600; box-shadow: none;
+}
+.adv-field.is-filtered .select-trigger:focus-visible { border-color: var(--primary-line); box-shadow: none; }
+
+/* 浮层列表 */
+.select-menu {
+  position: fixed; z-index: 400; min-width: 112px; max-height: 320px; overflow-y: auto; overscroll-behavior: contain;
+  padding: 5px; background: var(--panel-raised); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: var(--shadow-popover), var(--highlight-top);
+  transform-origin: var(--transform-origin, left top);
+  opacity: 0; transform: scale(0.96);
+  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+}
+.select-menu[data-state="open"] { opacity: 1; transform: scale(1); }
+.select-menu[hidden] { display: none; }
+.select-menu-option {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 7px 9px; border-radius: 7px; font-size: 13px; color: var(--ink); cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+.select-menu-option.is-active { background: var(--primary-soft); }
+/* 当前项用 --univ-ink 而不是 --primary：浅色底上 --primary 对比度只有约 4.9:1，
+   加粗后仍偏淡；--univ-ink 是同一色系里为文字准备的更深的那个。 */
+.select-menu-option.is-selected { color: var(--univ-ink); font-weight: 600; }
+.select-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.select-menu-check { flex: 0 0 14px; display: grid; place-items: center; color: var(--primary); }
+.select-menu-check svg { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  .select-menu, .select-menu.drop-up { transition: none; opacity: 1; transform: none; }
+}
+.btn {
+  border: 1px solid var(--line); background: var(--panel-raised); color: var(--ink);
+  min-height: var(--control-h); padding: 0 13px; border-radius: 8px; cursor: pointer; font-weight: 500;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  box-shadow: var(--shadow-control), var(--highlight-top);
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform var(--dur-press) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  :where(.btn:hover:not(:disabled)) { background: var(--paper-2); border-color: var(--line-hover); }
+}
+.btn:active:not(:disabled) { transform: scale(0.975); }
+.btn:focus-visible { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-ring); }
+.btn.primary {
+  background: var(--primary); color: var(--primary-ink); border-color: var(--primary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18), 0 1px 2px var(--primary-shadow);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--primary); border-color: var(--primary); }
+}
+.btn.ghost { background: transparent; border-color: var(--line); box-shadow: none; }
+@media (hover: hover) and (pointer: fine) {
+  .btn.ghost:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--line-hover); }
+}
+.btn.block { width: 100%; justify-content: center; }
+.recognition-choice-list { display: grid; gap: 8px; margin-bottom: 12px; }
+.recognition-choice {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--panel-raised); cursor: pointer;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
+}
+.recognition-choice:hover:not(.disabled) { border-color: var(--primary-line); background: var(--primary-hover); }
+.recognition-choice span { display: flex; flex-direction: column; gap: 2px; }
+.recognition-choice small { color: var(--ink-soft); font-size: 11.5px; }
+.recognition-choice.disabled { opacity: .55; cursor: default; }
+.btn.small { min-height: var(--control-h-sm); padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.btn.danger { color: var(--blocked); border-color: var(--blocked-line); box-shadow: none; }
+@media (hover: hover) and (pointer: fine) {
+  .btn.danger:hover:not(:disabled) { background: var(--blocked-soft); border-color: var(--blocked); }
+}
+.btn[disabled] { opacity: .52; cursor: not-allowed; box-shadow: none; }
+.btn.is-busy { cursor: progress; }
+.btn.icon-only { width: var(--control-h); height: var(--control-h); min-height: var(--control-h); padding: 0; justify-content: center; position: relative; }
+.theme-toggle .theme-icon { display: block; }
+.theme-toggle .theme-icon-sun { display: none; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-moon { display: none; }
+:root[data-theme="dark"] .theme-toggle .theme-icon-sun { display: block; }
+.theme-toggle:hover { color: var(--primary); }
+.update-action {
+  min-width: 34px; height: 34px; padding: 0 8px; justify-content: center; gap: 4px;
+  position: relative; color: var(--primary); border-color: var(--primary-line-soft) !important;
+  background: var(--primary-soft) !important; font-variant-numeric: tabular-nums;
+}
+.update-action:hover { border-color: var(--primary) !important; }
+.update-action svg { flex: 0 0 auto; }
+.update-action [data-update-percent] { display: none; min-width: 26px; font-size: 10.5px; font-weight: 750; }
+.update-action .update-action-restart { display: none; }
+.update-action.downloading [data-update-percent] { display: inline; }
+.update-action.ready { color: var(--pass); border-color: var(--pass-line) !important; background: var(--pass-soft) !important; }
+.update-action.ready .update-action-download { display: none; }
+.update-action.ready .update-action-restart { display: block; }
+.update-action.failed { color: var(--warn); border-color: var(--warn-line) !important; background: var(--warn-soft) !important; }
+.update-action.installing { opacity: .7; pointer-events: none; }
+.update-notice-dot {
+  display: none; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--modified); border: 1.5px solid var(--panel);
+}
+.btn.icon-only.has-update .update-notice-dot { display: block; }
+
+
+.link-btn { background: none; border: none; padding: 0; color: var(--primary); font-size: 12px; cursor: pointer; font-family: inherit; }
+.link-btn:hover { opacity: .78; }
+.link-btn.with-icon { display: inline-flex; align-items: center; gap: 5px; }
+.link-btn.with-icon svg { flex: 0 0 auto; }

@@ -1,3 +1,4 @@
+import './styles/index.css';
 import './ui-primitives';
 import './select';
 import {

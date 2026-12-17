@@ -1,0 +1,24 @@
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none !important; }
+  .app, .topbar, .toolbar, .entry-card, .modal-mask, .modal, .toast, .entry-context-menu, .select-menu, .fast-tooltip, .modal-loading-line, .switch-line input[type="checkbox"], .switch-line input[type="checkbox"]::after, details > summary::before {
+    animation: none !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+@media print {
+  :root, :root[data-theme="dark"] {
+    color-scheme: light !important;
+    --paper: #ffffff;
+    --paper-2: #f4f4f4;
+    --panel: #ffffff;
+    --panel-raised: #ffffff;
+    --ink: #000000;
+    --ink-soft: #333333;
+    --ink-faint: #666666;
+    --line: #cccccc;
+    --line-soft: #e3e3e3;
+  }
+  html, body { overflow: visible; background: #ffffff !important; color: #000000 !important; }
+  body { background-image: none !important; }
+}

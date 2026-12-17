@@ -6,7 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from tests.frontend_helper import FRONTEND_SRC, WEB_DIR, run_node_script
+from tests.frontend_helper import FRONTEND_SRC, WEB_DIR, read_styles_source, run_node_script
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = WEB_DIR
@@ -94,7 +94,7 @@ def test_ui_primitives_floating_flip_shift_origin_and_busy():
 
 
 def test_styles_avoid_shorthand_transition_all_and_define_core_tokens():
-    css = (WEB / "styles.css").read_text("utf-8")
+    css = read_styles_source()
     shorthand = re.findall(r"transition:\s*(?:all|\.?[0-9])", css)
     assert shorthand == [], f"Avoid `transition: all` or bare duration shorthand: {shorthand}"
     for token in ("--ease-out:", "--control-h:", "--shadow-control:", "--shadow-popover:", "--tooltip-bg:"):
@@ -106,6 +106,7 @@ def test_styles_avoid_shorthand_transition_all_and_define_core_tokens():
 
 def test_index_loads_ui_primitives_before_select_and_app():
     html = (WEB / "index.html").read_text("utf-8")
+    assert "dist/tidoc.css" in html
     assert "dist/tidoc.js" in html
     main_ts = (FRONTEND_SRC / "main.ts").read_text("utf-8")
-    assert main_ts.index("./ui-primitives") < main_ts.index("./select") < main_ts.index("./app")
+    assert main_ts.index("./styles/index.css") < main_ts.index("./ui-primitives") < main_ts.index("./select") < main_ts.index("./app")

@@ -1,0 +1,228 @@
+/* 条目标签 */
+.entry-tags { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 5px; }
+.entry-tag {
+  font-size: 10.5px; padding: 1px 8px; border-radius: 20px; font-weight: 600;
+  background: var(--paper-2); color: var(--ink-soft); border: 1px solid var(--line-soft);
+}
+.batch-entry-note { margin-top: 5px; max-width: 46ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--warn); font-size: 11.5px; display: flex; align-items: center; gap: 5px; }
+.badge.person { background: var(--person-bg); color: var(--person-ink); border-color: var(--person-line); }
+.badge-action {
+  border: 1px solid transparent; cursor: pointer; font: inherit; line-height: 1.2;
+  transition: border-color .12s, background .12s, color .12s;
+}
+.badge-action:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+
+/* ---------------------------------------------------------------- entry card */
+.entry-card {
+  position: relative;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center;
+  background: var(--tc-card, var(--panel));
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px 16px; cursor: pointer;
+  min-width: 0;
+  /* 卡片自己的宽度决定详情按钮写「详情」还是「打开详情」；用卡片作容器，按钮文字不会反过来撑宽查询。 */
+  container-type: inline-size; container-name: entrycard;
+}
+/* 长列表只排版和绘制视口附近的卡片；auto 会记住已渲染过的真实高度。
+   只在 Chromium（Windows 的 WebView2）上启用：macOS 的 WebKit 在卡片重新进入视口时有
+   已知的漏画缺陷（卡片外框在、内容整块空白），所以那里让每张卡片照常绘制。 */
+html[data-engine="blink"] .entry-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 136px;
+}
+html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { contain-intrinsic-size: auto 68px; }
+@media (hover: hover) and (pointer: fine) {
+  .entry-card:hover { box-shadow: var(--shadow-sm); border-color: var(--line-hover); }
+}
+.entry-card:focus { outline: none; }
+.entry-card:focus-visible, .entry-card.detail-return-focus:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow);
+}
+.entry-card.card-dragging { border-color: var(--primary); background: var(--primary-soft); }
+/* 选中：在抬头底色上叠一层淡淡的主色，边框换成柔和的主色线，左缘内侧多出一条短竖线。
+   竖线的有无是形状线索，不依赖底色差异；不加粗外框，与键盘焦点（外圈光晕）区分开。 */
+.entry-card.selected {
+  border-color: var(--primary-line);
+  background-image: linear-gradient(var(--card-selected-wash), var(--card-selected-wash));
+}
+.entry-card.selected:focus-visible, .entry-card.selected.detail-return-focus:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft), var(--shadow); }
+.entry-card.selected::before {
+  content: ""; position: absolute; left: 0; top: 13px; bottom: 13px; width: 3px;
+  border-radius: 0 3px 3px 0; background: var(--primary);
+}
+/* 抬头色点：在物资名称前，与名称垂直居中；未配置的抬头没有抬头色，退为灰点，没有抬头的留空位保持对齐。
+   圆点和名称包成一项一起换行，名称很长时圆点不会单独留在上一行。 */
+.entry-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.entry-title-dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--dot, var(--ink-faint));
+}
+.entry-title-dot.empty { background: none; }
+.entry-main { min-width: 0; }
+.entry-line1 { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.entry-seller {
+  font-weight: 600; font-size: 14.5px; color: var(--ink);
+  max-width: 56ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.entry-item-title {
+  font-weight: 700; font-size: 14px; color: var(--ink);
+  max-width: 48ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.entry-line2 {
+  margin-top: 5px; display: flex; gap: 12px; flex-wrap: wrap;
+  font-size: 11.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums;
+}
+.entry-line3 {
+  margin-top: 5px; display: flex; gap: 12px; align-items: center; min-width: 0;
+  font-size: 11.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums;
+}
+.entry-created { color: var(--ink-faint); white-space: nowrap; }
+.entry-created::before { content: "·"; margin-right: 10px; color: var(--line-hover); }
+.seller-muted { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-faint); }
+.entry-line2 .mono { font-family: var(--font-mono); font-size: 11.5px; }
+.notes-preview { color: var(--ink-soft); max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; min-width: 0; }
+.notes-preview.important { color: var(--ink-soft); }
+.notes-preview.muted { color: var(--ink-faint); }
+.notes-preview svg { color: var(--ink-faint); flex-shrink: 0; }
+.entry-right { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.entry-total { font-family: var(--font-sans); font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); letter-spacing: 0; }
+.entry-total.small { font-size: 16px; color: var(--ink-soft); }
+.entry-paid { font-size: 11px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.entry-paid b { color: var(--pass); }
+.entry-paid.diff b { color: var(--modified); }
+.entry-paid.diff span { margin-left: 5px; color: var(--ink-faint); font-size: 10px; }
+.entry-paid.muted { color: var(--ink-faint); font-style: italic; }
+.entry-detail-action { width: 100%; margin-top: 5px; }
+.entry-inline-actions { display: grid; grid-template-columns: repeat(2, minmax(42px, 1fr)); gap: 4px; }
+.entry-inline-actions > :first-child:nth-last-child(odd) { grid-column: 1 / -1; }
+.entry-inline-actions .entry-detail-action { width: auto; margin-top: 0; }
+.detail-label-short { display: none; }
+@container entrycard (max-width: 640px) {
+  .detail-label-full { display: none; }
+  .detail-label-short { display: inline; }
+}
+.entry-inline-actions button, .entry-detail-action {
+  border: 1px solid var(--line); background: var(--panel-raised); color: var(--ink-soft);
+  border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 500; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap;
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-press) var(--ease-out);
+}
+.entry-inline-actions button:active, .entry-detail-action:active { transform: scale(0.965); }
+.entry-inline-actions button.done {
+  border-color: var(--pass-line); background: var(--pass-soft); color: var(--pass); font-weight: 600;
+}
+.entry-inline-actions .action-state {
+  width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .35;
+}
+.entry-inline-actions button.done .action-state { opacity: .88; }
+.entry-inline-actions .payment-count {
+  color: var(--primary); background: var(--primary-tint); font-weight: 800;
+  line-height: 1.25; margin-left: -1px; padding: 0 3px; border-radius: 4px;
+}
+.entry-inline-actions button:hover .payment-count { background: var(--primary-tint-strong); }
+.entry-inline-actions .inspection-count {
+  color: var(--ink-soft); background: var(--paper-2); font-weight: 800;
+  line-height: 1.25; margin-left: -1px; padding: 0 3px; border-radius: 4px;
+}
+.entry-inline-actions .inspection-count + .inspection-count { margin-left: 1px; }
+.entry-inline-actions .inspection-count.warn { color: var(--warn); background: var(--warn-soft); }
+@media (hover: hover) and (pointer: fine) {
+  .entry-inline-actions button:hover, .entry-detail-action:hover { border-color: var(--primary-line); color: var(--primary); background: var(--primary-soft); }
+}
+.entry-context-menu {
+  position: fixed; z-index: 120; min-width: 196px; max-width: 268px; padding: 5px;
+  background: var(--panel-raised); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: var(--shadow-popover), var(--highlight-top);
+  transform-origin: var(--transform-origin, left top);
+  opacity: 0; transform: scale(0.96);
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+}
+.entry-context-menu[data-state="open"] { opacity: 1; transform: scale(1); }
+.entry-context-menu[data-keyboard="1"] { transition-duration: 0ms; }
+.entry-context-menu .menu-sep {
+  height: 1px; margin: 4px 6px; background: var(--line-soft);
+}
+.entry-context-menu button {
+  width: 100%; border: none; background: transparent; color: var(--ink);
+  text-align: left; padding: 7px 9px; border-radius: 7px; cursor: pointer; font-size: 12.5px; font-weight: 500;
+  display: flex; align-items: center; gap: 8px;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.entry-context-menu button > svg { flex: 0 0 auto; color: var(--ink-faint); transition: color var(--dur-fast) ease; }
+.entry-context-menu button > span:first-of-type { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entry-context-menu button:hover, .entry-context-menu button:focus-visible { background: var(--surface-hover); }
+.entry-context-menu button:hover > svg, .entry-context-menu button:focus-visible > svg { color: var(--ink-soft); }
+.entry-context-menu button:focus-visible { outline: 2px solid var(--primary-ring-strong); outline-offset: -2px; }
+.entry-context-menu button.danger { color: var(--blocked); }
+.entry-context-menu button.danger > svg { color: var(--blocked); opacity: .82; }
+.entry-context-menu button.danger:hover, .entry-context-menu button.danger:focus-visible { background: var(--blocked-soft); }
+.entry-context-menu button.is-disabled { opacity: .48; }
+.entry-context-menu button.with-keys { justify-content: space-between; gap: 10px; }
+.entry-context-menu kbd {
+  flex: 0 0 auto; font: 10.5px var(--font-mono); color: var(--ink-faint);
+  padding: 1px 5px; border-radius: 4px; background: var(--paper-2); border: 1px solid var(--line-soft);
+}
+
+/* 层级：弹窗遮罩 50+ < 通知 100 < 右键菜单 120 < 下拉列表 400 < 悬浮提示 500。
+   提示必须在最上面，否则下拉展开时它自己选项的提示会被列表盖住。 */
+.fast-tooltip {
+  position: fixed; z-index: 500; max-width: min(360px, calc(100vw - 16px));
+  padding: 5px 9px; border-radius: 7px; background: var(--tooltip-bg); color: var(--tooltip-ink);
+  border: 1px solid var(--tooltip-border);
+  font-size: 11.5px; line-height: 1.45; white-space: pre-line; pointer-events: none;
+  transform-origin: var(--transform-origin, center top);
+  opacity: 0; transform: scale(0.97);
+  transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out);
+  box-shadow: var(--shadow-popover);
+}
+.fast-tooltip.visible { opacity: 1; transform: scale(1); }
+.fast-tooltip[data-instant] { transition-duration: 0ms; }
+
+/* chips & badges */
+.title-chip { font-size: 10.5px; padding: 2px 9px; border-radius: 20px; font-weight: 700; letter-spacing: .03em; }
+.title-chip.univ { background: var(--univ-soft); color: var(--univ-ink); }
+.title-chip.found { background: var(--found-soft); color: var(--found-ink); }
+
+.badge { font-size: 10.5px; padding: 2px 9px; border-radius: 6px; font-weight: 700; letter-spacing: .02em; display: inline-flex; align-items: center; gap: 4px; }
+.badge svg { width: 11px; height: 11px; }
+.badge.pass { background: var(--pass-soft); color: var(--pass); }
+.badge.warning { background: var(--warn-soft); color: var(--warn); }
+.badge.blocked { background: var(--blocked-soft); color: var(--blocked); }
+.badge.batch {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 22ch;
+  background: var(--primary-soft); color: var(--primary);
+}
+.badge.batch .badge-batch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge.batch svg { flex-shrink: 0; }
+.badge.batch.empty { background: var(--paper-2); color: var(--ink-faint); font-weight: 600; }
+.badge.batch.empty:hover { background: var(--primary-soft); color: var(--primary); }
+.badge.batch.archived { background: var(--paper-2); color: var(--ink-faint); }
+.badge.batch.is-reimbursed .badge-reimb-ico { color: var(--pass); }
+.badge.status-draft { background: var(--draft-bg); color: var(--draft-ink); }
+.badge.status-partial { background: var(--warn-soft); color: var(--warn); }
+.badge.status-complete { background: var(--pass-soft); color: var(--pass); }
+.badge.modified { background: var(--modified-soft); color: var(--modified); border: 1px solid var(--modified-line); }
+.badge.dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+
+
+/* 抬头语义色：卡片淡色背景、分组标题共用；neutral 使用默认纸面。 */
+.title-blue { --tc:var(--univ); --tc-soft:var(--univ-soft); --tc-line:var(--univ-line); --tc-card:var(--card-blue); }
+.title-green { --tc:var(--found); --tc-soft:var(--found-soft); --tc-line:var(--found-line); --tc-card:var(--card-green); }
+.title-amber { --tc:var(--warn); --tc-soft:var(--warn-soft); --tc-line:var(--warn-line); --tc-card:var(--card-amber); }
+.title-purple { --tc:var(--purple); --tc-soft:var(--purple-soft); --tc-line:var(--purple-line); --tc-card:var(--card-purple); }
+.title-teal { --tc:var(--teal); --tc-soft:var(--teal-soft); --tc-line:var(--teal-line); --tc-card:var(--card-teal); }
+.title-red { --tc:var(--blocked); --tc-soft:var(--blocked-soft); --tc-line:var(--blocked-line); --tc-card:var(--card-red); }
+/* 色点单独取一组饱和、色相拉开的颜色：底色和文字色都偏淡偏近，不足以一眼分出六个抬头。 */
+.title-blue { --dot:#2563eb; }
+.title-green { --dot:#16a34a; }
+.title-amber { --dot:#f59e0b; }
+.title-purple { --dot:#9333ea; }
+.title-teal { --dot:#06b6d4; }
+.title-red { --dot:#ef4444; }
+:root[data-theme="dark"] .title-blue { --dot:#60a5fa; }
+:root[data-theme="dark"] .title-green { --dot:#4ade80; }
+:root[data-theme="dark"] .title-amber { --dot:#fbbf24; }
+:root[data-theme="dark"] .title-purple { --dot:#c084fc; }
+:root[data-theme="dark"] .title-teal { --dot:#22d3ee; }
+:root[data-theme="dark"] .title-red { --dot:#f87171; }

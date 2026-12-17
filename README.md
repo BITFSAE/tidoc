@@ -85,7 +85,7 @@ tidoc/            核心（pywebview + pypdf + Send2Trash + jsonschema + Pillow 
 ├─ adapter_tools/ 适配包命令行工具
 ├─ db/            SQLite、附件仓库、报账人、条目和批次
 ├─ services/      导入、汇总、绑定包、导出、打印适配和更新
-├─ web/           窗口入口、样式、图标与前端构建产物
+├─ web/           窗口入口、图标与前端构建产物
 ├─ api.py         PyWebView JS ↔ Python 桥
 └─ app.py         应用入口
 tidoc_print/      打印导出组件（可选，含 Word / PDF 重依赖）

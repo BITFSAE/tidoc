@@ -1,0 +1,45 @@
+/* 铁路信息沿用发票列表的同一套表面：开票日期、乘车日期和金额各自独立。 */
+.railway-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 10px; }
+.railway-filter-label { color: var(--ink-soft); font-size: 11px; font-weight: 600; }
+.railway-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; color: var(--ink-soft); font-size: 11px; }
+.railway-filter > span { white-space: nowrap; }
+.railway-filter .select-trigger { min-height: 30px; height: 30px; padding: 0 8px; font-size: 12px; min-width: 68px; max-width: 155px; }
+.railway-filter.is-filtered .select-trigger { background: var(--primary-soft); border-color: var(--primary-line); color: var(--univ-ink); }
+.railway-filter input { min-height: 30px; height: 30px; padding: 0 6px; font-size: 12px; }
+.railway-date-range input { width: 128px; }
+.railway-extra-filters { display: flex; align-items: center; }
+.railway-extra-filters input { width: 110px; }
+#railwayGroupControl { margin-left: auto; background: transparent; box-shadow: none; border-color: transparent; }
+#railwayGroupControl:focus-within { border-color: var(--primary); }
+.railway-kind { display: inline-flex; align-items: center; white-space: nowrap; font-size: 10px; font-weight: 600; color: var(--ink-soft); background: var(--paper-2); padding: 2px 6px; border-radius: 4px; }
+.railway-kind.is-refund { color: var(--ink); }
+.railway-card-facts { gap: 4px 10px; }
+.railway-card-facts > span { white-space: nowrap; }
+.railway-passenger { display: inline-flex; gap: 4px; min-width: 0; max-width: 100%; }
+.railway-passenger b { color: var(--ink); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.railway-number { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.railway-card-note { margin-top: 5px; min-width: 0; display: flex; }
+.railway-detail-summary { padding-bottom: 16px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.railway-detail-route { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.railway-detail-route h3 { margin: 0; font-size: 20px; font-weight: 650; line-height: 1.4; }
+.railway-detail-amount { display: grid; grid-template-columns: auto auto; align-items: center; gap: 10px; flex-shrink: 0; font-size: 12px; color: var(--ink-soft); }
+.railway-detail-amount [data-locked] { font-size: 22px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums; }
+.railway-detail-amount .locked-val { cursor: text; padding: 2px 4px; border-radius: 4px; }
+.railway-detail-amount .locked-val:hover { background: var(--surface-hover); }
+.railway-detail-amount .locked-input { display: none; width: 120px; }
+.railway-detail-amount .locked-editing .locked-val { display: none; }
+.railway-detail-amount .locked-editing .locked-input { display: block; }
+.railway-detail-facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 12px; color: var(--ink-soft); font-size: 12px; }
+.railway-detail-facts b { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.railway-fee-note { margin: 10px 0 0; font-size: 12px; color: var(--ink-soft); }
+@media (max-width: 760px) {
+  .railway-filters { gap: 6px 10px; }
+  .railway-filter-label { width: 100%; }
+  .railway-date-range { flex-wrap: wrap; }
+  .railway-detail-route { align-items: start; gap: 12px; }
+  .railway-detail-route h3 { font-size: 17px; }
+  .railway-detail-amount { grid-template-columns: auto; gap: 2px; text-align: right; }
+  .railway-detail-amount [data-locked] { font-size: 19px; }
+  .railway-detail-facts { gap: 7px 14px; }
+}
+.railway-owner { margin-bottom: 14px; }

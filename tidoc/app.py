@@ -89,12 +89,15 @@ def checked_web_entry() -> Path:
     index = web_dir() / "index.html"
     if not index.is_file():
         raise RuntimeError(f"missing frontend entrypoint: {index}")
+    hint = "请重新安装 Tidoc。" if getattr(sys, "frozen", False) else (
+        "请在仓库根目录运行 npm --prefix frontend ci 和 npm --prefix frontend run build。"
+    )
     bundle = index.parent / "dist" / "tidoc.js"
     if not bundle.is_file() or not bundle.stat().st_size:
-        hint = "请重新安装 Tidoc。" if getattr(sys, "frozen", False) else (
-            "请在仓库根目录运行 npm --prefix frontend ci 和 npm --prefix frontend run build。"
-        )
         raise RuntimeError(f"未找到前端脚本 {bundle}。{hint}")
+    css_bundle = index.parent / "dist" / "tidoc.css"
+    if not css_bundle.is_file() or not css_bundle.stat().st_size:
+        raise RuntimeError(f"未找到前端样式 {css_bundle}。{hint}")
     return index
 
 

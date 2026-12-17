@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -56,6 +57,19 @@ def app_workspace_files() -> list[Path]:
 def read_app_sources() -> str:
     """Concatenate raw TypeScript source of all workspace segments in app.ts export order."""
     return "\n".join(path.read_text("utf-8") for path in app_workspace_files())
+
+
+def style_files() -> list[Path]:
+    """Return frontend/src/styles/*.css paths in the exact @import order declared in index.css."""
+    styles_dir = FRONTEND_SRC / "styles"
+    index_css = (styles_dir / "index.css").read_text("utf-8")
+    imports = re.findall(r"@import\s+['\"]\.\/([^'\"]+)['\"]\s*;", index_css)
+    return [styles_dir / name for name in imports]
+
+
+def read_styles_source() -> str:
+    """Concatenate raw CSS source of all modules in frontend/src/styles/index.css order."""
+    return "\n".join(path.read_text("utf-8") for path in style_files())
 
 
 def transpile_ts_source(rel_path: str) -> str:

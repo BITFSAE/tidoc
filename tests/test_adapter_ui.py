@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 from tidoc.api import Api
-from tests.frontend_helper import FRONTEND_SRC, WEB_DIR, run_node_script
+from tests.frontend_helper import FRONTEND_SRC, WEB_DIR, read_styles_source, run_node_script
 
 ROOT=Path(__file__).resolve().parents[1]
 WEB=WEB_DIR
@@ -37,7 +37,7 @@ ctx.loadTsFile(path.join(FRONTEND_SRC, 'api.ts'));
 
 
 def test_hidden_rows_are_hidden_and_help_text_is_not_a_callout_box():
-    css=(WEB/'styles.css').read_text('utf-8')
+    css=read_styles_source()
     # .form-row 自带 display:flex，会盖过 hidden 属性；条件字段和账户类型联动都靠 hidden。
     assert '.form-row[hidden]' in css
     source=(FRONTEND_SRC/'schema-form.ts').read_text('utf-8')
@@ -95,7 +95,7 @@ def test_list_entries_expose_role_counts_for_custom_material_cards(api):
 
 
 def test_tooltips_stay_above_dropdown_menus_and_option_tips_only_show_when_truncated():
-    css=(WEB/'styles.css').read_text('utf-8')
+    css=read_styles_source()
     z=lambda selector:int(re.search(re.escape(selector)+r'\s*\{[^}]*?z-index:\s*(\d+)',css).group(1))
     assert z('.fast-tooltip')>z('.select-menu')>z('.entry-context-menu')
     select=(FRONTEND_SRC/'select.ts').read_text('utf-8')
@@ -305,7 +305,7 @@ console.log(JSON.stringify(A.diagnosticsMarkup(diagnostics)));
 
 
 def test_selected_cards_use_a_quiet_wash_not_a_heavy_ring():
-    css=(WEB/'styles.css').read_text('utf-8')
+    css=read_styles_source()
     selected=css.split('.entry-card.selected {',1)[1].split('}',1)[0]
     assert 'var(--card-selected-wash)' in selected and 'border-color: var(--primary-line);' in selected
     assert 'box-shadow' not in selected  # the old 2px outer ring
@@ -319,7 +319,7 @@ def test_selected_cards_use_a_quiet_wash_not_a_heavy_ring():
 
 
 def test_card_title_dot_has_distinct_colours_in_both_themes():
-    css=(WEB/'styles.css').read_text('utf-8')
+    css=read_styles_source()
     entry_card=(FRONTEND_SRC/'entries/EntryCard.vue').read_text('utf-8')
     colours=['blue','green','amber','purple','teal','red']
     light=[css.split(f'.title-{name} {{ --dot:',1)[1].split(';',1)[0] for name in colours]

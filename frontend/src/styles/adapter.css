@@ -1,0 +1,114 @@
+/* Adapter controls keep the existing dense work surface. */
+/* .form-row 自带 display:flex，会盖过 hidden 属性；条件字段与"仅在更新时出现"的行都靠 hidden 控制。 */
+.form-row[hidden], .settings-row[hidden] { display:none; }
+.form-row textarea { font-family:inherit; font-size:13px; line-height:1.55; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--panel-raised); color:var(--ink); outline:none; resize:vertical; transition:border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
+.form-row textarea:focus { border-color:var(--primary); box-shadow:0 0 0 3px var(--primary-ring); }
+.adapter-choice { display:flex; flex-direction:column; align-items:flex-start; gap:3px; width:100%; margin-top:10px; padding:12px 14px; text-align:left; }
+.adapter-choice b { font-size:14px; }
+.adapter-choice-about { font-size:12.5px; font-weight:400; color:var(--ink-soft); line-height:1.5; }
+.schema-form { display:grid; gap:10px; }
+.schema-form .form-row { margin:0; }
+.schema-form select[multiple] { min-height:100px; }
+.schema-errors { padding:12px; border:1px solid var(--danger, #ba4444); border-radius:8px; margin-bottom:12px; }
+.schema-errors a { display:block; color:inherit; text-decoration:underline; }
+.field-help { font-size:12px; line-height:1.5; color:var(--ink-soft); }
+.field-help:empty { display:none; }
+.field-error { color:var(--danger,#ba4444); font-size:12px; }
+.field-error:empty { display:none; }
+
+/* 报账方案管理页：沿用设置页的 settings-block / settings-row 语言。 */
+.scheme-page { gap:14px; }
+.scheme-summary { display:grid; gap:12px; padding:16px; }
+.scheme-summary-top { display:flex; align-items:flex-end; gap:12px; flex-wrap:wrap; }
+.scheme-picker { display:flex; flex-direction:column; gap:6px; flex:1 1 260px; min-width:0; }
+.scheme-picker > label { font-size:12px; font-weight:600; color:var(--ink-soft); }
+.scheme-desc { margin:0; font-size:12.5px; line-height:1.55; color:var(--ink-soft); }
+.modal-body > .scheme-desc { margin:0 0 12px; }
+.modal-body > .scheme-desc:last-child { margin-bottom:0; }
+.scheme-meta { display:flex; flex-wrap:wrap; gap:6px; }
+.scheme-chip { padding:2px 9px; border:1px solid var(--line-soft); border-radius:999px; background:var(--paper-2); color:var(--ink-soft); font-size:11.5px; line-height:1.6; white-space:nowrap; }
+.scheme-actions { display:flex; flex-wrap:wrap; gap:8px; padding-top:12px; border-top:1px solid var(--line-soft); }
+.scheme-actions .push-right { margin-left:auto; }
+.setting-flag { padding:1px 7px; border-radius:6px; background:var(--paper-2); color:var(--ink-soft); font-size:10.5px; font-weight:600; line-height:1.6; white-space:nowrap; }
+.setting-flag.is-changed { background:var(--primary-soft); color:var(--univ-ink); }
+.scheme-page .settings-row { position:relative; }
+.scheme-page .settings-row.is-dirty::before { content:""; position:absolute; left:-16px; top:10px; bottom:10px; width:3px; border-radius:2px; background:var(--primary); }
+.settings-row.is-stacked { flex-direction:column; align-items:stretch; gap:10px; }
+.settings-row-copy .link-btn { font-weight:500; }
+.settings-row.is-locked .settings-row-copy b { color:var(--ink-soft); }
+.settings-row-control { display:flex; flex:0 0 auto; align-items:center; gap:10px; }
+.settings-input { width:240px; max-width:100%; padding:7px 10px; border-radius:8px; font-size:13px; }
+.settings-input.wide { width:100%; }
+.settings-row-control .select-field, .settings-row-control .settings-select { min-width:180px; }
+.chip-group { display:flex; flex-wrap:wrap; gap:8px; }
+.chip-check { display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border:1px solid var(--line); border-radius:999px; background:var(--panel-raised); font-size:12.5px; cursor:pointer; transition:border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-press) var(--ease-out); }
+.chip-check:active:not(.is-disabled) { transform:scale(0.975); }
+.chip-check input { width:14px; height:14px; margin:0; padding:0; accent-color:var(--primary); }
+.chip-check.is-on { border-color:var(--primary-line); background:var(--primary-soft); color:var(--univ-ink); }
+.chip-check.is-disabled { opacity:.6; cursor:default; }
+.scheme-contents summary + * { margin-top:2px; }
+.scheme-contents-section { padding:8px 0 10px; border-top:1px solid var(--line-soft); }
+.scheme-contents-section:first-of-type { border-top:none; }
+.scheme-contents-section h4 { margin:0 0 6px; font-size:12px; font-weight:600; color:var(--ink-soft); }
+.scheme-contents-section ul { margin:0; padding:0; list-style:none; display:grid; gap:4px; font-size:12.5px; line-height:1.5; }
+.scheme-contents-section li span { color:var(--ink-soft); }
+.settings-list-empty { padding:14px 0; font-size:12.5px; color:var(--ink-soft); }
+.job-card.is-focus { border-color:var(--primary-line); box-shadow:0 0 0 3px var(--primary-ring); }
+.job-files { border-top:1px solid var(--line-soft); }
+.job-files .settings-row { padding:9px 0; }
+.job-files .settings-row-copy b { font-size:13px; font-weight:500; }
+.job-diagnostics { padding:8px 0 12px; display:grid; gap:8px; border-top:1px solid var(--line-soft); }
+.job-files:empty { display:none; }
+.job-card .settings-row-copy { flex:1 1 auto; }
+.job-card .settings-row-copy b { overflow-wrap:anywhere; }
+.modal-foot-note { margin-right:auto; align-self:center; font-size:12.5px; color:var(--ink-soft); }
+.modal-foot-note.is-dirty { color:var(--univ-ink); font-weight:600; }
+.adapter-entry .btn { margin:0 8px 8px 0; }
+.adapter-entry .scheme-desc { margin:4px 0 10px; }
+.adapter-entry .hint { margin:8px 0 0; }
+
+/* 原生 details 保留键盘交互；所有折叠标题共用固定尺寸与位置的三角箭头。 */
+details > summary {
+  display:flex; align-items:center; gap:8px; list-style:none; cursor:pointer;
+}
+details > summary::-webkit-details-marker { display:none; }
+details > summary::marker { content:""; }
+details > summary::before {
+  content:""; display:block; flex:0 0 12px; width:12px; height:12px;
+  background:var(--ink-soft); clip-path:polygon(20% 8%, 92% 50%, 20% 92%);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+details[open] > summary::before { transform:rotate(90deg); }
+details > summary:focus-visible { outline:2px solid var(--primary); outline-offset:3px; border-radius:4px; }
+details.settings-block { padding-top:0; padding-bottom:0; }
+.settings-block > summary { padding:12px 0; font-size:13px; line-height:1.4; }
+.schema-advanced > summary, .settings-advanced > summary { padding:8px 0; color:var(--ink-soft); font-size:12.5px; font-weight:600; }
+.release-guide > summary > span { flex:1; }
+.att-group-loose > summary .att-group-title { flex:1; }
+
+/* 收款列表与使用选择沿用设置行，以适合内容的宽度和间距排布。 */
+.payees-dialog { gap:10px; }
+.payees-dialog .settings-block-title { padding:10px 0 4px; }
+.payees-dialog .settings-row { padding:10px 0; }
+.payees-dialog .settings-row-copy { flex:1 1 auto; overflow-wrap:anywhere; }
+.payees-dialog .settings-row-control { max-width:55%; }
+.payees-dialog .settings-row-control .select-field { min-width:0; width:220px; max-width:100%; }
+
+/* 诊断按严重程度分组；重复问题只占一行，文件预览使用独立列表。 */
+.diagnostic-section { padding:10px 12px; border:1px solid var(--line-soft); border-radius:8px; background:var(--paper-2); color:var(--ink-soft); }
+.diagnostic-section + .diagnostic-section { margin-top:8px; }
+.diagnostic-section.is-warning { background:var(--warn-soft); border-color:var(--warn-line); color:var(--warn); }
+.diagnostic-section.is-blocked { background:var(--blocked-soft); border-color:var(--blocked-line); color:var(--blocked); }
+.diagnostic-title { display:block; font-size:12px; font-weight:600; }
+.diagnostic-list { margin:6px 0 0; padding:0 0 0 16px; font-size:12.5px; line-height:1.55; }
+.diagnostic-list li + li { margin-top:6px; }
+.diagnostic-list li { overflow-wrap:anywhere; }
+.diagnostic-list small { display:block; margin-top:2px; color:var(--ink-soft); font-size:12px; }
+
+@media (max-width: 640px) {
+  .payees-dialog .settings-row, .job-card .settings-row { flex-wrap: wrap; }
+  .payees-dialog .settings-row-control { flex:1 1 100%; max-width:100%; }
+  .payees-dialog .settings-row-control .select-field { width:100%; }
+  .job-card .settings-row-controls { flex-wrap:wrap; }
+  .job-card .settings-row-copy { flex-basis:100%; }
+}

@@ -14,7 +14,7 @@ DIST_BUNDLE = ROOT_DIR / "tidoc" / "web" / "dist" / "tidoc.js"
 
 
 def build_frontend(*, typecheck: bool = False, frontend_dir: Path = FRONTEND_DIR) -> Path:
-    """Build ``frontend/src/main.ts`` into ``tidoc/web/dist/tidoc.js``."""
+    """Build ``frontend/src/main.ts`` into ``tidoc/web/dist/tidoc.js`` and ``tidoc.css``."""
     package_json = frontend_dir / "package.json"
     entry_file = frontend_dir / "src" / "main.ts"
     if not package_json.is_file():
@@ -32,9 +32,13 @@ def build_frontend(*, typecheck: bool = False, frontend_dir: Path = FRONTEND_DIR
     if typecheck:
         subprocess.run([npm, "run", "typecheck"], cwd=frontend_dir, check=True)
     subprocess.run([npm, "run", "build"], cwd=frontend_dir, check=True)
-    dist_bundle = frontend_dir.parent / "tidoc" / "web" / "dist" / "tidoc.js"
-    if not dist_bundle.is_file():
+    dist_dir = frontend_dir.parent / "tidoc" / "web" / "dist"
+    dist_bundle = dist_dir / "tidoc.js"
+    dist_css = dist_dir / "tidoc.css"
+    if not dist_bundle.is_file() or not dist_bundle.stat().st_size:
         raise RuntimeError(f"frontend build did not emit {dist_bundle}")
+    if not dist_css.is_file() or not dist_css.stat().st_size:
+        raise RuntimeError(f"frontend build did not emit {dist_css}")
     return dist_bundle
 
 

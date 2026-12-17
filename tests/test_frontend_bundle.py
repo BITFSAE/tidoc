@@ -21,6 +21,12 @@ def test_missing_or_empty_bundle_fails_before_opening_window(tmp_path, monkeypat
     (tmp_path / "dist" / "tidoc.js").touch()
     with pytest.raises(RuntimeError, match="tidoc.js"):
         app.self_test()
+    (tmp_path / "dist" / "tidoc.js").write_text(";", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="tidoc.css"):
+        app.checked_web_entry()
+    (tmp_path / "dist" / "tidoc.css").touch()
+    with pytest.raises(RuntimeError, match="tidoc.css"):
+        app.self_test()
 
 
 def test_file_bundle_workflow(tmp_path, monkeypatch):

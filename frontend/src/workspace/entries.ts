@@ -2,80 +2,56 @@ import { createVNode, render } from 'vue';
 import { RailwayUI, type RailwayEntry } from '../railway-ui';
 import { AdapterUI } from '../adapter-ui';
 import type { ModalApi } from '../adapter/types';
-import { Api, type EntryDetail, type Profile, type ReimbursementStage } from '../api';
+import { Api, type EntryDetail, type Profile } from '../api';
 import { HubUI } from '../hub-ui';
-import type { TidocBatch, TidocEntry } from '../hub/types';
-import EntryEmptyState from '../entries/EntryEmptyState.vue';
+import type { TidocEntry } from '../hub/types';
 import EntryListView from '../entries/EntryListView.vue';
-import EntryStatsBar from '../entries/EntryStatsBar.vue';
 import type {
   ArchivedMatchBarModel,
   ArchivedSearchMatches,
   AttachmentCardAction,
-  CheckLine,
-  EntryAttachment,
   EntryCardAction,
   EntryCardBatchBadge,
   EntryCardCheckBadge,
   EntryCardHandlers,
   EntryCardItem,
   EntryCardViewModel,
-  EntryEmptyKind,
-  EntryEmptyStateViewModel,
   EntryGroupHandlers,
   EntryGroupViewModel,
   EntrySelectionGroup,
-  EntryStatsPersonModel,
-  EntryStatsViewModel,
-  MaterialRole,
   SortedCheckLine,
   WorkspaceBatch,
   WorkspaceEntry,
-  WorkspaceEntryBatch,
 } from '../entries/types';
 import { State } from './state';
 import {
+  $,
   entryCardNodes,
   entryCardOrder,
   entryCardPositions,
   entrySelectionGroups,
   collapsedEntryGroups,
-  $,
-  $$,
-  esc,
-  uiIcon,
   toast,
   taskProgress,
   TITLE_CLASS,
-  CHECK_LABEL,
-  CHECK_CATEGORIES,
-  CHECK_CATEGORY_LABEL,
-  VIEW_GROUP_BY_KEY,
-  VIEW_GROUP_BY_EXPLICIT_KEY,
-  VIEW_GROUP_BY_MODES,
-  historyFieldLabel,
   fmtMoney,
-  dateShort,
-  fmtCreatedMinute,
-  iconPencil,
-  iconNote,
 } from './common';
-import { syncHorizontalScrollers, persistViewPreference, setProfileChipHidden } from './startup';
-import {
-  ARCHIVED_BATCH_ID,
-  activeBatchId,
-  actualBatchId,
-  inArchivedShelf,
-  refreshEntries,
-} from './filters';
+import { activeBatchId, refreshEntries } from './filters';
 import { toggleSelect, selectEntryFromCard, syncVisibleSelectionState, selectAllVisible, clearEntrySelection } from './selection';
-import { loadBatches, focusBatch, openBatchReimbursementDialog, batchSharedInfo, openEntryBatchFlow, changeSelectionProfile } from './batches';
-import { quickPaidFlow, quickAddAttachment, inspectionCardBadge, onlineVerificationFlow, openEntryMenu, openCheckMenu } from './actions';
-import { clearAllFilters } from './events';
-import { openNewEntry } from './create';
+import { loadBatches, openEntryBatchFlow, changeSelectionProfile } from './batches';
+import { quickPaidFlow, quickAddAttachment, onlineVerificationFlow, openEntryMenu, openCheckMenu } from './actions';
 import { detailOpenSequence, openEntryDetail } from './detail';
 import { addDroppedMaterialFiles } from './drop';
 import { updateOcrSuggestBar } from './ocr';
+import { listEntryFromDetail, entryHasManualChanges } from './entryRules';
+import { jumpToArchivedMatches, buildArchivedMatchBarModel, updateListSummary, renderEmptyState } from './entrySummary';
+import { buildEntryCardModel } from './cardModel';
+
+export * from './entryRules';
+export * from './entrySummary';
+export * from './cardModel';
+export * from './reviewChecks';
+export * from './viewFilters';
 
 export type {
   ArchivedSearchMatches,
@@ -88,11 +64,6 @@ export type {
   WorkspaceBatch,
   WorkspaceEntry,
 };
-
-interface CheckCategoryCounts {
-  reviewed?: number;
-  [key: string]: number | undefined;
-}
 
 interface CachedEntryCard {
   signature: string;
@@ -116,10 +87,6 @@ const entryCardCache = new Map<string, CachedEntryCard>();
 const mountedGroupRecords = new Map<string, EntrySelectionGroup>();
 let mountedListHost: HTMLElement | null = null;
 let activeListProps: EntryListViewProps | null = null;
-
-function isMountableHost(node: unknown): node is HTMLElement {
-  return !!node && typeof (node as HTMLElement).appendChild === 'function' && typeof (node as HTMLElement).nodeType === 'number';
-}
 
 const groupHandlers: EntryGroupHandlers = {
   onSelectGroup(group: EntrySelectionGroup): void {
@@ -242,232 +209,6 @@ export function renderEntries(): void {
     if (restoreDetailFocus) restoreEntryDetailFocus(restoreFocusId, false);
     else focusEntryCard(restoreFocusId, false);
   }
-}
-
-export const REIMB_STAGE_LABELS: Record<string, string> = {
-  organizing: '整理中',
-  reimbursed: '已报销',
-};
-
-export const REIMB_HISTORY_STAGE_LABELS: Record<string, string> = {
-  organizing: '整理中',
-  submitted_finance: '已交财务',
-  reimbursed: '已报销',
-};
-
-export function batchReimbStage(batch?: { reimbursement_stage?: string } | null): ReimbursementStage {
-  return batch?.reimbursement_stage === 'reimbursed' ? 'reimbursed' : 'organizing';
-}
-
-export function isBatchReimbursed(batch?: { reimbursement_stage?: string } | null): boolean {
-  return batchReimbStage(batch) === 'reimbursed';
-}
-
-export function entryReimbursedBatch(entry?: WorkspaceEntry | TidocEntry | null): WorkspaceBatch | WorkspaceEntryBatch | null {
-  if (!entry) return null;
-  const entries: WorkspaceEntry[] = State.entries;
-  const batchesCache: WorkspaceBatch[] = State.batches || [];
-  const currentBatch = State.currentBatch as WorkspaceBatch | null;
-  const batches = (Array.isArray(entry.batches)
-    ? entry.batches
-    : (entries.find((item) => item.id === entry.id)?.batches || null)) as WorkspaceEntryBatch[] | null;
-  if (Array.isArray(batches)) {
-    for (const b of batches) {
-      if (!b?.id) continue;
-      const cached = batchesCache.find((item) => item.id === b.id);
-      if (b.reimbursement_stage === 'reimbursed' || (cached && isBatchReimbursed(cached))) {
-        return {
-          ...(cached || {}),
-          ...b,
-          reimbursement_stage: 'reimbursed',
-          reimbursement_date: b.reimbursement_date || cached?.reimbursement_date || '',
-          reimbursement_note: b.reimbursement_note || cached?.reimbursement_note || '',
-        };
-      }
-    }
-    return null;
-  }
-  const batchId = entry.batch_id || '';
-  if (batchId) {
-    const cached = (currentBatch?.id === batchId ? currentBatch : null)
-      || batchesCache.find((item) => item.id === batchId);
-    if (cached && isBatchReimbursed(cached)) return cached;
-  }
-  return null;
-}
-
-export function isEntryReimbursed(entry?: WorkspaceEntry | TidocEntry | null): boolean {
-  return !!entryReimbursedBatch(entry);
-}
-
-export function selectionHasReimbursed(ids?: string[] | null): boolean {
-  const entries: WorkspaceEntry[] = State.entries || [];
-  const scopeEntries: WorkspaceEntry[] = (State.hubScopeEntries as WorkspaceEntry[] | null) || [];
-  return (ids || []).some((id) => {
-    const entry = entries.find((item) => item.id === id)
-      || scopeEntries.find((item) => item.id === id);
-    return entry ? isEntryReimbursed(entry) : false;
-  });
-}
-
-function jumpToArchivedMatches(mode: 'keep' | 'clear'): void {
-  State.selected.clear();
-  State.lastSelectedId = null;
-  if (mode === 'clear') resetNonBatchFilters({ keepKeyword: true });
-  focusBatch(ARCHIVED_BATCH_ID);
-}
-
-function buildArchivedMatchBarModel(
-  matches: ArchivedSearchMatches | null | undefined,
-  { inEmpty = false }: { inEmpty?: boolean } = {},
-): ArchivedMatchBarModel | null {
-  if (!matches || inArchivedShelf()) return null;
-  const kw = (matches.keyword || (State.keyword || '')).trim();
-  if (!kw) return null;
-  const withFilters = Number(matches.matched_with_filters || 0);
-  const keywordOnly = Number(matches.matched_keyword_only || 0);
-  if (withFilters <= 0 && keywordOnly <= 0) return null;
-  return {
-    inEmpty,
-    mode: withFilters > 0 ? 'keep' : 'clear',
-    count: withFilters > 0 ? withFilters : keywordOnly,
-    keyword: kw,
-  };
-}
-
-function buildEntryStatsModel(): EntryStatsViewModel {
-  const entries: WorkspaceEntry[] = State.entries;
-  const batches: WorkspaceBatch[] = State.batches;
-  const currentBatch = State.currentBatch as WorkspaceBatch | null;
-  let sum = 0;
-  let paidSum = 0;
-  let modifiedCount = 0;
-  entries.forEach((entry) => {
-    sum += Math.round((Number(entry.total) || 0) * 100);
-    const paid = Number(entry.fields?.paid_amount?.current);
-    paidSum += isNaN(paid) ? 0 : Math.round(paid * 100);
-    if (entryHasManualChanges(entry)) modifiedCount++;
-  });
-  const activeBatch = actualBatchId();
-  const batch = activeBatch ? (currentBatch || batches.find((item) => item.id === activeBatch) || null) : null;
-  const batchStage = batchReimbStage(batch);
-  const batchReimbursed = batchStage === 'reimbursed';
-  const batchDatePart = batchReimbursed && batch?.reimbursement_date ? ` · ${batch.reimbursement_date}` : '';
-  let batchTitle = '';
-  if (batch) {
-    const shared = typeof HubUI !== 'undefined' && HubUI.isConnected()
-      ? HubUI.batchInfo(batch as unknown as TidocBatch)
-      : null;
-    const tipParts = batchReimbursed
-      ? ['整批已报销（点击查看或撤回）']
-      : ['点击标为已报销或查看记录'];
-    if (batchReimbursed && batch.reimbursement_date) tipParts.push(`日期 ${batch.reimbursement_date}`);
-    if (batchReimbursed && batch.reimbursement_note) tipParts.push(batch.reimbursement_note);
-    if (shared?.state === 'error') tipParts.push('最近同步失败，显示上次已同步进度');
-    if (shared?.reimbursement_needs_upgrade) tipParts.push('当前服务端较旧，未支持共享进度同步');
-    batchTitle = tipParts.join(' · ');
-  }
-  const refundFees = typeof RailwayUI !== 'undefined' ? RailwayUI.feeTotal(entries as unknown as RailwayEntry[]) : 0;
-  const byPersonRows = batch?.stats?.by_person || [];
-  const profileValue = State.profileFilter || '';
-  const byPerson: EntryStatsPersonModel[] = byPersonRows.map((person) => {
-    const active = profileValue === person.profile_id;
-    const duplicate = byPersonRows.some((other) => other !== person && other.name === person.name);
-    const label = duplicate && person.reviewer ? `${person.name} · ${person.reviewer}` : person.name;
-    return {
-      profileId: person.profile_id,
-      label,
-      count: person.count,
-      totalText: fmtMoney(person.total),
-      incomplete: person.incomplete || 0,
-      active,
-    };
-  });
-  return {
-    batch,
-    batchStage,
-    batchReimbursed,
-    batchDatePart,
-    batchTitle,
-    checkCircleIconHtml: uiIcon('checkCircle', 12),
-    noteIconHtml: iconNote(11),
-    entryCount: entries.length,
-    totalText: fmtMoney(sum / 100),
-    paidSum,
-    paidText: fmtMoney(paidSum / 100),
-    modifiedCount,
-    refundFees,
-    refundFeesText: fmtMoney(refundFees),
-    batchNote: batch?.note || '',
-    byPerson,
-  };
-}
-
-export function updateListSummary(): void {
-  const model = buildEntryStatsModel();
-  const stats = $('#stats') as HTMLElement | null;
-  if (isMountableHost(stats)) {
-    render(
-      createVNode(EntryStatsBar, {
-        model,
-        onOpenReimbursement: (batch: WorkspaceBatch) => {
-          void openBatchReimbursementDialog(batch as Parameters<typeof openBatchReimbursementDialog>[0]);
-        },
-        onToggleProfile: (profileId: string) => {
-          void toggleStatsProfile(profileId);
-        },
-      }),
-      stats,
-    );
-  }
-  if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
-  syncHorizontalScrollers();
-}
-
-export function toggleStatsProfile(profileId: string): Promise<void> {
-  State.profileFilter = State.profileFilter === profileId ? '' : profileId;
-  syncFilterControlStates();
-  return refreshEntries();
-}
-
-// 附件归属的方案材料角色；内置类型的角色标识与附件类型一致。
-export function attachmentRoleId(attachment: Pick<EntryAttachment, 'role_id' | 'type'>): string {
-  return attachment.role_id || (['invoice_pdf', 'invoice_xml'].includes(attachment.type) ? 'invoice' : attachment.type);
-}
-
-// 条目冻结的方案里的材料角色；旧数据没有方案时返回 null。
-export function entryMaterialRole(entry: Pick<WorkspaceEntry, 'material_roles'>, roleId: string): MaterialRole | null {
-  return (entry.material_roles || []).find((role) => role.id === roleId) || null;
-}
-
-// 方案可关闭发票查验入口；关闭后"查验"只负责补充查验单 PDF。
-export function verificationVisible(entry?: Pick<WorkspaceEntry, 'verification_visible'> | null): boolean {
-  if (entry && typeof entry.verification_visible === 'boolean') return entry.verification_visible;
-  return AdapterUI.settings()['assist.verification_visible'] !== false;
-}
-
-export function listEntryFromDetail(entry: EntryDetail | WorkspaceEntry): WorkspaceEntry {
-  const fields = entry.fields || {};
-  const attachmentTypes: Record<string, number> = {};
-  const roleCounts: Record<string, number> = {};
-  (entry.attachments || []).forEach((attachment) => {
-    attachmentTypes[attachment.type] = (attachmentTypes[attachment.type] || 0) + 1;
-    if (attachment.role_definition_revision_id && attachment.role_definition_revision_id !== entry.scheme_revision_id) return;
-    const role = attachmentRoleId(attachment);
-    roleCounts[role] = (roleCounts[role] || 0) + 1;
-  });
-  return {
-    ...entry,
-    role_counts: roleCounts,
-    fields,
-    modified_fields: entry.modified_fields || [],
-    attachment_count: Object.values(attachmentTypes).reduce((sum, count) => sum + count, 0),
-    attachment_types: attachmentTypes,
-    has_invoice: !!(attachmentTypes.invoice_pdf || attachmentTypes.invoice_xml),
-    has_payment: !!attachmentTypes.payment_screenshot,
-    has_physical: !!attachmentTypes.physical_image,
-    has_inspection: !!attachmentTypes.inspection_pdf,
-  };
 }
 
 export async function refreshEntryCard(
@@ -645,153 +386,6 @@ export async function reopenEntryDetail(
   await openEntryDetail(entryId, detail, { replaceModal: modalRef });
 }
 
-function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
-  const railway = typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e as unknown as RailwayEntry);
-  const titleMap = TITLE_CLASS as Record<string, string>;
-  const tcls = titleMap[e.title || ''] || '';
-  const selectedSet = State.selected;
-  const selected = selectedSet.has(e.id);
-  const fields = e.fields || {};
-  const notesCur = fields.notes ? (fields.notes.current || '') : '';
-  const actualCur = fields.actual_item_name ? (fields.actual_item_name.current || '') : '';
-  const paidCur = fields.paid_amount ? String(fields.paid_amount.current ?? '') : '';
-  const paidDiff = entryHasPaidDifference(e);
-  const hasManualChanges = entryHasManualChanges(e);
-  const modifiedTooltip = hasManualChanges ? entryModifiedTooltip(e) : '';
-
-  const profiles = State.profiles as Profile[];
-  const profileById = State.profileById as Record<string, Profile | undefined>;
-  const filterProfileVal = State.profileFilter || '';
-  const ownerProfile = (profiles.length > 1 && !filterProfileVal) ? profileById[e.profile_id || ''] : undefined;
-  const owner = ownerProfile
-    ? {
-      id: e.profile_id || '',
-      name: ownerProfile.name,
-      tooltip: ownerProfile.reviewer ? `审核人：${ownerProfile.reviewer} · 点击编辑` : '点击编辑报账人',
-    }
-    : null;
-
-  const reimbLocked = isEntryReimbursed(e);
-  const focusedBatchId = actualBatchId();
-  const allBatches = e.batches || [];
-  const cachedBatches: WorkspaceBatch[] = State.batches || [];
-  const otherBatches = allBatches.filter((batch) => batch.id !== focusedBatchId);
-  const batchBadges: EntryCardBatchBadge[] = otherBatches.map((batch) => {
-    const shared = !!batchSharedInfo(batch);
-    const cachedBatch = cachedBatches.find((item) => item.id === batch.id);
-    const reimbursed = batch.reimbursement_stage === 'reimbursed' || (!!cachedBatch && isBatchReimbursed(cachedBatch));
-    const reimbDate = batch.reimbursement_date || cachedBatch?.reimbursement_date || '';
-    const labelPrefix = `${batch.archived ? '已归档' : ''}${shared ? '共享批次' : '报账批次'}`;
-    const tooltip = reimbursed
-      ? `已报销批次：${batch.name}${reimbDate ? `（${reimbDate}）` : ''}`
-      : `${labelPrefix}：${batch.name}`;
-    return {
-      id: batch.id,
-      name: batch.name,
-      archived: !!batch.archived,
-      shared,
-      reimbursed,
-      tooltip,
-      sharedIcon: shared ? uiIcon('cloud', 11) : '',
-      reimbIcon: reimbursed ? uiIcon('checkCircle', 11, 'badge-reimb-ico') : '',
-    };
-  });
-
-  const itemTitle = actualCur || (e.items && e.items[0] && (e.items[0].actual_name || e.items[0].name)) || '未填物资名称';
-  const currentBatch = State.currentBatch as WorkspaceBatch | null;
-  const batchNote = currentBatch?.entry_notes?.[e.id] || '';
-
-  const hasRoles = !!e.material_roles?.length;
-  const quickRole = (roleId: string): boolean => {
-    if (!hasRoles) return true;
-    const role = entryMaterialRole(e, roleId);
-    return !!role && role.presentation !== 'hidden' && !!role.quick_action;
-  };
-  const roleRequired = (roleId: string): boolean => {
-    const role = entryMaterialRole(e, roleId);
-    if (!role) return false;
-    return typeof role.required === 'boolean'
-      ? role.required
-      : ((role.min_count || 0) > 0 || (e.diagnostics || []).some((d) => ['MATERIAL_REQUIRED', 'RULE_MATERIAL_REQUIRED'].includes(d.code || '') && d.target === roleId));
-  };
-  const paidRequired = typeof e.paid_required === 'boolean'
-    ? e.paid_required
-    : (e.diagnostics || []).some((d) => d.code === 'RULE_FIELD_REQUIRED' && ['entry.paid_amount', 'invoice.paid_amount'].includes(d.target || ''));
-  const physicalRole = entryMaterialRole(e, 'physical_image');
-  const materialReqs = State.materialRequirements as Record<string, boolean | undefined>;
-  const showPhysicalAction = hasRoles
-    ? !!physicalRole && physicalRole.presentation !== 'hidden'
-      && (!!e.has_physical || !!physicalRole.quick_action || (typeof physicalRole.required === 'boolean' ? physicalRole.required : (physicalRole.min_count || 0) > 0))
-    : !!(materialReqs.physical_image || e.has_physical);
-
-  const paymentCount = Number(e.attachment_types?.payment_screenshot || 0);
-  const onlineVerify = verificationVisible(e) && !railway;
-  const inspectionBadge = inspectionCardBadge(e);
-  const inspectTooltip = (inspectionBadge.tip ? `${inspectionBadge.tip}。` : '') + (onlineVerify
-    ? (e.has_inspection ? '左键重新查验或补充；右键打开已有查验单' : '打开官网查验并自动归档 PDF')
-    : (e.has_inspection ? '左键补充查验单 PDF；右键打开已有查验单' : '添加查验单 PDF'));
-
-  return {
-    id: e.id,
-    railway,
-    railwayEntry: e as unknown as RailwayEntry,
-    titleClass: tcls,
-    selected,
-    ariaLabel: `${itemCardLabel(e)}，${e.title ? `${e.title}，` : ''}${fmtMoney(e.total)}`,
-    titleTooltip: entryTitleTooltip(e),
-    showTitleDot: State.groupBy !== 'title' && !State.activeTitle,
-    hasTitle: !!e.title,
-    itemTitle,
-    owner,
-    hasBatches: allBatches.length > 0,
-    batchBadges,
-    hubBadgeHtml: typeof HubUI !== 'undefined' && typeof HubUI.badgeHtml === 'function'
-      ? HubUI.badgeHtml(e as unknown as TidocEntry)
-      : '',
-    checkBadge: entryCheckBadgeData(e),
-    hasManualChanges,
-    modifiedTooltip,
-    ocrPending: !!e.ocr_pending,
-    sellerText: e.seller || '未识别销售方',
-    sellerTooltip: e.seller || '',
-    invoiceNoText: e.invoice_no || '无发票号',
-    invoiceDateText: dateShort(e.invoice_date || ''),
-    createdAtText: State.showCreatedAt && e.created_at ? fmtCreatedMinute(e.created_at) : '',
-    notesCur,
-    tags: Array.isArray(e.tags) ? e.tags : [],
-    batchNote,
-    hubCardNoteHtml: typeof HubUI !== 'undefined' && typeof HubUI.cardNoteHtml === 'function'
-      ? HubUI.cardNoteHtml(e as unknown as TidocEntry)
-      : '',
-    totalText: String(fmtMoney(e.total)),
-    paidDiff,
-    paidCur,
-    paidText: String(fmtMoney(paidCur)),
-    reimbLocked,
-    hasInvoice: !!e.has_invoice,
-    invoiceTooltip: e.has_invoice ? '左键补充发票 PDF；右键打开已有材料' : '添加发票 PDF',
-    showPaidAction: !railway || paidRequired || paidDiff,
-    paidTooltip: paidCur ? '已填写实付金额；点击修改' : '填写实付金额',
-    showPayAction: quickRole('payment_screenshot') && (!railway || roleRequired('payment_screenshot') || !!e.has_payment),
-    hasPayment: !!e.has_payment,
-    paymentCount,
-    payTooltip: e.has_payment ? `已有 ${paymentCount} 张付款截图；左键继续添加，右键打开最近一张` : '添加付款截图',
-    showInspectAction: quickRole('inspection_pdf') && (!railway || roleRequired('inspection_pdf') || !!e.has_inspection),
-    hasInspection: !!e.has_inspection,
-    inspectTooltip,
-    inspectionBadgeHtml: inspectionBadge.html || '',
-    onlineVerify,
-    adapterActionsHtml: AdapterUI.cardActions(e as unknown as Parameters<typeof AdapterUI.cardActions>[0]),
-    showPhysicalAction,
-    hasPhysical: !!e.has_physical,
-    physicalTooltip: e.has_physical ? '左键继续添加实物图；右键打开已有实物图' : '添加实物图',
-    showHubApprove: typeof HubUI !== 'undefined' && typeof HubUI.canQuickApprove === 'function' && HubUI.canQuickApprove(e as unknown as TidocEntry),
-    showHubReturn: typeof HubUI !== 'undefined' && typeof HubUI.canQuickReturn === 'function' && HubUI.canQuickReturn(e as unknown as TidocEntry),
-    pencilIconHtml: iconPencil(11),
-    noteIconHtml: iconNote(12),
-  };
-}
-
 function bindCardInnerElements(
   card: HTMLElement,
   right: HTMLElement,
@@ -942,26 +536,6 @@ function buildEntryCardItem(e: WorkspaceEntry): EntryCardItem {
   };
 }
 
-// 卡片的抬头提示；不在方案抬头列表里时注明（工具栏筛选也有对应的提示点）。
-export function entryTitleTooltip(entry: Pick<WorkspaceEntry, 'title' | 'title_profile'>): string {
-  const name = entry.title || '';
-  if (!name) return '抬头：未填写';
-  const titleProfiles = State.titleProfiles as Array<{ name?: string }>;
-  const configured = !!entry.title_profile || titleProfiles.some((title) => title.name === name);
-  return configured ? `抬头：${name}` : `抬头：${name}（方案里没有这个抬头）`;
-}
-
-export function itemCardLabel(entry: WorkspaceEntry): string {
-  if (typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(entry as unknown as RailwayEntry)) {
-    const rail = entry as unknown as RailwayEntry;
-    return `${RailwayUI.route(rail)}，乘车人 ${RailwayUI.facts(rail).passenger_name || '未识别'}，发票号 ${entry.invoice_no || '无'}`;
-  }
-  const fields = entry.fields || {};
-  const actual = fields.actual_item_name?.current;
-  const item = actual || entry.items?.[0]?.actual_name || entry.items?.[0]?.name || '未填物资名称';
-  return `${item}，${entry.seller || '未识别销售方'}，发票号 ${entry.invoice_no || '无'}`;
-}
-
 export function entryCards(): HTMLElement[] {
   const cardOrder = entryCardOrder;
   const groupMap = entrySelectionGroups;
@@ -1073,144 +647,6 @@ export function handleEntryCardKeydown(ev: KeyboardEvent, entry: WorkspaceEntry)
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect();
     openEntryMenu(rect.left + 24, rect.top + 24, entry, { keyboard: true });
   }
-}
-
-export function sameMoney(a: unknown, b: unknown): boolean {
-  const x = Number(a);
-  const y = Number(b);
-  if (!isFinite(x) || !isFinite(y)) return String(a || '') === String(b || '');
-  return Math.round(x * 100) === Math.round(y * 100);
-}
-
-export function entryHasPaidDifference(entry?: WorkspaceEntry | null): boolean {
-  const paid = entry?.fields?.paid_amount?.current;
-  return !!String(paid ?? '').trim() && !sameMoney(paid, entry?.total);
-}
-
-export function entryHasManualChanges(entry?: WorkspaceEntry | null): boolean {
-  return !!entry?.modified_fields?.length;
-}
-
-// 识别提醒在库里用「；」分隔；显示时逐条分行，去掉类别标记。条目上的提醒由后端拆好（check_lines），
-// 这里只给导入预览这类还没落库的校验结果用。
-export function checkMessageLines(message: unknown): string[] {
-  return String(message || '').split('；').map((part) => part.trim()).filter(Boolean)
-    .map((part) => part.replace(/^\[(?:发票金额|发票信息|抬头税号|付款截图识别|查验单)\]\s*/, ''));
-}
-
-function entryCheckBadgeData(e: WorkspaceEntry): EntryCardCheckBadge | null {
-  if (!e.check_status || e.check_status === 'pass') return null;
-  const lines = e.check_lines || [];
-  const checkCategoryLabel = CHECK_CATEGORY_LABEL as Record<string, string | undefined>;
-  if (e.check_status === 'warning') {
-    const open = e.check_open || [];
-    if (!open.length) return null;
-    const describe = (line: CheckLine) => `${checkCategoryLabel[line.category] || '其他'}：${line.text}`;
-    const labelOf = (id: string) => (id === 'other' ? '识别提醒' : (checkCategoryLabel[id] || '识别提醒'));
-    const label = open.length === 1 ? labelOf(open[0]) : `${labelOf(open[0])}等 ${open.length} 类`;
-    const pending = lines.filter((line) => !line.reviewed).map(describe);
-    const tooltip = ['识别提醒', ...pending, lines.length ? '点击逐条核对' : ''].filter(Boolean).join('\n');
-    return { kind: 'warning', status: 'warning', label, tooltip };
-  }
-  const checkLabelMap = CHECK_LABEL as Record<string, string | undefined>;
-  const tooltip = lines.map((line) => line.text).join('\n');
-  return {
-    kind: 'other',
-    status: e.check_status,
-    label: checkLabelMap[e.check_status] || '',
-    tooltip,
-  };
-}
-
-// 卡片上的校验标记：识别提醒写出类别，点开可逐条核对；全部核对过后不占卡片视觉。
-// 严重问题照旧，只显示不可点。
-export function entryCheckBadge(e: WorkspaceEntry): string {
-  const badge = entryCheckBadgeData(e);
-  if (!badge) return '';
-  if (badge.kind === 'warning') {
-    return `<button type="button" class="badge warning badge-action" data-card-check data-tooltip="${esc(badge.tooltip)}">${esc(badge.label)}</button>`;
-  }
-  return `<span class="badge ${esc(badge.status)}"${badge.tooltip ? ` data-tooltip="${esc(badge.tooltip)}"` : ''}>${esc(badge.label)}</span>`;
-}
-
-// 待核对的按类别排在前面，已核对的排在后面；index 是在 check_lines 里的原位置。
-export function sortedCheckLines(e: WorkspaceEntry): SortedCheckLine[] {
-  const order: Record<string, number> = Object.fromEntries(CHECK_CATEGORIES.map(([id], index) => [id, index]));
-  return (e.check_lines || [])
-    .map((line, index) => ({ ...line, index }))
-    .sort((a, b) => (Number(a.reviewed) - Number(b.reviewed)) || ((order[a.category] ?? 99) - (order[b.category] ?? 99)) || (a.index - b.index));
-}
-
-// 详情里的逐条提醒：待核对的在前，已核对的灰显在后，可撤销。严重问题的条目不能逐条核对。
-export function checkLinesHtml(e: WorkspaceEntry): string {
-  const lines = sortedCheckLines(e);
-  if (!lines.length) return '';
-  const checkCategoryLabel = CHECK_CATEGORY_LABEL as Record<string, string | undefined>;
-  const reviewable = e.check_status === 'warning' && !isEntryReimbursed(e);
-  const pending = lines.filter((line) => !line.reviewed);
-  const rows = lines.map((line) => `
-    <li class="check-line${line.reviewed ? ' reviewed' : ''}">
-      <span class="check-line-cat">${esc(checkCategoryLabel[line.category] || '其他')}</span>
-      <span class="check-line-text">${esc(line.text)}</span>
-      ${reviewable ? (line.reviewed
-        ? `<span class="check-line-state">已核对</span><button type="button" class="link-btn" data-check-review="${line.index}" data-reviewed="0">撤销</button>`
-        : `<button type="button" class="link-btn" data-check-review="${line.index}" data-reviewed="1" title="核对过、没有问题时点这里，这条提醒不再列入「识别提醒」">标为已核对</button>`) : ''}
-    </li>`).join('');
-  const all = reviewable && pending.length > 1
-    ? '<button type="button" class="link-btn check-review-all" data-check-review-all>全部标为已核对</button>' : '';
-  return `<div class="hint warn compact-hint check-lines-block"><ul class="check-lines">${rows}</ul>${all}</div>`;
-}
-
-// 详情里核对或撤销提醒：就地刷新提醒块和标题标记，不重开详情，便于连续核对几条。
-export function bindCheckLineActions(body: HTMLElement, entryId: string, lines: CheckLine[]): void {
-  const run = async (texts: string[], reviewed: boolean) => {
-    try {
-      const detail = await Api.reviewCheckLines(entryId, texts, reviewed, State.currentProfileId || undefined);
-      const block = body.querySelector('[data-check-block]') as HTMLElement | null;
-      if (block) block.innerHTML = checkLinesHtml(detail);
-      const badge = body.querySelector('[data-detail-check-badge]') as HTMLElement | null;
-      if (badge) badge.innerHTML = detailCheckBadge(detail);
-      bindCheckLineActions(body, entryId, detail.check_lines || []);
-      await syncEntryAfterChange(entryId, { affectsStatus: true }, detail);
-    } catch (err) {
-      toast((err as Error).message, 'err');
-    }
-  };
-  const block = body.querySelector('[data-check-block]');
-  if (!block) return;
-  block.querySelectorAll<HTMLButtonElement>('[data-check-review]').forEach((button) => {
-    button.onclick = () => {
-      const line = lines[Number(button.dataset.checkReview)];
-      if (line) void run([line.text], button.dataset.reviewed === '1');
-    };
-  });
-  const all = block.querySelector('[data-check-review-all]') as HTMLButtonElement | null;
-  if (all) all.onclick = () => void run(lines.filter((line) => !line.reviewed).map((line) => line.text), true);
-}
-
-export function detailCheckBadge(e: WorkspaceEntry): string {
-  if (!e.check_status || e.check_status === 'pass') return '';
-  if (e.check_status === 'warning' && !(e.check_open || []).length) return '';
-  const checkLabelMap = CHECK_LABEL as Record<string, string | undefined>;
-  return `<span class="badge ${esc(e.check_status)}">${checkLabelMap[e.check_status] || ''}</span>`;
-}
-
-export function entryModifiedTooltip(entry?: WorkspaceEntry | null): string {
-  const fields = entry?.fields || {};
-  const changes: string[] = [];
-  for (const key of entry?.modified_fields || []) {
-    const row = fields[key];
-    const label = historyFieldLabel(key);
-    if (row) {
-      const before = key === 'paid_amount' ? fmtMoney(row.origin) : String(row.origin || '空');
-      const after = key === 'paid_amount' ? fmtMoney(row.current) : String(row.current || '空');
-      changes.push(`${label}：“${before}”→“${after}”`);
-    } else {
-      const current = entry?.[key as keyof WorkspaceEntry];
-      changes.push(current && typeof current !== 'object' ? `${label}人工修改，当前为“${String(current)}”` : `${label}人工修改`);
-    }
-  }
-  return changes.length ? `已修改：${changes.join('\n')}` : '当前保留人工修改结果，详情中可查看修改记录';
 }
 
 export function toggleEntryGroup(group: EntrySelectionGroup): void {
@@ -1327,182 +763,4 @@ function buildEntryGroupViewModels(entries: WorkspaceEntry[]): EntryGroupViewMod
     const cardItems = groupEntries.map((entry) => buildEntryCardItem(entry));
     return createEntryGroupViewModel(key, contentId, groupEntries, cardItems);
   });
-}
-
-function buildEmptyStateModel(): EntryEmptyStateViewModel {
-  const hasFilter = hasAnyFilter();
-  const hasNonBatchFilter = hasNonBatchFilters();
-  const batches: WorkspaceBatch[] = State.batches;
-  const hasArchivedEntries = batches.some((batch) => batch.archived && (batch.stats?.count || 0) > 0);
-  const checkCategoryCounts = State.checkCategoryCounts as CheckCategoryCounts | null;
-  const archivedMatch = buildArchivedMatchBarModel(State.archivedSearchMatches as ArchivedSearchMatches | null, { inEmpty: true });
-
-  if (inArchivedShelf()) {
-    if (hasNonBatchFilter) {
-      return {
-        kind: 'archived-filtered',
-        title: '没有匹配的条目',
-        subtitle: '清掉一些筛选，或换个关键词、抬头。',
-        actionLabel: '清空筛选',
-        archivedMatch,
-      };
-    }
-    return {
-      kind: 'archived-empty',
-      title: '还没有归档条目',
-      subtitle: '批次归档后，其中的条目会放在这里。',
-      actionLabel: '返回在办',
-      archivedMatch,
-    };
-  }
-  if (!hasFilter && hasArchivedEntries) {
-    return {
-      kind: 'active-all-archived',
-      title: '在办没有条目',
-      subtitle: '当前要处理的条目都已完成批次并归档；可到「已归档」查看或恢复。',
-      actionLabel: '查看已归档',
-      archivedMatch,
-    };
-  }
-  if (State.quickView === 'warning' && !State.checkCategory && checkCategoryCounts?.reviewed) {
-    return {
-      kind: 'warning-all-reviewed',
-      title: '提醒都已核对',
-      subtitle: '核对过的条目在「已核对」里，可以随时撤销。',
-      actionLabel: '查看已核对',
-      archivedMatch,
-    };
-  }
-  if (hasFilter) {
-    return {
-      kind: 'filtered-empty',
-      title: '没有匹配的条目',
-      subtitle: '清掉一些筛选，或换个关键词、抬头。',
-      actionLabel: '清空筛选',
-      archivedMatch,
-    };
-  }
-  return {
-    kind: 'initial-empty',
-    title: '还没有报账条目',
-    subtitle: '上传一张发票，开始整理报账凭证。',
-    actionLabel: '新建第一条',
-    archivedMatch,
-  };
-}
-
-function handleEmptyStateAction(kind: EntryEmptyKind): void {
-  if (kind === 'archived-filtered' || kind === 'filtered-empty') clearAllFilters();
-  else if (kind === 'archived-empty') focusBatch('');
-  else if (kind === 'active-all-archived') focusBatch(ARCHIVED_BATCH_ID);
-  else if (kind === 'warning-all-reviewed') void setQuickView('warning', 'reviewed');
-  else openNewEntry();
-}
-
-export function renderEmptyState(): void {
-  const emptyBox = $('#emptyState') as HTMLElement | null;
-  if (!isMountableHost(emptyBox)) return;
-  const model = buildEmptyStateModel();
-  render(
-    createVNode(EntryEmptyState, {
-      model,
-      onAction: handleEmptyStateAction,
-      onJumpArchived: jumpToArchivedMatches,
-    }),
-    emptyBox,
-  );
-}
-
-export function syncGroupingControls(): void {
-  const labels: Record<string, string> = { title: '抬头', profile: '报账人', tag: '标签' };
-  ($$('[data-group-by]') as HTMLElement[]).forEach((button) => {
-    const mode = button.dataset.groupBy || '';
-    const active = State.groupBy === mode;
-    const action = `${active ? '取消' : ''}按${labels[mode] || mode}分组`;
-    button.setAttribute('aria-pressed', String(active));
-    button.setAttribute('aria-label', action);
-    button.dataset.tooltip = `点击${action}；右侧下拉框用于筛选`;
-  });
-}
-
-export function setEntryGrouping(mode: string, { persist = true }: { persist?: boolean } = {}): void {
-  if (!VIEW_GROUP_BY_MODES.includes(mode)) return;
-  State.groupBy = mode;
-  // 只有用户自己切换分组时才算显式选择，之后不再被默认规则覆盖。
-  if (persist) {
-    State.groupByExplicit = true;
-    persistViewPreference(VIEW_GROUP_BY_KEY, mode);
-    persistViewPreference(VIEW_GROUP_BY_EXPLICIT_KEY, '1');
-  }
-  syncGroupingControls();
-  if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
-  // 只按报账人分组时即使只有一个报账人也保留筛选下拉，方便直接取消该分组。
-  setProfileChipHidden(State.profiles);
-  renderEntries();
-}
-
-export function toggleEntryGrouping(mode: string): void {
-  setEntryGrouping(State.groupBy === mode ? 'none' : mode);
-}
-
-// 自绘下拉和铁路条件使用原生 select，分组、可见性与筛选状态独立。
-export function syncFilterControlStates(): void {
-  const fields = {
-    filterTitle: State.activeTitle, filterProfile: State.profileFilter,
-    filterTag: State.tagFilter, filterHubReview: State.reviewFilter,
-  };
-  for (const [id, value] of Object.entries(fields)) {
-    document.getElementById(id)?.closest('.chip-select')?.classList.toggle('is-filtered', !!value);
-  }
-  syncGroupingControls();
-  if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
-  const clearButton = $('#clearFilters') as HTMLButtonElement | null;
-  if (clearButton) clearButton.disabled = !hasAnyFilter();
-}
-
-export function hasNonBatchFilters(): boolean {
-  return !!(
-    State.checkFilter || State.profileFilter || State.activeTitle || State.keyword ||
-    State.amountMin || State.amountMax || State.dateFrom || State.dateTo || State.reviewFilter ||
-    State.tagFilter || State.notesFilter || State.paymentCountFilter ||
-    State.quickView !== 'all' || (typeof RailwayUI !== 'undefined' && RailwayUI.active())
-  );
-}
-
-export function hasAnyFilter(): boolean {
-  return !!State.batchFilter || hasNonBatchFilters();
-}
-
-export function resetNonBatchFilters({ keepKeyword = false }: { keepKeyword?: boolean } = {}): void {
-  if (!keepKeyword) State.keyword = '';
-  State.checkFilter = State.profileFilter = State.activeTitle = State.reviewFilter = '';
-  State.amountMin = State.amountMax = State.dateFrom = State.dateTo = '';
-  State.quickView = 'all';
-  State.checkCategory = '';
-  State.tagFilter = State.notesFilter = State.paymentCountFilter = '';
-  if (typeof RailwayUI !== 'undefined') {
-    const type = $('#filterInvoiceType') as HTMLSelectElement | null;
-    if (type) type.value = '';
-    RailwayUI.clearConditions();
-  }
-}
-
-export function setHubReviewFilter(reviewState = ''): Promise<void> {
-  State.reviewFilter = reviewState.trim();
-  if (State.quickView === 'hub_needs_fix' || State.quickView === 'hub_updated') State.quickView = 'all';
-  syncFilterControlStates();
-  if (typeof HubUI !== 'undefined') HubUI.renderBatchBar();
-  return refreshEntries();
-}
-
-export function setQuickView(v = 'all', checkCategory = ''): Promise<void> {
-  State.quickView = v || 'all';
-  State.checkCategory = State.quickView === 'warning' ? checkCategory : '';
-  if (State.quickView === 'warning') State.checkFilter = '';
-  if (State.quickView === 'hub_needs_fix') State.reviewFilter = 'needs_fix';
-  else if (State.quickView === 'hub_updated') State.reviewFilter = 'updated';
-  else if (State.quickView === 'all' && ['needs_fix', 'updated'].includes(State.reviewFilter)) State.reviewFilter = '';
-  syncFilterControlStates();
-  if (typeof HubUI !== 'undefined') HubUI.renderBatchBar();
-  return refreshEntries();
 }

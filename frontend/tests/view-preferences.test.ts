@@ -1,8 +1,10 @@
+import { nextTick } from 'vue';
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
 import App from '@/App.vue';
 import { RailwayUI } from '@/railway-ui';
 import { batchState, filterState, profileState } from '@/workspace/state';
+import { currentFilters, dateRangeOf, SORT_DEFAULT_DIR } from '@/workspace/filters';
 import { setEntryGrouping } from '@/workspace/viewFilters';
 import { validateRestoredBatchFilter } from '@/workspace/batches';
 import { flushViewPreferences, loadViewPreferences, loadProfiles } from '@/workspace/startup';
@@ -25,6 +27,27 @@ describe('重新打开工作区', () => {
       list_profiles: () => [...profiles],
       railway_filter_options: () => ({ has_railway: false }),
     });
+  });
+
+  it('排序方向和按钮说明随字段变化，日期范围按本机日历计算', async () => {
+    const { host } = mountComponent(App, {}, document.getElementById('app')!);
+    const button = host.querySelector('#sortDirBtn')!;
+    filterState.sortField = 'seller';
+    filterState.sortDir = SORT_DEFAULT_DIR.seller;
+    await nextTick();
+    assert.equal(currentFilters().sort, 'seller');
+    assert.equal(currentFilters().sort_dir, 'asc');
+    assert.equal(button.getAttribute('aria-label'), '按名称正序');
+    filterState.sortField = 'amount';
+    await nextTick();
+    assert.equal(currentFilters().sort_dir, 'asc');
+    assert.equal(button.getAttribute('aria-label'), '从低到高');
+    filterState.sortField = 'updated';
+    assert.equal(currentFilters().sort, 'updated');
+    const today = new Date(2026, 0, 15);
+    assert.deepEqual(dateRangeOf('this_month', today), ['2026-01-01', '2026-01-31']);
+    assert.deepEqual(dateRangeOf('last_month', today), ['2025-12-01', '2025-12-31']);
+    assert.deepEqual(dateRangeOf('this_year', today), ['2026-01-01', '2026-12-31']);
   });
 
   it('报账人数跨过两人时切换默认分组，不覆盖偏好', async () => {

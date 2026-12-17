@@ -46,6 +46,11 @@ export interface BindleExportOptions {
   [key: string]: unknown;
 }
 
+export interface ExportFileResult {
+  path: string;
+  count: number;
+}
+
 export type BindleImportAction = 'new' | 'merge' | 'conflict' | 'unchanged';
 export type InvoiceRecognitionState =
   | 'older'

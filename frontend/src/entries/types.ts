@@ -1,4 +1,5 @@
 import type {
+  ArchivedSearchMatches as ApiArchivedSearchMatches,
   Batch,
   BatchStats,
   CheckLine,
@@ -13,10 +14,12 @@ import type {
   EntryItem,
   EntryStatus,
   HubEntryLink,
+  InspectionInfo,
   MaterialRole,
   Profile,
   RailwayMetadata,
   ReimbursementStage,
+  TitleProfile,
 } from '../api';
 import type { RailwayEntry } from '../railway-ui';
 
@@ -35,30 +38,17 @@ export type {
   EntryItem,
   EntryStatus,
   HubEntryLink,
+  InspectionInfo,
   MaterialRole,
   Profile,
   RailwayMetadata,
   ReimbursementStage,
+  TitleProfile,
 };
 
-export interface InspectionInfo {
-  files?: number;
-  count?: number | null;
-  count_scope?: string;
-  checked_at?: string;
-  invoice_no?: string;
-  [key: string]: unknown;
-}
-
-export type WorkspaceBatch = Partial<Batch> & {
+export type WorkspaceBatch = Omit<Partial<Batch>, 'stats'> & {
   id: string;
   name: string;
-  note?: string;
-  archived?: boolean;
-  reimbursement_stage?: ReimbursementStage | string;
-  reimbursement_date?: string;
-  reimbursement_note?: string;
-  entry_notes?: Record<string, string>;
   stats?: Partial<BatchStats>;
 };
 
@@ -66,19 +56,14 @@ export type WorkspaceEntryBatch = (EntryBatchSummary | EntryBatchMembership) & {
   reimbursement_note?: string;
 };
 
-export type WorkspaceEntry = Omit<Partial<Entry>, 'inspection'> & {
+export type WorkspaceEntry = Omit<Partial<Entry>, 'batches'> & {
   id: string;
   profile_name?: string;
-  check_lines?: CheckLine[];
-  inspection?: InspectionInfo | null;
   batches?: WorkspaceEntryBatch[];
-  title_profile?: Record<string, any> | null;
 };
 
-export interface ArchivedSearchMatches {
+export interface ArchivedSearchMatches extends Partial<ApiArchivedSearchMatches> {
   keyword?: string;
-  matched_with_filters?: number;
-  matched_keyword_only?: number;
 }
 
 export interface EntrySelectionGroup {

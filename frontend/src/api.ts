@@ -1,34 +1,9 @@
 /* 与 Python 后端的通信封装。所有后端方法通过 window.pywebview.api 暴露，
-   统一返回 {ok, data|error}。这里做等待桥就绪 + 解包 + 报错。 */
+   统一返回 {ok, data|error}。这里做等待桥就绪 + 解包 + 报错，并从单一桥接签名表推导类型。 */
 
-import type { PywebviewBridgeMethods, PywebviewBridgeResponse } from './bridge';
-import type {
-  ApiRecord,
-  Diagnostic,
-  ApiError,
-  ProfileOptionalFields,
-  ProfileFieldsInput,
-  ReimbursementStage,
-  AttachmentType,
-  EntryItemInput,
-  AttachmentUpdateFields,
-  AddAttachmentOptions,
-} from './api/common';
-import type {
-  ExtensionScope,
-  AdapterInstallOptions,
-  SchemeUpdateChanges,
-  AdapterExportOptions,
-  RebindMappings,
-} from './api/adapters';
-import type { EntryFilters, CreateEntryArgs } from './api/entries';
-import type { PayeeInfo, BatchUpdateFields } from './api/batches';
-import type { PaymentAiSettingsValues } from './api/payment';
-import type { VerificationPreferences, UpdateChannel } from './api/settings';
-import type { VerificationSaveOption, VerificationStatusOptions, OcrRecognitionOptions } from './api/recognition';
-import type { BindleExportOptions, BindleImportOptions } from './api/bindle';
-import type { DroppedFileMetaInput, DroppedFileUploadInput, BatchCreateGroupInput, QrFetchOptions } from './api/imports';
-import type { HubReviewState, HubSpace, HubUser } from './api/hub';
+import type { PywebviewBridgeContracts, PywebviewBridgeResponse } from './bridge';
+import type { ApiError, Diagnostic } from './api/common';
+import type { CreateEntryArgs } from './api/entries';
 
 export type * from './api/common';
 export type * from './api/adapters';
@@ -86,19 +61,27 @@ function waitReady(): Promise<void> {
   return ready;
 }
 
-type BridgeMethodName = keyof PywebviewBridgeMethods;
-
-type BridgeArgs<K extends BridgeMethodName> =
-  NonNullable<PywebviewBridgeMethods[K]> extends (...args: infer A) => Promise<unknown>
-    ? A
-    : never;
-
-type BridgeResult<K extends BridgeMethodName> =
-  NonNullable<PywebviewBridgeMethods[K]> extends (
-    ...args: never[]
-  ) => Promise<PywebviewBridgeResponse<infer D>>
-    ? D
-    : never;
+type BridgeMethodName = keyof PywebviewBridgeContracts;
+type BridgeArgs<K extends BridgeMethodName> = Parameters<
+  PywebviewBridgeContracts[K]
+>;
+type BridgeArg<K extends BridgeMethodName, I extends number> = BridgeArgs<K>[I];
+type RequiredBridgeArg<
+  K extends BridgeMethodName,
+  I extends number,
+> = Exclude<BridgeArgs<K>[I], undefined>;
+type BridgeResult<K extends BridgeMethodName> = ReturnType<
+  PywebviewBridgeContracts[K]
+>;
+type BridgeCaller<K extends BridgeMethodName> = (
+  ...args: BridgeArgs<K>
+) => Promise<BridgeResult<K>>;
+type NullableOptionalArgs<T extends readonly unknown[]> = {
+  [I in keyof T]: undefined extends T[I] ? T[I] | null : T[I];
+};
+type NullableBridgeCaller<K extends BridgeMethodName> = (
+  ...args: NullableOptionalArgs<BridgeArgs<K>>
+) => Promise<BridgeResult<K>>;
 
 async function call<K extends BridgeMethodName>(
   method: K,
@@ -129,601 +112,726 @@ async function call<K extends BridgeMethodName>(
   ) as BridgeResult<K>;
 }
 
+function bridge<K extends BridgeMethodName>(method: K): BridgeCaller<K> {
+  return (...args) => call(method, ...args);
+}
+
+function bridgeWith<K extends BridgeMethodName>(
+  method: K,
+  factory: (invoke: BridgeCaller<K>) => BridgeCaller<NoInfer<K>>,
+): BridgeCaller<K> {
+  return factory((...args) => call(method, ...args));
+}
+
+function bridgeNullable<K extends BridgeMethodName>(
+  method: K,
+  factory: (invoke: BridgeCaller<K>) => NullableBridgeCaller<NoInfer<K>>,
+): NullableBridgeCaller<K> {
+  return factory((...args) => call(method, ...args));
+}
+
+function bridgeAdapt<
+  K extends BridgeMethodName,
+  TArgs extends readonly unknown[],
+>(
+  method: K,
+  factory: (
+    invoke: BridgeCaller<K>,
+  ) => (...args: TArgs) => Promise<BridgeResult<K>>,
+): (...args: TArgs) => Promise<BridgeResult<K>> {
+  return factory((...args) => call(method, ...args));
+}
+
 export const Api = {
   ready: waitReady,
-  railwayFilterOptions: (filters: EntryFilters = {}) =>
-    call('railway_filter_options', filters),
-  scopeFilterOptions: (filters: EntryFilters = {}) =>
-    call('scope_filter_options', filters),
-  listSchemes: (includeDisabled = false) =>
-    call('list_schemes', includeDisabled),
-  schemeDetails: (id: string | null = null) => call('scheme_details', id),
-  schemeRevisionHistory: (id: string) => call('scheme_revision_history', id),
-  adapterSetupState: () => call('adapter_setup_state'),
-  completeAdapterSetup: (
-    id: string | null = null,
-    preferences: Record<string, unknown> | null = null,
-  ) => call('complete_adapter_setup', id, preferences),
-  inspectAdapter: (path: string, operation: string | null = null) =>
-    call('inspect_adapter', path, operation),
-  chooseAdapterFile: (operation: string | null = null) =>
-    call('choose_adapter_file', operation),
-  installAdapter: (
-    id: string,
-    options?: AdapterInstallOptions | ApiRecord | null,
-    operation: string | null = null,
-  ) => call('install_adapter', id, options || {}, operation),
-  adapterOperationStatus: (id: string) => call('adapter_operation_status', id),
-  cancelAdapterOperation: (id: string) => call('cancel_adapter_operation', id),
-  setDefaultScheme: (id: string) => call('set_default_scheme', id),
-  bitfsaeSchemeRecoveryStatus: () => call('bitfsae_scheme_recovery_status'),
-  restoreDefaultBitfsaeScheme: () => call('restore_default_bitfsae_scheme'),
-  dismissBitfsaeSchemeRecovery: (permanent = false) =>
-    call('dismiss_bitfsae_scheme_recovery', !!permanent),
-  copyScheme: (id: string, name: string) => call('copy_scheme', id, name),
-  disableScheme: (id: string) => call('disable_scheme', id),
-  enableScheme: (id: string) => call('enable_scheme', id),
-  updateScheme: (
-    id: string,
-    revision: string,
-    changes?: SchemeUpdateChanges | ApiRecord | null,
-  ) => call('update_scheme', id, revision, changes || {}),
-  rollbackScheme: (
-    id: string,
-    revision: string,
-    expected: string | null = null,
-  ) => call('rollback_scheme', id, revision, expected),
-  exportAdapter: (
-    id: string,
-    options?: AdapterExportOptions | ApiRecord | null,
-  ) => call('export_adapter', id, options || {}),
-  getFormDescription: (
-    scope: ExtensionScope | string,
-    id: string,
-    scheme: string | null = null,
-    revision: string | null = null,
-  ) => call('get_form_description', scope, id, scheme, revision),
-  previewFormDescription: (
-    scope: ExtensionScope | string,
-    id: string,
-    values: ApiRecord,
-    scheme: string | null = null,
-    revision: string | null = null,
-  ) => call('preview_form_description', scope, id, values, scheme, revision),
-  updateBatchOutputSettings: (
-    id: string,
-    values: ApiRecord,
-    updatedAt: string | null = null,
-  ) => call('update_batch_output_settings', id, values, updatedAt),
-  saveExtensionValues: (
-    scope: ExtensionScope | string,
-    id: string,
-    values: ApiRecord,
-    scheme: string | null = null,
-    version: number | string | null = null,
-    revision: string | null = null,
-  ) =>
-    call(
-      'save_extension_values',
-      scope,
-      id,
-      values,
-      scheme,
-      version,
-      revision,
-    ),
-  batchSaveExtensionValues: (ids: string[], field: string, value: unknown) =>
-    call('batch_save_extension_values', ids, field, value),
-  listPayees: () => call('list_payees'),
-  savePayee: (
-    id: string | null,
-    values?: Partial<PayeeInfo> | ApiRecord | null,
-  ) => call('save_payee', id, values),
-  deletePayee: (id: string) => call('delete_payee', id),
-  setPayeeMapping: (scheme: string, profile: string, payee: string | null) =>
-    call('set_payee_mapping', scheme, profile, payee),
-  setSchemePayee: (scheme: string, payee: string | null) =>
-    call('set_scheme_payee', scheme, payee),
-  setBatchPayee: (batch: string, scheme: string, payee: string | null) =>
-    call('set_batch_payee', batch, scheme, payee),
-  previewRebind: (
-    ids: string[],
-    scheme: string,
-    revision: string | null = null,
-    mappings: RebindMappings | ApiRecord | null = null,
-  ) => call('preview_rebind', ids, scheme, revision, mappings),
-  applyRebind: (id: string, operation: string | null = null) =>
-    call('apply_rebind', id, operation),
-  previewExport: (
-    ids: string[],
-    outputs?: string[] | null,
-    options?: ApiRecord | null,
-  ) => call('preview_export', ids, outputs, options || {}),
-  runExport: (id: string, dir: string | null = null) =>
-    call('run_export', id, dir),
-  cancelExport: (id: string) => call('cancel_export', id),
-  listExportJobs: () => call('list_export_jobs'),
-  getExportJob: (id: string) => call('get_export_job', id),
-  getExportProgress: (id: string) => call('get_export_progress', id),
-  regenerateExport: (id: string) => call('regenerate_export', id),
-  reclassifyAttachment: (
-    id: string,
-    role: string,
-    paymentAiJobId: string | null = null,
-  ) => call('reclassify_attachment', id, role, '', paymentAiJobId),
+  railwayFilterOptions: bridgeWith(
+    'railway_filter_options',
+    (invoke) => (filters = {}) => invoke(filters),
+  ),
+  scopeFilterOptions: bridgeWith(
+    'scope_filter_options',
+    (invoke) => (filters = {}) => invoke(filters),
+  ),
+  listSchemes: bridgeWith(
+    'list_schemes',
+    (invoke) => (includeDisabled = false) => invoke(includeDisabled),
+  ),
+  schemeDetails: bridgeWith(
+    'scheme_details',
+    (invoke) => (id = null) => invoke(id),
+  ),
+  schemeRevisionHistory: bridge('scheme_revision_history'),
+  adapterSetupState: bridge('adapter_setup_state'),
+  completeAdapterSetup: bridgeWith(
+    'complete_adapter_setup',
+    (invoke) => (id = null, preferences = null) => invoke(id, preferences),
+  ),
+  inspectAdapter: bridgeWith(
+    'inspect_adapter',
+    (invoke) => (path, operation = null) => invoke(path, operation),
+  ),
+  chooseAdapterFile: bridgeWith(
+    'choose_adapter_file',
+    (invoke) => (operation = null) => invoke(operation),
+  ),
+  installAdapter: bridgeWith(
+    'install_adapter',
+    (invoke) => (id, options, operation = null) =>
+      invoke(id, options || {}, operation),
+  ),
+  adapterOperationStatus: bridge('adapter_operation_status'),
+  cancelAdapterOperation: bridge('cancel_adapter_operation'),
+  setDefaultScheme: bridge('set_default_scheme'),
+  bitfsaeSchemeRecoveryStatus: bridge('bitfsae_scheme_recovery_status'),
+  restoreDefaultBitfsaeScheme: bridge('restore_default_bitfsae_scheme'),
+  dismissBitfsaeSchemeRecovery: bridgeWith(
+    'dismiss_bitfsae_scheme_recovery',
+    (invoke) => (permanent = false) => invoke(!!permanent),
+  ),
+  copyScheme: bridge('copy_scheme'),
+  disableScheme: bridge('disable_scheme'),
+  enableScheme: bridge('enable_scheme'),
+  updateScheme: bridgeWith(
+    'update_scheme',
+    (invoke) => (id, revision, changes) => invoke(id, revision, changes || {}),
+  ),
+  rollbackScheme: bridgeWith(
+    'rollback_scheme',
+    (invoke) => (id, revision, expected = null) =>
+      invoke(id, revision, expected),
+  ),
+  exportAdapter: bridgeWith(
+    'export_adapter',
+    (invoke) => (id, options) => invoke(id, options || {}),
+  ),
+  getFormDescription: bridgeWith(
+    'get_form_description',
+    (invoke) => (scope, id, scheme = null, revision = null) =>
+      invoke(scope, id, scheme, revision),
+  ),
+  previewFormDescription: bridgeWith(
+    'preview_form_description',
+    (invoke) => (scope, id, values, scheme = null, revision = null) =>
+      invoke(scope, id, values, scheme, revision),
+  ),
+  updateBatchOutputSettings: bridgeWith(
+    'update_batch_output_settings',
+    (invoke) => (id, values, updatedAt = null) =>
+      invoke(id, values, updatedAt),
+  ),
+  saveExtensionValues: bridgeWith(
+    'save_extension_values',
+    (invoke) =>
+      (scope, id, values, scheme = null, version = null, revision = null) =>
+        invoke(scope, id, values, scheme, version, revision),
+  ),
+  batchSaveExtensionValues: bridge('batch_save_extension_values'),
+  listPayees: bridge('list_payees'),
+  savePayee: bridgeAdapt(
+    'save_payee',
+    (invoke) =>
+      (
+        id: RequiredBridgeArg<'save_payee', 0>,
+        values?: BridgeArg<'save_payee', 1>,
+      ) => invoke(id, values),
+  ),
+  deletePayee: bridge('delete_payee'),
+  setPayeeMapping: bridge('set_payee_mapping'),
+  setSchemePayee: bridge('set_scheme_payee'),
+  setBatchPayee: bridge('set_batch_payee'),
+  previewRebind: bridgeWith(
+    'preview_rebind',
+    (invoke) => (ids, scheme, revision = null, mappings = null) =>
+      invoke(ids, scheme, revision, mappings),
+  ),
+  applyRebind: bridgeWith(
+    'apply_rebind',
+    (invoke) => (id, operation = null) => invoke(id, operation),
+  ),
+  previewExport: bridgeWith(
+    'preview_export',
+    (invoke) => (ids, outputs, options) => invoke(ids, outputs, options || {}),
+  ),
+  runExport: bridgeWith(
+    'run_export',
+    (invoke) => (id, dir = null) => invoke(id, dir),
+  ),
+  cancelExport: bridge('cancel_export'),
+  listExportJobs: bridge('list_export_jobs'),
+  getExportJob: bridge('get_export_job'),
+  getExportProgress: bridge('get_export_progress'),
+  regenerateExport: bridge('regenerate_export'),
+  reclassifyAttachment: bridgeAdapt(
+    'reclassify_attachment',
+    (invoke) =>
+      (
+        id: BridgeArg<'reclassify_attachment', 0>,
+        role: BridgeArg<'reclassify_attachment', 1>,
+        paymentAiJobId: BridgeArg<'reclassify_attachment', 3> = null,
+      ) => invoke(id, role, '', paymentAiJobId),
+  ),
 
-  paymentAiSettings: () => call('payment_ai_settings'),
-  paymentAiBalance: () => call('payment_ai_balance'),
-  savePaymentAiSettings: (
-    values: Partial<PaymentAiSettingsValues> | ApiRecord,
-    key: string | null = null,
-    clear = false,
-  ) => call('save_payment_ai_settings', values, key, clear),
-  startPaymentAi: (
-    paths: string[] | null = null,
-    ids: string[] | null = null,
-  ) => call('start_payment_ai', paths, ids),
-  paymentAiProgress: (id: string) => call('payment_ai_progress', id),
-  cancelPaymentAi: (id: string) => call('cancel_payment_ai', id),
-  paymentAiResult: (id: string) => call('payment_ai_result', id),
-  applyPaymentAiTotal: (id: string) => call('apply_payment_ai_total', id),
-  listProfiles: () => call('list_profiles'),
-  createProfile: (
-    name: string,
-    reviewer: string,
-    isDefault?: boolean,
-    opt?: ProfileOptionalFields | null,
-  ) => call('create_profile', name, reviewer, isDefault, opt || {}),
-  updateProfile: (id: string, fields?: ProfileFieldsInput | null) =>
-    call('update_profile', id, fields || {}),
-  setDefaultProfile: (id: string) => call('set_default_profile', id),
-  deleteProfile: (id: string) => call('delete_profile', id),
-  appPreference: (key: string, defaultValue?: string | null) =>
-    call('app_preference', key, defaultValue || ''),
-  setAppPreference: (key: string, value?: string | null) =>
-    call('set_app_preference', key, value || ''),
-  materialRequirements: () => call('material_requirements'),
-  titleProfiles: () => call('title_profiles'),
-  takeLaunchFile: () => call('take_launch_file'),
-  invoiceVerificationPreferences: () =>
-    call('invoice_verification_preferences'),
-  setInvoiceVerificationPreferences: (
-    options?: Partial<VerificationPreferences> | ApiRecord | null,
-  ) => call('set_invoice_verification_preferences', options || {}),
-  appInfo: () => call('app_info'),
-  settingsData: () => call('settings_data'),
-  startupUpdateState: () => call('startup_update_state'),
-  markFrontendReady: () => call('mark_frontend_ready'),
+  paymentAiSettings: bridge('payment_ai_settings'),
+  paymentAiBalance: bridge('payment_ai_balance'),
+  savePaymentAiSettings: bridgeAdapt(
+    'save_payment_ai_settings',
+    (invoke) =>
+      (
+        values: NonNullable<BridgeArg<'save_payment_ai_settings', 0>>,
+        key: BridgeArg<'save_payment_ai_settings', 1> = null,
+        clear: NonNullable<BridgeArg<'save_payment_ai_settings', 2>> = false,
+      ) => invoke(values, key, clear),
+  ),
+  startPaymentAi: bridgeWith(
+    'start_payment_ai',
+    (invoke) => (paths = null, ids = null) => invoke(paths, ids),
+  ),
+  paymentAiProgress: bridge('payment_ai_progress'),
+  cancelPaymentAi: bridge('cancel_payment_ai'),
+  paymentAiResult: bridge('payment_ai_result'),
+  applyPaymentAiTotal: bridge('apply_payment_ai_total'),
+  listProfiles: bridge('list_profiles'),
+  createProfile: bridgeWith(
+    'create_profile',
+    (invoke) => (name, reviewer, isDefault, opt) =>
+      invoke(name, reviewer, isDefault, opt || {}),
+  ),
+  updateProfile: bridgeWith(
+    'update_profile',
+    (invoke) => (id, fields) => invoke(id, fields || {}),
+  ),
+  setDefaultProfile: bridge('set_default_profile'),
+  deleteProfile: bridge('delete_profile'),
+  appPreference: bridgeNullable(
+    'app_preference',
+    (invoke) => (key, defaultValue) => invoke(key, defaultValue || ''),
+  ),
+  setAppPreference: bridgeAdapt(
+    'set_app_preference',
+    (invoke) =>
+      (
+        key: BridgeArg<'set_app_preference', 0>,
+        value?: BridgeArg<'set_app_preference', 1> | null,
+      ) => invoke(key, value || ''),
+  ),
+  materialRequirements: bridge('material_requirements'),
+  titleProfiles: bridge('title_profiles'),
+  takeLaunchFile: bridge('take_launch_file'),
+  invoiceVerificationPreferences: bridge('invoice_verification_preferences'),
+  setInvoiceVerificationPreferences: bridgeWith(
+    'set_invoice_verification_preferences',
+    (invoke) => (options) => invoke(options || {}),
+  ),
+  appInfo: bridge('app_info'),
+  settingsData: bridge('settings_data'),
+  startupUpdateState: bridge('startup_update_state'),
+  markFrontendReady: bridge('mark_frontend_ready'),
 
-  parseFiles: (
-    xml?: string | null,
-    pdf?: string | null,
-    scheme: string | null = null,
-  ) => call('parse_files', xml, pdf, scheme),
-  reparseEntries: (ids?: string[] | null) => call('reparse_entries', ids || []),
-  invoiceRecognitionNotice: () => call('invoice_recognition_notice'),
-  dismissInvoiceRecognitionNotice: (version: string) =>
-    call('dismiss_invoice_recognition_notice', version),
-  recognitionPreview: (ids?: string[] | null) =>
-    call('recognition_preview', ids || []),
-  rerecognizeMaterials: (
-    ids?: string[] | null,
-    kinds?: string[] | null,
-    forceNewer?: boolean,
-  ) => call('rerecognize_materials', ids || [], kinds || [], !!forceNewer),
-  createEntry: (args: CreateEntryArgs) =>
-    call(
-      'create_entry',
-      args.profileId,
-      args.title || '',
-      args.xmlPath || null,
-      args.pdfPath || null,
-      args.paymentPaths || [],
-      args.inspectionPath || null,
-      args.status || 'draft',
-      args.physicalPaths || [],
-      args.schemeId || null,
-      args.batchId || null,
-      args.paymentAiJobId || null,
-    ),
+  parseFiles: bridgeWith(
+    'parse_files',
+    (invoke) => (xml, pdf, scheme = null) => invoke(xml, pdf, scheme),
+  ),
+  reparseEntries: bridgeAdapt(
+    'reparse_entries',
+    (invoke) => (ids?: BridgeArg<'reparse_entries', 0> | null) =>
+      invoke(ids || []),
+  ),
+  invoiceRecognitionNotice: bridge('invoice_recognition_notice'),
+  dismissInvoiceRecognitionNotice: bridge('dismiss_invoice_recognition_notice'),
+  recognitionPreview: bridgeAdapt(
+    'recognition_preview',
+    (invoke) => (ids?: BridgeArg<'recognition_preview', 0> | null) =>
+      invoke(ids || []),
+  ),
+  rerecognizeMaterials: bridgeAdapt(
+    'rerecognize_materials',
+    (invoke) =>
+      (
+        ids?: BridgeArg<'rerecognize_materials', 0> | null,
+        kinds?: BridgeArg<'rerecognize_materials', 1>,
+        forceNewer?: BridgeArg<'rerecognize_materials', 2>,
+      ) => invoke(ids || [], kinds || [], !!forceNewer),
+  ),
+  createEntry: bridgeAdapt(
+    'create_entry',
+    (invoke) => (args: CreateEntryArgs) =>
+      invoke(
+        args.profileId,
+        args.title || '',
+        args.xmlPath || null,
+        args.pdfPath || null,
+        args.paymentPaths || [],
+        args.inspectionPath || null,
+        args.status || 'draft',
+        args.physicalPaths || [],
+        args.schemeId || null,
+        args.batchId || null,
+        args.paymentAiJobId || null,
+      ),
+  ),
 
-  listEntries: (filters?: EntryFilters | null) =>
-    call('list_entries', filters || {}),
-  countArchivedMatches: (filters?: EntryFilters | null) =>
-    call('count_archived_matches', filters || {}),
-  listTitles: () => call('list_titles'),
-  getEntry: (id: string) => call('get_entry', id),
-  updateField: (
-    id: string,
-    field: string,
-    value: string,
-    pid?: string | null,
-  ) => call('update_field', id, field, value, pid || ''),
-  setRecognizedPaidAmount: (id: string, value: string) =>
-    call('set_recognized_paid_amount', id, value),
-  correctLocked: (
-    id: string,
-    field: string,
-    value: string,
-    pid?: string | null,
-  ) => call('correct_locked_field', id, field, value, pid || ''),
-  reviewCheckLines: (
-    id: string,
-    texts?: string[] | null,
-    reviewed?: boolean,
-    operatorProfileId?: string | null,
-  ) =>
-    call(
-      'review_check_lines',
-      id,
-      texts || [],
-      reviewed !== false,
-      operatorProfileId || '',
-    ),
-  reviewAllCheckLines: (
-    ids?: string[] | null,
-    operatorProfileId?: string | null,
-  ) => call('review_all_check_lines', ids || [], operatorProfileId || ''),
-  updateEntryProfile: (
-    id: string,
-    profileId: string,
-    operatorProfileId?: string | null,
-  ) => call('update_entry_profile', id, profileId, operatorProfileId || ''),
-  updateEntryProfiles: (
-    ids: string[] | null | undefined,
-    profileId: string,
-    operatorProfileId?: string | null,
-  ) => call('update_entry_profiles', ids || [], profileId, operatorProfileId || ''),
-  setMeta: (
-    id: string,
-    category?:
-      | string
-      | { category?: string | null; tags?: string[] | null }
-      | null,
-    tags?: string[] | null,
-  ) => call('set_meta', id, category, tags),
-  deleteEntry: (id: string) => call('delete_entry', id),
-  deleteEntries: (ids: string[]) => call('delete_entries', ids),
+  listEntries: bridgeWith(
+    'list_entries',
+    (invoke) => (filters) => invoke(filters || {}),
+  ),
+  countArchivedMatches: bridgeWith(
+    'count_archived_matches',
+    (invoke) => (filters) => invoke(filters || {}),
+  ),
+  listTitles: bridge('list_titles'),
+  getEntry: bridge('get_entry'),
+  updateField: bridgeNullable(
+    'update_field',
+    (invoke) => (id, field, value, pid) => invoke(id, field, value, pid || ''),
+  ),
+  setRecognizedPaidAmount: bridge('set_recognized_paid_amount'),
+  correctLocked: bridgeNullable(
+    'correct_locked_field',
+    (invoke) => (id, field, value, pid) => invoke(id, field, value, pid || ''),
+  ),
+  reviewCheckLines: bridgeAdapt(
+    'review_check_lines',
+    (invoke) =>
+      (
+        id: BridgeArg<'review_check_lines', 0>,
+        texts?: BridgeArg<'review_check_lines', 1> | null,
+        reviewed?: BridgeArg<'review_check_lines', 2>,
+        operatorProfileId?: BridgeArg<'review_check_lines', 3> | null,
+      ) => invoke(id, texts || [], reviewed !== false, operatorProfileId || ''),
+  ),
+  reviewAllCheckLines: bridgeAdapt(
+    'review_all_check_lines',
+    (invoke) =>
+      (
+        ids?: BridgeArg<'review_all_check_lines', 0> | null,
+        operatorProfileId?: BridgeArg<'review_all_check_lines', 1> | null,
+      ) => invoke(ids || [], operatorProfileId || ''),
+  ),
+  updateEntryProfile: bridgeNullable(
+    'update_entry_profile',
+    (invoke) => (id, profileId, operatorProfileId) =>
+      invoke(id, profileId, operatorProfileId || ''),
+  ),
+  updateEntryProfiles: bridgeAdapt(
+    'update_entry_profiles',
+    (invoke) =>
+      (
+        ids: BridgeArg<'update_entry_profiles', 0> | null | undefined,
+        profileId: BridgeArg<'update_entry_profiles', 1>,
+        operatorProfileId?: BridgeArg<'update_entry_profiles', 2> | null,
+      ) => invoke(ids || [], profileId, operatorProfileId || ''),
+  ),
+  setMeta: bridge('set_meta'),
+  deleteEntry: bridge('delete_entry'),
+  deleteEntries: bridge('delete_entries'),
 
-  addTag: (ids: string[], tag: string) => call('add_tag', ids, tag),
-  removeTag: (ids: string[], tag: string) => call('remove_tag', ids, tag),
-  listTags: () => call('list_tags'),
-  renameTag: (oldTag: string, newTag: string) =>
-    call('rename_tag', oldTag, newTag),
-  deleteTag: (tag: string) => call('delete_tag', tag),
+  addTag: bridge('add_tag'),
+  removeTag: bridge('remove_tag'),
+  listTags: bridge('list_tags'),
+  renameTag: bridge('rename_tag'),
+  deleteTag: bridge('delete_tag'),
 
-  listBatches: (includeArchived?: boolean) =>
-    call('list_batches', !!includeArchived),
-  getBatch: (id: string) => call('get_batch', id),
-  reorderBatches: (ids?: string[] | null) => call('reorder_batches', ids || []),
-  createBatch: (name: string, note?: string | null, entryIds?: string[] | null) =>
-    call('create_batch', name, note || '', entryIds || []),
-  updateBatch: (id: string, fields?: BatchUpdateFields | null) =>
-    call('update_batch', id, fields || {}),
-  archiveBatch: (id: string, archived?: boolean) =>
-    call('archive_batch', id, archived !== false),
-  updateBatchReimbursement: (
-    id: string,
-    stage: ReimbursementStage | string,
-    stageDate: string | null = '',
-    note: string | null = '',
-    alsoArchive = false,
-    unarchiveIfNeeded = false,
-  ) =>
-    call(
-      'update_batch_reimbursement',
-      id,
-      stage,
-      stageDate || '',
-      note || '',
-      !!alsoArchive,
-      !!unarchiveIfNeeded,
-    ),
-  batchReimbursementHistory: (id: string) =>
-    call('batch_reimbursement_history', id),
-  deleteBatch: (id: string, deleteEntries?: boolean) =>
-    call('delete_batch', id, !!deleteEntries),
-  addEntriesToBatch: (id: string, entryIds?: string[] | null) =>
-    call('add_entries_to_batch', id, entryIds || []),
-  removeEntriesFromBatch: (id: string, entryIds?: string[] | null) =>
-    call('remove_entries_from_batch', id, entryIds || []),
-  moveEntriesBetweenBatches: (
-    sourceId: string,
-    targetId: string,
-    entryIds?: string[] | null,
-  ) => call('move_entries_between_batches', sourceId, targetId, entryIds || []),
-  setEntryBatch: (entryId: string, batchId?: string | null) =>
-    call('set_entry_batch', entryId, batchId || ''),
-  setEntriesBatch: (entryIds?: string[] | null, batchId?: string | null) =>
-    call('set_entries_batch', entryIds || [], batchId || ''),
-  setBatchEntryNote: (id: string, entryId: string, note?: string | null) =>
-    call('set_batch_entry_note', id, entryId, note || ''),
-  batchesOfEntry: (entryId: string) => call('batches_of_entry', entryId),
+  listBatches: bridgeWith(
+    'list_batches',
+    (invoke) => (includeArchived) => invoke(!!includeArchived),
+  ),
+  getBatch: bridge('get_batch'),
+  reorderBatches: bridgeWith(
+    'reorder_batches',
+    (invoke) => (ids) => invoke(ids || []),
+  ),
+  createBatch: bridgeNullable(
+    'create_batch',
+    (invoke) => (name, note, entryIds) =>
+      invoke(name, note || '', entryIds || []),
+  ),
+  updateBatch: bridgeWith(
+    'update_batch',
+    (invoke) => (id, fields) => invoke(id, fields || {}),
+  ),
+  archiveBatch: bridgeWith(
+    'archive_batch',
+    (invoke) => (id, archived) => invoke(id, archived !== false),
+  ),
+  updateBatchReimbursement: bridgeNullable(
+    'update_batch_reimbursement',
+    (invoke) =>
+      (
+        id,
+        stage,
+        stageDate = '',
+        note = '',
+        alsoArchive = false,
+        unarchiveIfNeeded = false,
+      ) =>
+        invoke(
+          id,
+          stage,
+          stageDate || '',
+          note || '',
+          !!alsoArchive,
+          !!unarchiveIfNeeded,
+        ),
+  ),
+  batchReimbursementHistory: bridge('batch_reimbursement_history'),
+  deleteBatch: bridgeWith(
+    'delete_batch',
+    (invoke) => (id, deleteEntries) => invoke(id, !!deleteEntries),
+  ),
+  addEntriesToBatch: bridgeAdapt(
+    'add_entries_to_batch',
+    (invoke) =>
+      (
+        id: BridgeArg<'add_entries_to_batch', 0>,
+        entryIds?: BridgeArg<'add_entries_to_batch', 1> | null,
+      ) => invoke(id, entryIds || []),
+  ),
+  removeEntriesFromBatch: bridgeAdapt(
+    'remove_entries_from_batch',
+    (invoke) =>
+      (
+        id: BridgeArg<'remove_entries_from_batch', 0>,
+        entryIds?: BridgeArg<'remove_entries_from_batch', 1> | null,
+      ) => invoke(id, entryIds || []),
+  ),
+  moveEntriesBetweenBatches: bridgeAdapt(
+    'move_entries_between_batches',
+    (invoke) =>
+      (
+        sourceId: BridgeArg<'move_entries_between_batches', 0>,
+        targetId: BridgeArg<'move_entries_between_batches', 1>,
+        entryIds?: BridgeArg<'move_entries_between_batches', 2> | null,
+      ) => invoke(sourceId, targetId, entryIds || []),
+  ),
+  setEntryBatch: bridgeNullable(
+    'set_entry_batch',
+    (invoke) => (entryId, batchId) => invoke(entryId, batchId || ''),
+  ),
+  setEntriesBatch: bridgeAdapt(
+    'set_entries_batch',
+    (invoke) =>
+      (
+        entryIds?: BridgeArg<'set_entries_batch', 0> | null,
+        batchId?: BridgeArg<'set_entries_batch', 1> | null,
+      ) => invoke(entryIds || [], batchId || ''),
+  ),
+  setBatchEntryNote: bridgeAdapt(
+    'set_batch_entry_note',
+    (invoke) =>
+      (
+        id: BridgeArg<'set_batch_entry_note', 0>,
+        entryId: BridgeArg<'set_batch_entry_note', 1>,
+        note?: BridgeArg<'set_batch_entry_note', 2> | null,
+      ) => invoke(id, entryId, note || ''),
+  ),
+  batchesOfEntry: bridge('batches_of_entry'),
 
-  addItem: (entryId: string, fields?: EntryItemInput | null) =>
-    call('add_item', entryId, fields || {}),
-  updateItem: (itemId: number | string, fields?: EntryItemInput | null) =>
-    call('update_item', itemId, fields || {}),
-  deleteItem: (itemId: number | string) => call('delete_item', itemId),
+  addItem: bridgeWith(
+    'add_item',
+    (invoke) => (entryId, fields) => invoke(entryId, fields || {}),
+  ),
+  updateItem: bridgeWith(
+    'update_item',
+    (invoke) => (itemId, fields) => invoke(itemId, fields || {}),
+  ),
+  deleteItem: bridge('delete_item'),
 
-  addAttachment: (
-    id: string,
-    path: string,
-    type: AttachmentType | string,
-    note?: string | null,
-    options?: AddAttachmentOptions | ApiRecord | null,
-  ) => call('add_attachment', id, path, type, note || '', options || null),
-  deleteAttachment: (id: string) => call('delete_attachment', id),
-  setAttachmentNote: (id: string, note: string) =>
-    call('set_attachment_note', id, note),
-  updateAttachment: (
-    id: string,
-    fields?: AttachmentUpdateFields | ApiRecord | null,
-  ) => call('update_attachment', id, fields || {}),
-  openAttachment: (id: string) => call('open_attachment', id),
-  revealAttachment: (id: string) => call('reveal_attachment', id),
-  invoiceVerificationInfo: (id: string) =>
-    call('invoice_verification_info', id),
-  startInvoiceVerification: (
-    id: string,
-    fields?: ApiRecord | null,
-    auto = false,
-    save:
-      | boolean
-      | string
-      | VerificationSaveOption
-      | ApiRecord
-      | null = null,
-  ) => call('start_invoice_verification', id, fields || {}, auto, save),
-  invoiceVerificationStatus: (
-    sessionId: string,
-    options: VerificationStatusOptions | ApiRecord | null = null,
-  ) => call('invoice_verification_status', sessionId, options),
-  closeInvoiceVerification: (sessionId: string) =>
-    call('close_invoice_verification', sessionId),
-  startInvoiceVerificationBatch: (
-    ids: string[],
-    concurrency = 2,
-    replaceExisting = false,
-  ) =>
-    call(
-      'start_invoice_verification_batch',
-      ids,
-      concurrency,
-      replaceExisting,
-    ),
-  invoiceVerificationBatchStatus: (id: string) =>
-    call('invoice_verification_batch_status', id),
-  cancelInvoiceVerificationBatch: (id: string) =>
-    call('cancel_invoice_verification_batch', id),
+  addAttachment: bridgeAdapt(
+    'add_attachment',
+    (invoke) =>
+      (
+        id: BridgeArg<'add_attachment', 0>,
+        path: BridgeArg<'add_attachment', 1>,
+        type: BridgeArg<'add_attachment', 2>,
+        note?: BridgeArg<'add_attachment', 3> | null,
+        options?: BridgeArg<'add_attachment', 4>,
+      ) => invoke(id, path, type, note || '', options || null),
+  ),
+  deleteAttachment: bridge('delete_attachment'),
+  setAttachmentNote: bridge('set_attachment_note'),
+  updateAttachment: bridgeWith(
+    'update_attachment',
+    (invoke) => (id, fields) => invoke(id, fields || {}),
+  ),
+  openAttachment: bridge('open_attachment'),
+  revealAttachment: bridge('reveal_attachment'),
+  invoiceVerificationInfo: bridge('invoice_verification_info'),
+  startInvoiceVerification: bridgeWith(
+    'start_invoice_verification',
+    (invoke) => (id, fields, auto = false, save = null) =>
+      invoke(id, fields || {}, auto, save),
+  ),
+  invoiceVerificationStatus: bridgeWith(
+    'invoice_verification_status',
+    (invoke) => (sessionId, options = null) => invoke(sessionId, options),
+  ),
+  closeInvoiceVerification: bridge('close_invoice_verification'),
+  startInvoiceVerificationBatch: bridgeAdapt(
+    'start_invoice_verification_batch',
+    (invoke) =>
+      (
+        ids: NonNullable<BridgeArg<'start_invoice_verification_batch', 0>>,
+        concurrency: NonNullable<
+          BridgeArg<'start_invoice_verification_batch', 1>
+        > = 2,
+        replaceExisting: NonNullable<
+          BridgeArg<'start_invoice_verification_batch', 2>
+        > = false,
+      ) => invoke(ids, concurrency, replaceExisting),
+  ),
+  invoiceVerificationBatchStatus: bridge('invoice_verification_batch_status'),
+  cancelInvoiceVerificationBatch: bridge('cancel_invoice_verification_batch'),
 
-  printComponentStatus: () => call('print_component_status'),
-  ocrComponentStatus: () => call('ocr_component_status'),
-  saveOcrCredentials: (keyId: string, keySecret: string) =>
-    call('save_ocr_credentials', keyId, keySecret),
-  clearOcrCredentials: () => call('clear_ocr_credentials'),
-  ocrPreview: (ids?: string[] | null) => call('ocr_preview', ids || []),
-  runOcrRecognition: (
-    ids?: string[] | null,
-    options?: OcrRecognitionOptions | ApiRecord | null,
-  ) => call('run_ocr_recognition', ids || [], options || null),
-  getOcrResult: (id: string) => call('get_ocr_result', id),
-  applyOcrField: (id: string, field: string) =>
-    call('apply_ocr_field', id, field),
-  applyOcrItems: (id: string) => call('apply_ocr_items', id),
-  updateChannel: () => call('update_channel'),
-  setUpdateChannel: (channel: UpdateChannel | string) =>
-    call('set_update_channel', channel),
-  checkUpdates: () => call('check_updates'),
-  cachedUpdateStatus: () => call('cached_update_status'),
-  autoCheckUpdates: () => call('auto_check_updates'),
-  coreUpdateStatus: () => call('core_update_status'),
-  startCoreUpdateDownload: () => call('start_core_update_download'),
-  installCoreUpdate: () => call('install_core_update'),
-  downloadCoreUpdate: () => call('download_core_update'),
-  openDownloadedCoreUpdate: () => call('open_downloaded_core_update'),
-  installPrintComponent: () => call('install_print_component'),
-  installOcrComponent: () => call('install_ocr_component'),
+  printComponentStatus: bridge('print_component_status'),
+  ocrComponentStatus: bridge('ocr_component_status'),
+  saveOcrCredentials: bridge('save_ocr_credentials'),
+  clearOcrCredentials: bridge('clear_ocr_credentials'),
+  ocrPreview: bridgeAdapt(
+    'ocr_preview',
+    (invoke) => (ids?: BridgeArg<'ocr_preview', 0> | null) =>
+      invoke(ids || []),
+  ),
+  runOcrRecognition: bridgeAdapt(
+    'run_ocr_recognition',
+    (invoke) =>
+      (
+        ids?: BridgeArg<'run_ocr_recognition', 0> | null,
+        options?: BridgeArg<'run_ocr_recognition', 1>,
+      ) => invoke(ids || [], options || null),
+  ),
+  getOcrResult: bridge('get_ocr_result'),
+  applyOcrField: bridge('apply_ocr_field'),
+  applyOcrItems: bridge('apply_ocr_items'),
+  updateChannel: bridge('update_channel'),
+  setUpdateChannel: bridge('set_update_channel'),
+  checkUpdates: bridge('check_updates'),
+  cachedUpdateStatus: bridge('cached_update_status'),
+  autoCheckUpdates: bridge('auto_check_updates'),
+  coreUpdateStatus: bridge('core_update_status'),
+  startCoreUpdateDownload: bridge('start_core_update_download'),
+  installCoreUpdate: bridge('install_core_update'),
+  downloadCoreUpdate: bridge('download_core_update'),
+  openDownloadedCoreUpdate: bridge('open_downloaded_core_update'),
+  installPrintComponent: bridge('install_print_component'),
+  installOcrComponent: bridge('install_ocr_component'),
 
-  buildSummary: (ids: string[]) => call('build_summary', ids),
-  previewBindleTransfer: (ids: string[]) =>
-    call('preview_bindle_transfer', ids),
-  exportBindle: (
-    ids: string[],
-    name?: string | null,
-    options: BindleExportOptions | ApiRecord | null = null,
-  ) => call('export_bindle', ids, name, options),
-  exportOverviewExcel: (ids: string[], name?: string | null) =>
-    call('export_overview_excel', ids, name),
-  exportAttachmentArchive: (ids: string[], name?: string | null) =>
-    call('export_attachment_archive', ids, name),
-  inspectBindle: (path: string, scheme: string | null = null) =>
-    call('inspect_bindle', path, scheme),
-  importBindle: (
-    path: string,
-    pid: string,
-    allowTampered?: boolean,
-    options?: Partial<BindleImportOptions> | ApiRecord | null,
-  ) => call('import_bindle', path, pid, !!allowTampered, options || null),
+  buildSummary: bridge('build_summary'),
+  previewBindleTransfer: bridge('preview_bindle_transfer'),
+  exportBindle: bridgeWith(
+    'export_bindle',
+    (invoke) => (ids, name, options = null) => invoke(ids, name, options),
+  ),
+  exportOverviewExcel: bridge('export_overview_excel'),
+  exportAttachmentArchive: bridge('export_attachment_archive'),
+  inspectBindle: bridgeWith(
+    'inspect_bindle',
+    (invoke) => (path, scheme = null) => invoke(path, scheme),
+  ),
+  importBindle: bridgeWith(
+    'import_bindle',
+    (invoke) => (path, pid, allowTampered, options) =>
+      invoke(path, pid, !!allowTampered, options || null),
+  ),
 
-  pickFiles: (multiple?: boolean, fileTypes?: string[] | null) =>
-    call('pick_files', multiple !== false, fileTypes || null),
-  pickFolder: () => call('pick_folder'),
-  scanFolder: (folder: string) => call('scan_folder', folder),
-  scanFiles: (paths?: string[] | null) => call('scan_files', paths || []),
-  classifyMaterialFiles: (paths?: string[] | null) =>
-    call('classify_material_files', paths || []),
-  suggestMaterialBindings: (
-    infos?: ApiRecord[] | null,
-    candidateEntryIds?: string[] | null,
-  ) => call('suggest_material_bindings', infos || [], candidateEntryIds || []),
-  takeDroppedPaths: (
-    files?: Array<DroppedFileMetaInput | ApiRecord> | null,
-  ) => call('take_dropped_paths', files || []),
-  saveDroppedFiles: (
-    files?: Array<DroppedFileUploadInput | ApiRecord> | null,
-  ) => call('save_dropped_files', files || []),
-  cleanupDroppedFiles: (paths?: string[] | null) =>
-    call('cleanup_dropped_files', paths || []),
-  batchCreateEntries: (
-    profileId: string,
-    groups: Array<BatchCreateGroupInput | ApiRecord>,
-    title?: string | null,
-    scheme: string | null = null,
-    batch: string | null = null,
-  ) => call('batch_create_entries', profileId, groups, title || '', scheme, batch),
-  dataRoot: () => call('data_root_path'),
-  chooseAndMigrateDataRoot: () => call('choose_and_migrate_data_root'),
-  resetDataRootToDefault: () => call('reset_data_root_to_default'),
-  storageMaintenanceStatus: () => call('storage_maintenance_status'),
-  cleanupAppCache: () => call('cleanup_app_cache'),
-  cleanupOldBackups: () => call('cleanup_old_backups'),
-  openPath: (path: string) => call('open_path', path),
-  openExternalUrl: (url: string) => call('open_external_url', url),
+  pickFiles: bridgeWith(
+    'pick_files',
+    (invoke) => (multiple, fileTypes) =>
+      invoke(multiple !== false, fileTypes || null),
+  ),
+  pickFolder: bridge('pick_folder'),
+  scanFolder: bridge('scan_folder'),
+  scanFiles: bridgeAdapt(
+    'scan_files',
+    (invoke) => (paths?: BridgeArg<'scan_files', 0> | null) =>
+      invoke(paths || []),
+  ),
+  classifyMaterialFiles: bridgeAdapt(
+    'classify_material_files',
+    (invoke) => (paths?: BridgeArg<'classify_material_files', 0> | null) =>
+      invoke(paths || []),
+  ),
+  suggestMaterialBindings: bridgeAdapt(
+    'suggest_material_bindings',
+    (invoke) =>
+      (
+        infos?: BridgeArg<'suggest_material_bindings', 0> | null,
+        candidateEntryIds?: BridgeArg<'suggest_material_bindings', 1>,
+      ) => invoke(infos || [], candidateEntryIds || []),
+  ),
+  takeDroppedPaths: bridgeAdapt(
+    'take_dropped_paths',
+    (invoke) => (files?: BridgeArg<'take_dropped_paths', 0> | null) =>
+      invoke(files || []),
+  ),
+  saveDroppedFiles: bridgeAdapt(
+    'save_dropped_files',
+    (invoke) => (files?: BridgeArg<'save_dropped_files', 0> | null) =>
+      invoke(files || []),
+  ),
+  cleanupDroppedFiles: bridgeAdapt(
+    'cleanup_dropped_files',
+    (invoke) => (paths?: BridgeArg<'cleanup_dropped_files', 0> | null) =>
+      invoke(paths || []),
+  ),
+  batchCreateEntries: bridgeNullable(
+    'batch_create_entries',
+    (invoke) => (profileId, groups, title, scheme = null, batch = null) =>
+      invoke(profileId, groups, title || '', scheme, batch),
+  ),
+  dataRoot: bridge('data_root_path'),
+  chooseAndMigrateDataRoot: bridge('choose_and_migrate_data_root'),
+  resetDataRootToDefault: bridge('reset_data_root_to_default'),
+  storageMaintenanceStatus: bridge('storage_maintenance_status'),
+  cleanupAppCache: bridge('cleanup_app_cache'),
+  cleanupOldBackups: bridge('cleanup_old_backups'),
+  openPath: bridge('open_path'),
+  openExternalUrl: bridge('open_external_url'),
   // 二维码取票：识别图片里的税务平台取票二维码并联网取回发票文件；preview_only 只识别、不联网。
-  cancelInvoiceQr: (requestId: string) => call('cancel_invoice_qr', requestId),
-  fetchInvoiceByQr: (
-    imagePath: string,
-    options?: QrFetchOptions | ApiRecord | null,
-  ) => call('fetch_invoice_by_qr', imagePath, options || null),
+  cancelInvoiceQr: bridge('cancel_invoice_qr'),
+  fetchInvoiceByQr: bridgeWith(
+    'fetch_invoice_by_qr',
+    (invoke) => (imagePath, options) => invoke(imagePath, options || null),
+  ),
 
   // 团队协同共享区（全部由用户显式触发，无后台自动联网）
-  hubSettings: () => call('hub_settings'),
-  hubBatchLinks: () => call('hub_batch_links'),
-  hubLinkBatch: (
-    batchId?: string | null,
-    spaceId?: string | null,
-    autoSync?: boolean,
-  ) => call('hub_link_batch', batchId || '', spaceId || '', !!autoSync),
-  hubUnlinkBatch: (batchId: string) => call('hub_unlink_batch', batchId),
-  hubSetBatchAutoSync: (batchId: string, enabled?: boolean) =>
-    call('hub_set_batch_auto_sync', batchId, !!enabled),
-  hubSyncBatch: (batchId: string) => call('hub_sync_batch', batchId),
-  hubStopBatchSync: (batchId: string) => call('hub_stop_batch_sync', batchId),
-  hubBatchSyncReport: (batchId: string) =>
-    call('hub_batch_sync_report', batchId),
-  hubDetachOtherSpaceEntries: (batchId: string) =>
-    call('hub_detach_other_space_entries', batchId),
-  hubSyncTick: () => call('hub_sync_tick'),
-  hubJoin: (
-    serverUrl: string,
-    inviteCode: string,
-    name?: string | null,
-    reviewer?: string | null,
-  ) => call('hub_join', serverUrl, inviteCode, name || '', reviewer || ''),
-  hubLogin: (
-    serverUrl: string,
-    name: string,
-    code: string,
-    autoReceive?: boolean,
-  ) => call('hub_login', serverUrl, name, code, !!autoReceive),
-  hubSetAutoReceiveBatches: (enabled?: boolean) =>
-    call('hub_set_auto_receive_batches', !!enabled),
-  hubInitializeMembers: (
-    apply?: boolean,
-    choices?: Record<string, string> | ApiRecord | null,
-  ) => call('hub_initialize_members', !!apply, choices || {}),
-  hubPreviewRosterSync: () => call('hub_preview_roster_sync'),
-  hubApplyRosterSync: (
-    choices?: Record<string, string> | ApiRecord | null,
-    previewId?: string | null,
-  ) => call('hub_apply_roster_sync', choices || {}, previewId || ''),
-  hubMemberLinks: () => call('hub_member_links'),
-  hubResetMemberCode: (userId: string) =>
-    call('hub_reset_member_code', userId),
-  hubExportMemberAccounts: () => call('hub_export_member_accounts'),
-  hubUpdateBatchReimbursement: (
-    batchId: string,
-    stage: ReimbursementStage | string,
-    stageDate: string | null = '',
-    note: string | null = '',
-    expectedRevision: number | null = null,
-    alsoArchive = false,
-    unarchiveIfNeeded = false,
-  ) =>
-    call(
-      'hub_update_batch_reimbursement',
-      batchId,
-      stage,
-      stageDate || '',
-      note || '',
-      expectedRevision ?? null,
-      !!alsoArchive,
-      !!unarchiveIfNeeded,
-    ),
-  hubBatchReimbursementHistory: (batchId: string) =>
-    call('hub_batch_reimbursement_history', batchId),
-  hubConnectToken: (serverUrl: string, token: string) =>
-    call('hub_connect_token', serverUrl, token),
-  hubRefreshMe: () => call('hub_refresh_me'),
-  hubDisconnect: () => call('hub_disconnect'),
-  hubListSpaces: (includeArchived?: boolean) =>
-    call('hub_list_spaces', !!includeArchived),
-  hubListSpaceEntries: (spaceId: string) =>
-    call('hub_list_space_entries', spaceId),
-  hubCreateSpace: (name: string, description?: string | null) =>
-    call('hub_create_space', name, description || ''),
-  hubUpdateSpace: (
-    spaceId: string,
-    fields?: Partial<HubSpace> | ApiRecord | null,
-  ) => call('hub_update_space', spaceId, fields || {}),
-  hubListInvites: () => call('hub_list_invites'),
-  hubCreateInvite: (
-    role?: string | null,
-    maxUses?: number | null,
-    expiresDays?: number | null,
-    note?: string | null,
-  ) =>
-    call(
-      'hub_create_invite',
-      role || 'member',
-      maxUses || 20,
-      expiresDays || 30,
-      note || '',
-    ),
-  hubRevokeInvite: (code: string) => call('hub_revoke_invite', code),
-  hubListUsers: () => call('hub_list_users'),
-  hubUpdateUser: (
-    userId: string,
-    fields?: Partial<HubUser> | ApiRecord | null,
-  ) => call('hub_update_user', userId, fields || {}),
-  hubDeleteUser: (userId: string) => call('hub_delete_user', userId),
-  hubPreparePush: (spaceId: string, entryIds?: string[] | null) =>
-    call('hub_prepare_push', spaceId, entryIds || []),
-  hubPushEntries: (
-    spaceId: string,
-    entryIds?: string[] | null,
-    spaceName?: string | null,
-    planId?: string | null,
-  ) =>
-    call(
-      'hub_push_entries',
-      spaceId,
-      entryIds || [],
-      spaceName || '',
-      planId || '',
-    ),
-  hubPreviewPull: (spaceId: string, schemeId?: string | null) =>
-    call('hub_preview_pull', spaceId, schemeId || null),
-  hubApplyPull: (
-    spaceId: string,
-    profileId?: string | null,
-    options?: Partial<BindleImportOptions> | ApiRecord | null,
-  ) => call('hub_apply_pull', spaceId, profileId || '', options || null),
-  hubReviewEntry: (
-    entryId: string,
-    reviewState: HubReviewState | string,
-    reviewNote?: string | null,
-    pushLocal?: boolean,
-    submissionId?: string | null,
-  ) =>
-    call(
-      'hub_review_entry',
-      entryId,
-      reviewState,
-      reviewNote || '',
-      pushLocal !== false,
-      submissionId || '',
-    ),
-  hubWithdrawEntry: (entryId: string) => call('hub_withdraw_entry', entryId),
+  hubSettings: bridge('hub_settings'),
+  hubBatchLinks: bridge('hub_batch_links'),
+  hubLinkBatch: bridgeNullable(
+    'hub_link_batch',
+    (invoke) => (batchId, spaceId, autoSync) =>
+      invoke(batchId || '', spaceId || '', !!autoSync),
+  ),
+  hubUnlinkBatch: bridge('hub_unlink_batch'),
+  hubSetBatchAutoSync: bridgeAdapt(
+    'hub_set_batch_auto_sync',
+    (invoke) =>
+      (
+        batchId: BridgeArg<'hub_set_batch_auto_sync', 0>,
+        enabled?: BridgeArg<'hub_set_batch_auto_sync', 1>,
+      ) => invoke(batchId, !!enabled),
+  ),
+  hubSyncBatch: bridge('hub_sync_batch'),
+  hubStopBatchSync: bridge('hub_stop_batch_sync'),
+  hubBatchSyncReport: bridge('hub_batch_sync_report'),
+  hubDetachOtherSpaceEntries: bridge('hub_detach_other_space_entries'),
+  hubSyncTick: bridge('hub_sync_tick'),
+  hubJoin: bridgeNullable(
+    'hub_join',
+    (invoke) => (serverUrl, inviteCode, name, reviewer) =>
+      invoke(serverUrl, inviteCode, name || '', reviewer || ''),
+  ),
+  hubLogin: bridgeWith(
+    'hub_login',
+    (invoke) => (serverUrl, name, code, autoReceive) =>
+      invoke(serverUrl, name, code, !!autoReceive),
+  ),
+  hubSetAutoReceiveBatches: bridgeAdapt(
+    'hub_set_auto_receive_batches',
+    (invoke) => (enabled?: BridgeArg<'hub_set_auto_receive_batches', 0>) =>
+      invoke(!!enabled),
+  ),
+  hubInitializeMembers: bridgeWith(
+    'hub_initialize_members',
+    (invoke) => (apply, choices) => invoke(!!apply, choices || {}),
+  ),
+  hubPreviewRosterSync: bridge('hub_preview_roster_sync'),
+  hubApplyRosterSync: bridgeNullable(
+    'hub_apply_roster_sync',
+    (invoke) => (choices, previewId) => invoke(choices || {}, previewId || ''),
+  ),
+  hubMemberLinks: bridge('hub_member_links'),
+  hubResetMemberCode: bridge('hub_reset_member_code'),
+  hubExportMemberAccounts: bridge('hub_export_member_accounts'),
+  hubUpdateBatchReimbursement: bridgeNullable(
+    'hub_update_batch_reimbursement',
+    (invoke) =>
+      (
+        batchId,
+        stage,
+        stageDate = '',
+        note = '',
+        expectedRevision = null,
+        alsoArchive = false,
+        unarchiveIfNeeded = false,
+      ) =>
+        invoke(
+          batchId,
+          stage,
+          stageDate || '',
+          note || '',
+          expectedRevision ?? null,
+          !!alsoArchive,
+          !!unarchiveIfNeeded,
+        ),
+  ),
+  hubBatchReimbursementHistory: bridge('hub_batch_reimbursement_history'),
+  hubConnectToken: bridge('hub_connect_token'),
+  hubRefreshMe: bridge('hub_refresh_me'),
+  hubDisconnect: bridge('hub_disconnect'),
+  hubListSpaces: bridgeWith(
+    'hub_list_spaces',
+    (invoke) => (includeArchived) => invoke(!!includeArchived),
+  ),
+  hubListSpaceEntries: bridge('hub_list_space_entries'),
+  hubCreateSpace: bridgeNullable(
+    'hub_create_space',
+    (invoke) => (name, description) => invoke(name, description || ''),
+  ),
+  hubUpdateSpace: bridgeWith(
+    'hub_update_space',
+    (invoke) => (spaceId, fields) => invoke(spaceId, fields || {}),
+  ),
+  hubListInvites: bridge('hub_list_invites'),
+  hubCreateInvite: bridgeNullable(
+    'hub_create_invite',
+    (invoke) => (role, maxUses, expiresDays, note) =>
+      invoke(role || 'member', maxUses || 20, expiresDays || 30, note || ''),
+  ),
+  hubRevokeInvite: bridge('hub_revoke_invite'),
+  hubListUsers: bridge('hub_list_users'),
+  hubUpdateUser: bridgeWith(
+    'hub_update_user',
+    (invoke) => (userId, fields) => invoke(userId, fields || {}),
+  ),
+  hubDeleteUser: bridge('hub_delete_user'),
+  hubPreparePush: bridgeAdapt(
+    'hub_prepare_push',
+    (invoke) =>
+      (
+        spaceId: BridgeArg<'hub_prepare_push', 0>,
+        entryIds?: BridgeArg<'hub_prepare_push', 1> | null,
+      ) => invoke(spaceId, entryIds || []),
+  ),
+  hubPushEntries: bridgeAdapt(
+    'hub_push_entries',
+    (invoke) =>
+      (
+        spaceId: BridgeArg<'hub_push_entries', 0>,
+        entryIds?: BridgeArg<'hub_push_entries', 1> | null,
+        spaceName?: BridgeArg<'hub_push_entries', 2> | null,
+        planId?: BridgeArg<'hub_push_entries', 3> | null,
+      ) => invoke(spaceId, entryIds || [], spaceName || '', planId || ''),
+  ),
+  hubPreviewPull: bridgeWith(
+    'hub_preview_pull',
+    (invoke) => (spaceId, schemeId) => invoke(spaceId, schemeId || null),
+  ),
+  hubApplyPull: bridgeNullable(
+    'hub_apply_pull',
+    (invoke) => (spaceId, profileId, options) =>
+      invoke(spaceId, profileId || '', options || null),
+  ),
+  hubReviewEntry: bridgeNullable(
+    'hub_review_entry',
+    (invoke) =>
+      (entryId, reviewState, reviewNote, pushLocal, submissionId) =>
+        invoke(
+          entryId,
+          reviewState,
+          reviewNote || '',
+          pushLocal !== false,
+          submissionId || '',
+        ),
+  ),
+  hubWithdrawEntry: bridge('hub_withdraw_entry'),
 };

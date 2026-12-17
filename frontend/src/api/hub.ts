@@ -1,4 +1,4 @@
-import type { ProfileHubInfo, ReimbursementStage } from './common';
+import type { HubEntryLink, ProfileHubInfo, ReimbursementStage } from './common';
 import type { BindleInspection, BindleImportResult } from './bindle';
 
 export type HubRole = 'admin' | 'member' | '';
@@ -292,4 +292,64 @@ export interface HubPullResult extends BindleImportResult {
   updated_entry_ids?: string[];
   status_updated_ids?: string[];
   withdrawn_updated?: number;
+}
+
+export interface HubBatchLinkResult {
+  batch_id: string;
+  shared: HubBatchLink;
+}
+
+export interface HubConnectionResult {
+  hub: HubSettingsState;
+  message: string;
+}
+
+export interface HubLoginResult extends HubConnectionResult {
+  name_updated: boolean;
+  old_name: string;
+  new_name: string;
+}
+
+export interface HubRefreshMeResult {
+  hub: HubSettingsState;
+  name_changed: boolean;
+  old_name: string;
+  new_name: string;
+  role_changed: boolean;
+}
+
+export interface HubResetMemberCodeResult {
+  user: HubUser;
+  login_code: string;
+  [key: string]: unknown;
+}
+
+export interface HubExportMemberAccountsResult {
+  path: string;
+  count: number;
+  missing_codes: number;
+}
+
+export interface HubUsersListResult {
+  users: HubUser[];
+  supports_user_delete: boolean;
+  supports_shared_login_codes: boolean;
+}
+
+export interface HubUpdateUserResult {
+  user: HubUser;
+  credentials_revoked: boolean;
+  hub?: HubSettingsState;
+}
+
+export interface HubReviewEntryResult {
+  entry: HubEntryMeta | Record<string, unknown>;
+  link: HubEntryLink;
+  message: string;
+}
+
+export interface HubWithdrawEntryResult {
+  entry: Record<string, unknown>;
+  link: HubEntryLink;
+  message: string;
 }

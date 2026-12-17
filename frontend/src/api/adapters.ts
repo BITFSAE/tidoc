@@ -256,6 +256,23 @@ export interface AdapterExportOptions {
   [key: string]: unknown;
 }
 
+export interface AdapterExportResult {
+  scheme_id: string;
+  changed: boolean;
+  requires_new_id: boolean;
+  ok: boolean;
+  preview: boolean;
+  path: string | null;
+  message?: string;
+  package_id?: string;
+  [key: string]: unknown;
+}
+
+export interface TitleProfilesResponse {
+  profiles: Array<{ name: string; tax_id: string }>;
+  titles: TitleProfile[];
+}
+
 export interface RebindMappings {
   fields?: Record<string, string>;
   materials?: Record<string, string>;

@@ -1,5 +1,9 @@
 export type ApiRecord = Record<string, unknown>;
 
+export type ChangedCountResult = {
+  changed: number;
+};
+
 export interface Diagnostic {
   code?: string;
   stage?: string;

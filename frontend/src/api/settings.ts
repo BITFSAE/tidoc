@@ -21,6 +21,8 @@ export interface DataPaths {
   [key: string]: unknown;
 }
 
+export type DataRootMigrationResult = { changed: boolean } & Partial<DataPaths>;
+
 export interface PrintComponentStatus {
   available: boolean;
   ipc_versions?: number[];
@@ -71,6 +73,10 @@ export interface StorageMaintenanceStatus {
 }
 
 export type UpdateChannel = 'stable' | 'beta';
+
+export interface UpdateChannelResponse {
+  channel: UpdateChannel | string;
+}
 
 export interface UpdateAssetInfo {
   size?: number;

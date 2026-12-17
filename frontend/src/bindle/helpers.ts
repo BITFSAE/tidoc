@@ -323,11 +323,11 @@ export const BindleBatch = {
   disambiguatePaths(paths: string[]): Array<{ name: string; dir: string }> {
     const counts = new Map<string, number>();
     for (const path of paths) {
-      const name = baseName(path);
+      const name = baseName(path) || '';
       counts.set(name, (counts.get(name) || 0) + 1);
     }
     return paths.map((path) => {
-      const name = baseName(path);
+      const name = baseName(path) || '';
       return {
         name,
         dir: (counts.get(name) || 0) > 1 ? BindleBatch.folderHint(path) : '',
@@ -347,7 +347,7 @@ export const BindleBatch = {
       if (row.state === 'done') {
         if (digest && !firstByDigest.has(digest)) {
           firstByDigest.set(digest, {
-            name: row.displayName || baseName(row.path),
+            name: row.displayName || baseName(row.path) || '',
             imported: true,
           });
         }
@@ -365,7 +365,7 @@ export const BindleBatch = {
           continue;
         }
         firstByDigest.set(digest, {
-          name: row.displayName || baseName(row.path),
+          name: row.displayName || baseName(row.path) || '',
           imported: false,
         });
       }

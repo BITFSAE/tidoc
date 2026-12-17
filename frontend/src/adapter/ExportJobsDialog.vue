@@ -50,7 +50,7 @@ const normalizedJobs = props.records.map((job): NormalizedJob => {
     return {
       ...file,
       resolvedPath,
-      displayName: file.filename || file.name || baseName(resolvedPath),
+      displayName: file.filename || file.name || baseName(resolvedPath) || '',
       kindLabel: (file.type && outputTypeLabels[file.type]) || '',
     };
   });

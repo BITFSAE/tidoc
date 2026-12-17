@@ -45,14 +45,14 @@ export const PaymentAiUI = (() => {
         handle.fraction?.(state.completed, state.total);
         if (!state.done) await new Promise((resolve) => setTimeout(resolve, 300));
       } while (!state.done);
-      handle.cancelable?.(null);
+      handle.cancelable?.();
       if (state.error) throw new Error(state.error);
       const failures = state.results.filter((row) => row.error && !row.cancelled);
       if (failures.length) toast(`${failures.length} 张识别失败：${failures[0].error}`, 'err');
       else if (state.cancelled_count) toast(`已取消 ${state.cancelled_count} 张，可稍后在「云识别」中继续`, 'ok');
       return state;
     } finally {
-      handle.cancelable?.(null);
+      handle.cancelable?.();
       if (owned) handle.close();
     }
   }

@@ -465,7 +465,7 @@ async function onCleanupBackups(): Promise<void> {
   const m = props.state.maintenance;
   const ok = await confirmDialog({
     title: '清理旧备份？',
-    message: `升级软件时会先保存一份数据库副本，需要回到升级前的状态时可以用它恢复。\n将删除较早的 ${m?.old_backups ?? 0} 份（共 ${fmtBytes(m?.old_backups_size)}），保留最近 2 份。删除后不能恢复。`,
+    message: `升级软件时会先保存一份数据库副本，需要回到升级前的状态时可以用它恢复。\n将删除较早的 ${m?.old_backups ?? 0} 份（共 ${fmtBytes(m?.old_backups_size ?? 0)}），保留最近 2 份。删除后不能恢复。`,
     confirmText: '清理旧备份',
     danger: true,
   });

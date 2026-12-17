@@ -32,7 +32,7 @@ const githubIconHtml = computed(() => wrapSvg(I.github, 18));
 const updates = computed(() => props.state.status?.updates || []);
 const availableItems = computed(() => updates.value.filter((item) => item.available));
 const coreUpdate = computed(() => availableItems.value.find((item) => item.component === 'core'));
-const checkedAt = computed(() => fmtCheckTime(props.state.status?.checked_at));
+const checkedAt = computed(() => fmtCheckTime(props.state.status?.checked_at ?? ''));
 
 const summaryTitle = computed(() => {
   if (!availableItems.value.length) return '已经是最新版本';
@@ -86,7 +86,7 @@ function installButtonText(u: UpdateItem): string {
 }
 
 function metaText(u: UpdateItem): string {
-  const assetSize = fmtBytes(u.asset?.size);
+  const assetSize = fmtBytes(u.asset?.size ?? 0);
   return [
     `当前 ${u.current_version ? `v${u.current_version}` : '未安装'}`,
     `最新 v${u.latest_version || '未知'}`,
@@ -161,7 +161,7 @@ function notesOf(u: UpdateItem): string[] {
                   <span class="update-badge" :class="badgeClass(u)">{{ badgeText(u) }}</span>
                 </span>
                 <span v-else class="update-badge" :class="badgeClass(u)">{{ badgeText(u) }}</span>
-                <span v-if="u.available && isPrerelease(u.latest_version)" class="update-badge beta">测试版</span>
+                <span v-if="u.available && isPrerelease(u.latest_version ?? '')" class="update-badge beta">测试版</span>
               </div>
               <span>{{ metaText(u) }}</span>
               <span v-if="installableOf(u)" class="update-component-description">

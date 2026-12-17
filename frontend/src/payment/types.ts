@@ -68,7 +68,7 @@ export interface PaymentAiBalanceResponse {
 export interface PaymentAiProgressHandle {
   update: (message: string) => void;
   fraction?: (done: number, total: number) => void;
-  cancelable?: (onCancel: (() => void) | null) => void;
+  cancelable?: (onCancel?: () => void) => void;
   close: () => void;
 }
 

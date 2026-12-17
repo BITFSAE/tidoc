@@ -282,15 +282,15 @@ export function openBindleBatch(
       ? AdapterUI.chooser(initialScheme)
       : '';
 
-  let actions: BindleBatchActions | null = null;
+  const actionsRef: { current: BindleBatchActions | null } = { current: null };
   let dialog: ModalHandle | null = null;
 
   const footNote = el('span', 'modal-foot-note');
   const closeBtn = mkBtn('关闭', 'ghost', () => {
-    actions?.handleCloseClick();
+    actionsRef.current?.handleCloseClick();
   });
   const runBtn = mkBtn('导入所选', 'primary', () => {
-    actions?.handleRunClick();
+    actionsRef.current?.handleRunClick();
   });
 
   const applyFooter = (state: BindleBatchFooterState): void => {
@@ -321,7 +321,7 @@ export function openBindleBatch(
       dialog?.close();
     },
     onRegisterActions: (registered: BindleBatchActions) => {
-      actions = registered;
+      actionsRef.current = registered;
     },
   });
   app.mount(body);
@@ -333,9 +333,9 @@ export function openBindleBatch(
     wide: true,
     body,
     footer: [footNote, closeBtn, runBtn],
-    guard: () => !(actions?.isBusy() ?? false),
+    guard: () => !(actionsRef.current?.isBusy() ?? false),
     onClose: () => {
-      actions?.markClosed();
+      actionsRef.current?.markClosed();
       app.unmount();
       if (winGlobals.ActiveBindleBatch?.mask === dialog?.mask) {
         winGlobals.ActiveBindleBatch = null;
@@ -345,17 +345,17 @@ export function openBindleBatch(
   });
 
   if (!dialog.body.contains(body)) {
-    actions?.markClosed();
+    actionsRef.current?.markClosed();
     app.unmount();
     return dialog;
   }
 
   winGlobals.ActiveBindleBatch = {
     mask: dialog.mask,
-    isBusy: () => actions?.isBusy() ?? false,
+    isBusy: () => actionsRef.current?.isBusy() ?? false,
     addPaths: (paths: string[], stagedPaths?: string[]) =>
-      actions?.addPaths(paths, stagedPaths) ?? 0,
+      actionsRef.current?.addPaths(paths, stagedPaths) ?? 0,
   };
-  actions?.startInitialInspect();
+  actionsRef.current?.startInitialInspect();
   return dialog;
 }

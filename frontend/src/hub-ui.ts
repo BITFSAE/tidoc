@@ -23,7 +23,7 @@ import {
   toast,
   uiIcon,
 } from './app';
-import { openBindleImportPreview } from './bindle-ui';
+import { openBindleImportPreview, type BindleImportOptions } from './bindle-ui';
 import HubBatchBar from './hub/HubBatchBar.vue';
 import HubBatchReviewModal, {
   type BatchReviewIssueRow,
@@ -1051,7 +1051,7 @@ async function openPullPreview(
       progressText: '正在下载缺失材料并同步到本机…',
       busyText: '正在同步…',
       reopenWithScheme: (scheme: string) => Api.hubPreviewPull(space.id, scheme),
-      applyImport: (_tampered: boolean, opts: unknown) =>
+      applyImport: (_tampered: boolean, opts: BindleImportOptions) =>
         Api.hubApplyPull(space.id, State.currentProfileId, opts),
       onImported: (r: unknown) => {
         void onDone?.(r);
@@ -2290,7 +2290,7 @@ function openDeleteUserDialog(
 
   const footer: HTMLButtonElement[] = [cancelBtn];
   if (!user.disabled) {
-    disableInsteadBtn = mkBtn('改用停用', 'primary', async () => {
+    const btn: HTMLButtonElement = mkBtn('改用停用', 'primary', async () => {
       if (busy) return;
       if (reqEpoch !== hubRuntime.sessionEpoch || reqIdentity !== hubRuntime.syncIdentity) {
         d.close();
@@ -2300,7 +2300,7 @@ function openDeleteUserDialog(
       busy = true;
       cancelBtn.disabled = true;
       delBtn.disabled = true;
-      setButtonBusy(disableInsteadBtn, true, '停用中…');
+      setButtonBusy(btn, true, '停用中…');
       try {
         await Api.hubUpdateUser(user.id, { disabled: true });
         d.close();
@@ -2315,12 +2315,13 @@ function openDeleteUserDialog(
         if (d.mask?.isConnected) {
           cancelBtn.disabled = false;
           if (supportsDelete) delBtn.disabled = false;
-          setButtonBusy(disableInsteadBtn, false);
+          setButtonBusy(btn, false);
         }
       }
     });
-    if (supportsDelete) disableInsteadBtn.classList.add('hidden');
-    footer.push(disableInsteadBtn);
+    if (supportsDelete) btn.classList.add('hidden');
+    footer.push(btn);
+    disableInsteadBtn = btn;
   }
   footer.push(delBtn);
 

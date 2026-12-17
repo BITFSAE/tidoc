@@ -875,7 +875,7 @@ async function handleCancel(): Promise<void> {
 }
 
 function managePayees(): void {
-  props.onOpenPayees(props.entries[0]?.scheme_id, async () => {
+  props.onOpenPayees(props.entries[0]?.scheme_id ?? undefined, async () => {
     const nextPeople = await Api.listPayees();
     people.value = nextPeople;
     if (!nextPeople.some((p) => p.id === selectedPayeeId.value)) {

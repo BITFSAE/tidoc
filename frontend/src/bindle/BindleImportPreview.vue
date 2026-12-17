@@ -78,7 +78,7 @@ const initialBatchTarget = presetBatchValid
 const suggestedBatchName =
   (preset?.batchMode === 'new' && String(preset.batchName || '').trim()) ||
   props.options.suggestedBatchName ||
-  baseName(props.path).replace(/\.tidoc$/i, '').trim();
+  (baseName(props.path) || '').replace(/\.tidoc$/i, '').trim();
 const initialMoveExisting = Boolean(preset?.moveExisting && defaultBatchMode !== 'none');
 const initialTag = String(preset?.tag || '').trim();
 const sourceLabel = props.options.sourceLabel || baseName(props.path);

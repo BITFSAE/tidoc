@@ -135,7 +135,7 @@ export interface TidocEntry {
   profile_id?: string;
   profile_name?: string;
   batches?: TidocBatch[];
-  batch_id?: string;
+  batch_id?: string | null;
   check_lines?: TidocCheckLine[];
   hub?: HubEntryMeta | null;
 }

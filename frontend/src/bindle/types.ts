@@ -166,7 +166,7 @@ export interface EntryBatchOverride {
   batch_name?: string;
 }
 
-export interface BindleImportOptions {
+export type BindleImportOptions = {
   profile_overrides: Record<string, { name: string; reviewer: string }>;
   tags: string[];
   batch_id: string;
@@ -179,7 +179,7 @@ export interface BindleImportOptions {
   scheme_id?: string | null;
   profile_mappings: Record<string, string>;
   role_mappings: Record<string, Record<string, string>>;
-}
+};
 
 export interface BindleImportResult {
   message: string;

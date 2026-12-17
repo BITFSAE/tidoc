@@ -188,7 +188,7 @@ export async function detectQrTicketImages(
   for (const path of list) {
     const verdict = verdicts.get(path);
     if (!verdict) { found.rest.push(path); continue; }
-    const name = baseName(path);
+    const name = baseName(path) || '';
     if (verdict.kind === 'ticket') {
       const key = verdict.invoice_no || path;
       if (seen.has(key)) { found.duplicates.push(path); continue; }

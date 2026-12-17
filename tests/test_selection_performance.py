@@ -388,3 +388,16 @@ def test_custom_material_button_tracks_role_and_lock_without_rebinding():
   assert.equal(button(), null);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)
+
+
+def test_bulk_lock_check_scans_visible_entries_once_and_falls_back_to_scope():
+    run_selection(r"""
+let reads = 0;
+const ids = State.entries.map(e => e.id);
+State.entries = ids.map(id => ({get id() { reads++; return id; }}));
+const locked = [{id: 'b', reimbursement_stage: 'reimbursed'}];
+State.hubScopeEntries = [{id: ids[0], batches: locked}, {id: 'hidden', batches: locked}];
+assert.equal(selectionHasReimbursed(ids), false);
+assert.equal(reads, ids.length);
+assert.equal(selectionHasReimbursed(['hidden']), true);
+""")

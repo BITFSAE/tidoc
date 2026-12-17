@@ -24,12 +24,12 @@ export function isBatchReimbursed(batch?: { reimbursement_stage?: string } | nul
   return batchReimbStage(batch) === 'reimbursed';
 }
 
-export function entryReimbursedBatch(entry?: WorkspaceEntry | TidocEntry | null): WorkspaceBatch | WorkspaceEntryBatch | null {
+export function entryReimbursedBatch(entry?: WorkspaceEntry | TidocEntry | null, lookupMembership = true): WorkspaceBatch | WorkspaceEntryBatch | null {
   if (!entry) return null;
   const entries: WorkspaceEntry[] = entryState.entries;
   const batchesCache: WorkspaceBatch[] = batchState.batches || [];
   const currentBatch = batchState.currentBatch as WorkspaceBatch | null;
-  const batches = (Array.isArray(entry.batches)
+  const batches = (Array.isArray(entry.batches) || !lookupMembership
     ? entry.batches
     : (entries.find((item) => item.id === entry.id)?.batches || null)) as WorkspaceEntryBatch[] | null;
   if (Array.isArray(batches)) {
@@ -62,13 +62,17 @@ export function isEntryReimbursed(entry?: WorkspaceEntry | TidocEntry | null): b
 }
 
 export function selectionHasReimbursed(ids?: string[] | null): boolean {
-  const entries: WorkspaceEntry[] = entryState.entries || [];
-  const scopeEntries: WorkspaceEntry[] = (batchState.hubScopeEntries as WorkspaceEntry[] | null) || [];
-  return (ids || []).some((id) => {
-    const entry = entries.find((item) => item.id === id)
-      || scopeEntries.find((item) => item.id === id);
-    return entry ? isEntryReimbursed(entry) : false;
-  });
+  if (!ids?.length) return false;
+  const remaining = new Set(ids);
+  // 优先使用当前列表，只有筛选后不可见的条目才回查协同范围。
+  for (const entries of [entryState.entries, batchState.hubScopeEntries || []]) {
+    for (const entry of entries) {
+      if (!remaining.delete(entry.id)) continue;
+      if (entryReimbursedBatch(entry, false)) return true;
+      if (!remaining.size) return false;
+    }
+  }
+  return false;
 }
 
 // 附件归属的方案材料角色；内置类型的角色标识与附件类型一致。

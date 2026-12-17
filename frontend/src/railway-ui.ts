@@ -103,6 +103,7 @@ export const RailwayUI = (() => {
   };
 
   function clearConditions(): void {
+    State.trainFilter = '';
     Object.keys(filters).forEach((id) => {
       if (isBarMounted() && id in railwayBarState.values) {
         railwayBarState.values[id as RailwayBarFieldId] = '';
@@ -188,7 +189,7 @@ export const RailwayUI = (() => {
         if (State.groupBy === 'passenger' || State.groupBy === 'corridor') State.groupBy = 'none';
         const sort = document.getElementById('sortSelect') as HTMLSelectElement | null;
         if (sort && sort.value === 'travel_date') {
-          sort.value = 'updated';
+          sort.value = State.sortField = 'updated';
           State.sortDir = 'desc';
           if (typeof syncSortDirButton === 'function') syncSortDirButton();
         }
@@ -269,7 +270,7 @@ export const RailwayUI = (() => {
     const sort = document.getElementById('sortSelect') as HTMLSelectElement | null;
     const entriesLoaded = Array.isArray(State.entries) && State.entries.length > 0;
     if (sort && sort.value === 'travel_date' && (!scopeHasRailway || filterType === 'general' || (State.viewTypesKnown && entriesLoaded && !viewHasRailway && !active()))) {
-      sort.value = 'updated';
+      sort.value = State.sortField = 'updated';
       State.sortDir = 'desc';
       if (typeof syncSortDirButton === 'function') syncSortDirButton();
     }

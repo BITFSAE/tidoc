@@ -66,6 +66,20 @@ ctx.run(`
   });
 `, '<setup>');
 ctx.sandbox.loadComponent = name => ctx.loadSubModule(path.join(FRONTEND_SRC, name + '.vue')).default;
+ctx.run(`
+  function renderTestCard(entry) {
+    State.entries = [entry];
+    const summary = updateListSummary, suggest = updateOcrSuggestBar;
+    try {
+      updateListSummary = updateOcrSuggestBar = () => {};
+      renderEntries();
+      return entryCardNodes.get(entry.id);
+    } finally {
+      updateListSummary = summary;
+      updateOcrSuggestBar = suggest;
+    }
+  }
+`, '<card fixture>');
 ctx.run(process.argv[2], '<test>');
 """
     result = run_node_script(harness, script, "railway" if railway else "", prelude, check=False)
@@ -74,6 +88,9 @@ ctx.run(process.argv[2], '<test>');
 
 def test_clear_selection_scales_with_selected_cards_and_drops_hidden_selections():
     run_selection(r"""
+(async () => {
+globalThis.HubUI = { batchReviewAvailable: () => false };
+Vue.createApp(loadComponent('workspace/SelectionBar')).mount(document.body.appendChild(document.createElement('div')));
 selectEntryFromCard('entry-7', false);
 selectEntryFromCard('entry-1500', false);
 State.selected.add('filtered-out');
@@ -85,18 +102,24 @@ assert.equal(readCount(), 2);  // The other 1998 cards are untouched.
 for (const id of ['entry-7', 'entry-1500']) {
   assert.equal(entryCardNodes.get(id).getAttribute('aria-selected'), 'false');
 }
+await Vue.nextTick();
 assert.equal(document.querySelector('#selCount').textContent, '选择条目');
+})().catch(e => {console.error(e); process.exitCode = 1;});
 """)
 
 
 def test_repeated_select_all_does_not_revisit_cards_and_updates_the_action():
     run_selection(r"""
+(async () => {
+globalThis.HubUI = { batchReviewAvailable: () => false };
+Vue.createApp(loadComponent('workspace/SelectionBar')).mount(document.body.appendChild(document.createElement('div')));
 State.selected.add('filtered-out');
 selectAllVisible();
 assert.equal(State.selected.size, 2001);
 assert.equal(State.selected.has('filtered-out'), true);
+await Vue.nextTick();
 assert.equal(document.querySelector('#selCount').textContent, '已选 2001（筛选外 1）');
-assert.equal(document.querySelector('#selectAllBtn').label.textContent, '取消全选');
+assert.equal(document.querySelector('#selectAllBtn span').textContent, '取消全选');
 resetReads();
 selectAllVisible();
 assert.equal(readCount(), 0);
@@ -104,7 +127,9 @@ toggleSelectAllVisible();
 assert.deepEqual([...State.selected], ['filtered-out']);
 clearEntrySelection();
 assert.equal(State.selected.size, 0);
-assert.equal(document.querySelector('#selectAllBtn').label.textContent, '全选');
+await Vue.nextTick();
+assert.equal(document.querySelector('#selectAllBtn span').textContent, '全选');
+})().catch(e => {console.error(e); process.exitCode = 1;});
 """)
 
 
@@ -159,22 +184,25 @@ renderEntries = () => { renders++; };
 renderBatchFolders = () => {};
 syncFilterControlStates = () => {};
 (async () => {
+  State.quickView = 'warning';
   const first = refreshEntries();
   await new Promise((resolve) => setTimeout(resolve, 0));
   const second = refreshEntries();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  pending[1]([{id: 'new'}]);
+  pending[1]([{id: 'new', check_open: ['amount']}]);
   await second;
-  pending[0]([{id: 'old'}]);
+  pending[0]([{id: 'old', check_open: ['payment']}]);
   await first;
   assert.deepEqual(State.entries.map((entry) => entry.id), ['new']);
+  assert.equal(State.checkCategoryCounts.amount, 1);
+  assert.equal(State.checkCategoryCounts.payment, undefined);
   assert.equal(renders, 1);
   assert.equal(State.batches[0].stats.incomplete, 2);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """)
 
 
-def test_relist_reuses_unchanged_cards_and_invalidates_updated_amounts_and_locks():
+def test_relist_reuses_cards_and_updates_amounts_and_locks_in_place():
     run_selection(r"""
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
 const entries = [
@@ -183,7 +211,7 @@ const entries = [
 ];
 State.entries = entries;
 State.groupBy = 'none';
-updateListSummary = updateOcrSuggestBar = renderCheckCategoryBar = updateSelectionBar = () => {};
+updateListSummary = updateOcrSuggestBar = () => {};
 renderEntries();
 const first = entryCardNodes.get('one');
 const second = entryCardNodes.get('two');
@@ -198,7 +226,8 @@ assert.equal(second.classList.contains('selected'), false);
 entries[1].total = '35.00';
 State.batches = [{id: 'b', name: '测试批次', reimbursement_stage: 'reimbursed'}];
 renderEntries();
-assert.notEqual(entryCardNodes.get('one'), first);
+assert.equal(entryCardNodes.get('one'), first);
+assert.equal(entryCardNodes.get('two'), second);
 let notice = '';
 toast = (message) => { notice = message; };
 entryCardNodes.get('one').querySelector('[data-card-action="paid"]').click();
@@ -208,4 +237,100 @@ State.entries = [entries[1]];
 renderEntries();
 assert.equal(entryCardNodes.has('one'), false);
 assert.equal(entryCardOrder.length, 1);
+""")
+
+
+def test_single_card_refresh_patches_in_place_and_keeps_focus_and_group_meta():
+    run_selection(r"""
+(async () => {
+  globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
+  document.body.appendChild(document.querySelector('#entryList'));
+  const entries = [
+    { id: 'a1', title: '甲', total: '10.00', attachments: [], fields: {} },
+    { id: 'a2', title: '甲', total: '20.00', attachments: [], fields: {} },
+    { id: 'b1', title: '乙', total: '30.00', attachments: [], fields: {} },
+  ];
+  State.entries = entries;
+  State.groupBy = 'title';
+  renderEntries();
+  const cardA1 = entryCardNodes.get('a1');
+  const cardA2 = entryCardNodes.get('a2');
+  const cardB1 = entryCardNodes.get('b1');
+  focusEntryCard('a1', false);
+  assert.equal(document.activeElement, cardA1);
+  assert.match(entrySelectionGroups.get('a1').meta.textContent, /合计 ¥30\.00/);
+
+  // Single-card refresh updates only a1 and its group meta while preserving DOM nodes and focus.
+  await refreshEntryCard('a1', {
+    id: 'a1', title: '甲', total: '45.00', attachments: [], fields: {},
+  });
+  assert.equal(entryCardNodes.get('a1'), cardA1);
+  assert.equal(entryCardNodes.get('a2'), cardA2);
+  assert.equal(entryCardNodes.get('b1'), cardB1);
+  assert.equal(document.activeElement, cardA1);
+  assert.match(cardA1.textContent, /45\.00/);
+  assert.match(entrySelectionGroups.get('a1').meta.textContent, /合计 ¥65\.00/);
+  assert.match(document.querySelector('#stats').textContent, /合计 ¥95\.00/);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_empty_state_renders_declaratively_and_clears_card_indices():
+    run_selection(r"""
+globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
+State.entries = [{ id: 'e1', title: '甲', total: '12.00' }];
+State.groupBy = 'none';
+renderEntries();
+assert.equal(entryCardNodes.size, 1);
+assert.equal(document.querySelector('#entryList').hidden, false);
+assert.equal(document.querySelector('#emptyState').hidden, true);
+
+State.entries = [];
+State.archivedSearchMatches = { keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 };
+renderEntries();
+assert.equal(entryCardNodes.size, 0);
+assert.equal(entryCardOrder.length, 0);
+assert.equal(document.querySelector('#entryList').hidden, true);
+const emptyBox = document.querySelector('#emptyState');
+assert.equal(emptyBox.hidden, false);
+assert.match(emptyBox.querySelector('#emptyTitle').textContent, /还没有报账条目/);
+assert.match(emptyBox.querySelector('.archived-match-bar').textContent, /已归档中还有 2 条匹配/);
+""")
+
+
+def test_grouped_list_toggle_group_selection_and_mode_switching():
+    run_selection(r"""
+globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
+State.batchFilter = 'batch-1';
+State.groupBy = 'title';
+State.entries = [
+  { id: 'a1', title: '甲', total: '1.00' },
+  { id: 'b1', title: '乙', total: '2.00' },
+  { id: 'a2', title: '甲', total: '3.00' },
+];
+State.selected = new Set(['a1']);
+renderEntries();
+const list = document.querySelector('#entryList');
+assert.equal(list.children.length, 2);
+const group = entrySelectionGroups.get('a1');
+assert.deepEqual([...group.content.children].map((card) => card.dataset.entryId), ['a1', 'a2']);
+group.toggle.click();
+assert.equal(group.content.hidden, true);
+assert.equal(group.toggle.getAttribute('aria-expanded'), 'false');
+assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['b1']);
+group.button.click();
+assert.deepEqual([...State.selected].sort(), ['a1', 'a2']);
+assert.equal(group.button.getAttribute('aria-checked'), 'true');
+
+// Re-rendering keeps collapsed state and switches cleanly back to flat list.
+renderEntries();
+assert.equal(entrySelectionGroups.get('a1').content.hidden, true);
+entrySelectionGroups.get('a1').toggle.click();
+assert.equal(entrySelectionGroups.get('a1').content.hidden, false);
+assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['a1', 'a2', 'b1']);
+
+State.groupBy = 'none';
+renderEntries();
+assert.equal(entrySelectionGroups.size, 0);
+assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['a1', 'b1', 'a2']);
 """)

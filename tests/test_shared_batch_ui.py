@@ -688,7 +688,7 @@ assert.match(barEl.innerHTML, /已审核 4/);
 let activeFilter = '';
 context.setHubReviewFilter = (val) => {
   calls.push(['setHubFilter', val]);
-  activeFilter = val;
+  context.State.reviewFilter = activeFilter = val;
 };
 const filterSelectEl = el('select');
 Object.defineProperty(filterSelectEl, 'value', {
@@ -800,10 +800,10 @@ State.batchFilter = 'batch-1';
 State.groupBy = 'profile';
 State.sortDir = 'asc';
 State.selected = new Set(['e1']);
-$('#filterProfile').value = 'prof-1';
-$('#filterKeyword').value = '餐费';
-$('#filterAmountMin').value = '100';
-$('#filterCheck').value = 'warning';
+State.profileFilter = 'prof-1';
+State.keyword = '餐费';
+State.amountMin = '100';
+State.checkFilter = 'warning';
 State.tagFilter = '电控';
 State.notesFilter = 'yes';
 State.paymentCountFilter = 'none';
@@ -811,7 +811,7 @@ State.quickView = 'incomplete';
 
 // Ordinary review filter keeps all other filters (combinable).
 setHubReviewFilter('updated');
-assert.equal($('#filterHubReview').value, 'updated');
+assert.equal(State.reviewFilter, 'updated');
 let filters = currentFilters();
 assert.equal(filters.hub_review_state, 'updated');
 assert.equal(filters.profile_id, 'prof-1');
@@ -845,7 +845,7 @@ assert.equal(railwayCleared, 0);
 setHubReviewFilter('locked');
 assert.equal(currentFilters().hub_review_state, 'locked');
 clearAllFilters();
-assert.equal($('#filterHubReview').value, '');
+assert.equal(State.reviewFilter, '');
 assert.equal(State.batchFilter, '');
 assert.equal(currentFilters().hub_review_state, undefined);
 """)
@@ -1292,7 +1292,7 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
 
   // Card batch badge distinguishes shared batches with a cloud icon via State.batches lookup.
   State.batchFilter = '';
-  const sharedCard = entryCard({
+  const sharedCard = renderTestCard({
     id: 'e_shared',
     total: 100,
     batches: [{id: 'shared', name: '团队待办'}, {id: 'local', name: '本地待办'}],

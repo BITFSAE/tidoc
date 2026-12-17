@@ -19,8 +19,8 @@ const refund = {...sale, id:'fee', total:'49.00', railway:{...sale.railway, busi
 def test_filters_keep_billing_travel_and_claimant_separate_and_clear_railway_only():
     run_selection(SETUP + r"""
 State.batchFilter = 'current-batch';
-document.querySelector('#filterProfile').value = 'owner';
-document.querySelector('#filterDateFrom').value = '2026-11-27';
+State.profileFilter = 'owner';
+State.dateFrom = '2026-11-27';
 document.getElementById('filterInvoiceType').value = 'railway';
 document.getElementById('filterPassenger').value = '示例旅客';
 document.getElementById('filterDeparture').value = '合肥南';
@@ -49,8 +49,13 @@ assert.equal(entryGroupKey({...sale, profile_id:'someone-else'}), entryGroupKey(
 // 首尾空白与筛选、下拉选项一样忽略，同名乘车人只成一组。
 assert.equal(entryGroupKey({...sale, railway:{...sale.railway, passenger_name:' 示例旅客 '}}), entryGroupKey(sale));
 assert.equal(RailwayUI.feeTotal([sale, refund, ordinary]), 49);
-assert.ok(entryGroupMeta([sale, refund]).includes('¥541.50'));
-assert.ok(entryGroupMeta([sale, refund]).includes('含 1 笔退票费'));
+globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
+State.entries = [sale, refund];
+updateListSummary = updateOcrSuggestBar = () => {};
+renderEntries();
+const meta = document.querySelector('#entryList').querySelector('.group-meta');
+assert.ok(meta.textContent.includes('¥541.50'));
+assert.ok(meta.textContent.includes('含 1 笔退票费'));
 const RailwayCardMain = loadComponent('railway/RailwayCardMain');
 const RailwayDetailSummary = loadComponent('railway/RailwayDetailSummary');
 function renderTicket(component, entry) {
@@ -125,7 +130,7 @@ assert.equal(entryGroupKey(ticket('合肥', '北京丰台')), entryGroupKey(tick
 assert.equal(entryGroupKey({id:'ordinary', invoice_type:'general'}), 'railway:nonrailway');
 State.groupBy = 'none';
 
-// 站名里的标记不能原样进入组标题 HTML；renderGroupedEntries 用 esc(name) 写标题。
+// 站名里的标记不能原样进入组标题 HTML。
 const unsafeLabel = RailwayUI.corridorLabel(RailwayUI.corridorKey(ticket('<img src=x onerror=bad()>', '北京南')));
 assert.ok(unsafeLabel.includes('<img'));
 assert.ok(!esc(unsafeLabel).includes('<') && esc(unsafeLabel).includes('&lt;img'));
@@ -268,7 +273,7 @@ const railEntry = {
   fields: { paid_amount: { current: '492.50', origin: '492.50' } },
   batches: [], tags: [],
 };
-const railCard = entryCard(railEntry);
+const railCard = renderTestCard(railEntry);
 const railCardHtml = railCard.innerHTML;
 assert.ok(railCardHtml.includes('data-card-action="invoice"'));
 assert.ok(!railCardHtml.includes('data-card-action="paid"'));
@@ -291,7 +296,7 @@ const genEntry = {
   fields: { paid_amount: { current: '88.00', origin: '88.00' } },
   batches: [], tags: [],
 };
-const genActions = entryCard(genEntry).innerHTML;
+const genActions = renderTestCard(genEntry).innerHTML;
 assert.ok(genActions.includes('data-card-action="invoice"'));
 assert.ok(genActions.includes('data-card-owner="owner"'));
 assert.ok(genActions.includes('张三'));
@@ -402,7 +407,7 @@ assert.equal(selNodes.filterPaymentCount._opts.find((o) => o.value === 'multiple
 
 // 选项在取列表之前刷新：范围外的筛选值清掉，列表随后按新范围重新取，不留看不见的条件。
 State.scopeOptions = { titles: ['抬头甲'], profile_ids: ['p1'], tags: ['办公'] };
-selNodes.filterProfile.value = 'p2';
+selNodes.filterProfile.value = State.profileFilter = 'p2';
 applyProfileOptions(State.scopeOptions, oneGeneral);
 assert.deepEqual(selNodes.filterProfile._opts.map((o) => o.value), ['', 'p1']);
 assert.equal(selNodes.filterProfile.value, '');
@@ -419,7 +424,7 @@ assert.deepEqual(selNodes.filterTitle._opts.map((o) => o.value), ['', '抬头甲
 assert.equal(selNodes.filterTitle.value, '');
 
 // 仍在范围里的报账人保留选中值，可见列表里没有他的条目也不把筛选重置成「全部」。
-selNodes.filterProfile.value = 'p1';
+selNodes.filterProfile.value = State.profileFilter = 'p1';
 applyProfileOptions({ profile_ids: ['p1', 'p2'] }, [{ ...oneGeneral, profile_id: 'p2' }]);
 assert.deepEqual(selNodes.filterProfile._opts.map((o) => o.value), ['', 'p1', 'p2']);
 assert.equal(selNodes.filterProfile.value, 'p1');

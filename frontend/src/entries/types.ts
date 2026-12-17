@@ -204,4 +204,87 @@ export interface EntryCardHandlers {
   onAttachmentContextMenu: (action: AttachmentCardAction) => void | Promise<void>;
   onLockedAction: () => void;
   onMount: (card: HTMLElement, right: HTMLElement, main: HTMLElement) => void;
+  onUpdate?: (card: HTMLElement, right: HTMLElement, main: HTMLElement) => void;
+  onUnmount?: (card: HTMLElement, id: string) => void;
+}
+
+export interface EntryCardItem {
+  id: string;
+  entry: WorkspaceEntry;
+  model: EntryCardViewModel;
+  handlers: EntryCardHandlers;
+}
+
+export interface EntryGroupViewModel {
+  key: string;
+  name: string;
+  titleClass: string;
+  collapseKey: string;
+  collapsed: boolean;
+  contentId: string;
+  items: EntryCardItem[];
+  entries: WorkspaceEntry[];
+  size: number;
+  totalText: string;
+  readyCount: number;
+  refundCount: number;
+  selectedCount: number;
+}
+
+export interface EntryGroupHandlers {
+  onSelectGroup: (group: EntrySelectionGroup) => void;
+  onToggleGroup: (group: EntrySelectionGroup) => void;
+  onRegisterGroup: (group: EntrySelectionGroup) => void;
+  onUnregisterGroup: (group: EntrySelectionGroup) => void;
+}
+
+export interface ArchivedMatchBarModel {
+  inEmpty: boolean;
+  mode: 'keep' | 'clear';
+  count: number;
+  keyword: string;
+}
+
+export interface EntryStatsPersonModel {
+  profileId: string;
+  label: string;
+  count: number;
+  totalText: string;
+  incomplete: number;
+  active: boolean;
+}
+
+export interface EntryStatsViewModel {
+  batch: WorkspaceBatch | null;
+  batchStage: ReimbursementStage;
+  batchReimbursed: boolean;
+  batchDatePart: string;
+  batchTitle: string;
+  checkCircleIconHtml: string;
+  noteIconHtml: string;
+  entryCount: number;
+  totalText: string;
+  paidSum: number;
+  paidText: string;
+  modifiedCount: number;
+  refundFees: number;
+  refundFeesText: string;
+  batchNote: string;
+  byPerson: EntryStatsPersonModel[];
+}
+
+export type EntryEmptyKind =
+  | 'archived-filtered'
+  | 'archived-empty'
+  | 'active-all-archived'
+  | 'warning-all-reviewed'
+  | 'filtered-empty'
+  | 'initial-empty';
+
+export interface EntryEmptyStateViewModel {
+  kind: EntryEmptyKind;
+  title: string;
+  subtitle: string;
+  actionLabel: string;
+  archivedMatch: ArchivedMatchBarModel | null;
 }

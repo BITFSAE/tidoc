@@ -8,12 +8,15 @@ def test_inspection_dialog_explicit_replace_keep_and_cancel():
 (async () => {
   const detail = {existing_ids: ['one', 'two'], attachments: [
     {id: 'one', original_name: 'first.pdf'}, {id: 'two', original_name: 'second.pdf'}]};
-  let config, focused, selected = {value: 'one'};
-  document.createElement = () => ({className: '', innerHTML: '', querySelector: () => selected});
+  let config, focused;
   mkBtn = (text, style, onclick) => ({text, onclick, focus: () => {focused = text;}});
   modal = options => {config = options; return {close() {options.onClose();}};};
   const replace = askInspectionReplacement(detail);
   assert.equal(focused, '取消');
+  const select = config.body.querySelector('[data-inspection-replace]');
+  assert.equal(select.value, 'two');
+  select.value = 'one';
+  select.dispatchEvent(new Event('change', { bubbles: true }));
   config.footer.find(btn => btn.text === '替换所选查验单').onclick();
   assert.deepEqual(await replace, {inspection_action: 'replace', inspection_existing_ids: ['one','two'], inspection_replace_id: 'one'});
   const keep = askInspectionReplacement(detail);

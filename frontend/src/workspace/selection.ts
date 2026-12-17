@@ -1,7 +1,7 @@
 import type { EntrySelectionGroup, WorkspaceEntry } from '../entries/types';
 import { State } from './state';
 import { entryCardNodes, entryCardOrder, entryCardPositions, entrySelectionGroups, $ } from './common';
-import { updateSelectionBar, focusEntryCard } from './entries';
+import { focusEntryCard } from './entries';
 
 // ------------------------------------------------------------------ 选择 / 批量
 export function toggleSelect(id: string, range = false): void {
@@ -67,7 +67,6 @@ export function syncVisibleSelectionState(changedIds: string[] | null = null): v
     if (group.button.textContent !== label) group.button.textContent = label;
     group.button.setAttribute('aria-checked', group.selectedCount === group.size ? 'true' : group.selectedCount ? 'mixed' : 'false');
   }
-  updateSelectionBar();
 }
 
 export async function selectAllVisible(): Promise<void> {

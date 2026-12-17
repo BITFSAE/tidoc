@@ -1,7 +1,7 @@
 import { reactive } from 'vue';
 import { Api } from '../api';
 import { State } from './state';
-import { $, esc, toast, DOCS_SITE_URL, MOD_KEY, USAGE_GUIDE_SEEN_KEY, baseName } from './common';
+import { $, toast, DOCS_SITE_URL, MOD_KEY, USAGE_GUIDE_SEEN_KEY, baseName } from './common';
 import { refreshOcrStatus, setUpdateNotice, renderCoreUpdateAction } from './startup';
 import { modal, openOnce, mkBtn } from './modal';
 import { UPDATE_COMPONENTS } from './settings';
@@ -226,12 +226,6 @@ export async function maybeShowFirstUseGuide(): Promise<void> {
   setTimeout(() => {
     if (!$('#modalRoot').lastChild && !localStorage.getItem(USAGE_GUIDE_SEEN_KEY)) openUsageGuide(true);
   }, 450);
-}
-
-export function usageGuideStepsMarkup(): string {
-  return USAGE_GUIDE_STEPS.map(
-    (step) => `<div><b>${esc(step.title)}</b><span>${esc(step.description)}</span></div>`,
-  ).join('');
 }
 
 export function openUsageGuide(firstRun = false) {

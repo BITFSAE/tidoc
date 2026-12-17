@@ -1,4 +1,8 @@
-import { $, el, esc, CLOSE_ICON } from './common';
+import { mountVue } from '../mount';
+import ModalFrame from '../dialogs/ModalFrame.vue';
+import ConfirmDialog from '../dialogs/ConfirmDialog.vue';
+import ModalLoadingBody from '../dialogs/ModalLoadingBody.vue';
+import { $, el, esc } from './common';
 import { handleSecondaryLaunch, enhanceNativeSelects, setupInlineProfileCreation } from './startup';
 
 // ------------------------------------------------------------------ 通用弹层
@@ -11,15 +15,31 @@ export const isFocusable = (node: HTMLElement & { disabled?: boolean }) => !node
   && !node.closest('[hidden], [inert]') && node.getClientRects().length > 0;
 export const findModalByKey = (key: string) => $(`#modalRoot [data-modal-key="${key}"]`);
 
+export interface ModalMaskElement extends HTMLElement {
+  _opener?: HTMLElement | null;
+  _api?: ModalApi;
+  _closeModal?: () => Promise<void> | void;
+  _onResume?: (closed: HTMLElement) => Promise<void> | void;
+}
+
+interface ModalFrameExposed {
+  getElements: () => {
+    box: HTMLDivElement | null;
+    body: HTMLDivElement | null;
+    foot: HTMLDivElement | null;
+  };
+}
+
 // 只有最上层弹窗可交互：下层弹窗和主界面设为 inert，键盘焦点和点击都不会漏到后面。
 export function syncModalLayers() {
-  const masks = [...$('#modalRoot').children];
+  const root = $('#modalRoot') as HTMLElement | null;
+  const masks = [...(root?.children || [])] as ModalMaskElement[];
   masks.forEach((mask, index) => {
     const inert = index < masks.length - 1;
     if (mask.inert !== inert) mask.inert = inert;
     mask.style.zIndex = String(51 + index);
   });
-  const app = $('#app');
+  const app = $('#app') as HTMLElement | null;
   if (app && app.inert !== (masks.length > 0)) app.inert = masks.length > 0;
 }
 
@@ -52,18 +72,20 @@ interface ModalOptions {
   key?: string;
   guard?: () => boolean | Promise<boolean>;
   transient?: boolean;
-  replace?: HTMLElement & { _opener?: HTMLElement };
+  replace?: ModalMaskElement;
 }
 
 export function modal({ title, subhead, titleChip, headerActions = [], body, footer, wide, compact, onClose, key, guard, transient, replace }: ModalOptions): ModalApi {
-  const existing = key && !replace ? findModalByKey(key) : null;
-  if (existing) {
-    $('.modal', existing)?.focus({ preventScroll: true });
+  const existing = key && !replace ? (findModalByKey(key) as ModalMaskElement | null) : null;
+  if (existing && existing._api) {
+    ($('.modal', existing) as HTMLElement | null)?.focus({ preventScroll: true });
     return existing._api;
   }
   // 替换已显示的加载窗口时，新窗口从它当前的高度和透明度接着过渡，而不是先消失再弹出。
-  const replacedBox = replace?.isConnected && !replace.classList.contains('is-deferred') ? $('.modal', replace) : null;
-  const from = replacedBox ? {
+  const replacedBox = replace?.isConnected && !replace.classList.contains('is-deferred')
+    ? ($('.modal', replace) as HTMLElement | null)
+    : null;
+  const from = replace && replacedBox ? {
     // 布局尺寸不受入场缩放影响，宽度比较和高度过渡都按它计算。
     width: replacedBox.offsetWidth,
     height: replacedBox.offsetHeight,
@@ -71,68 +93,28 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
     transform: getComputedStyle(replacedBox).transform,
     scrim: Number(getComputedStyle(replace).opacity),
   } : null;
-  const mask = el('div', 'modal-mask' + (from ? ' is-replacing' : ''));
-  const box = el('div', 'modal' + (wide ? ' wide' : compact ? ' compact' : ''));
+  const mask = el('div', 'modal-mask' + (from ? ' is-replacing' : '')) as ModalMaskElement;
   const titleId = 'modal-title-' + (++modalSequence);
-  box.setAttribute('role', 'dialog');
-  box.setAttribute('aria-modal', 'true');
-  box.setAttribute('aria-labelledby', titleId);
-  box.tabIndex = -1;
   if (key) mask.dataset.modalKey = key;
-  const head = el('div', 'modal-head');
-  const titleRow = el('div', 'modal-title-row');
-  if (titleChip) titleRow.appendChild(el('span', 'title-chip lg ' + titleChip.cls, esc(titleChip.text)));
-  const titleCopy = el('div', 'modal-title-copy');
-  const heading = el('h2', null, esc(title));
-  heading.id = titleId;
-  titleCopy.appendChild(heading);
-  if (subhead) titleCopy.appendChild(el('div', 'modal-subhead', esc(subhead)));
-  titleRow.appendChild(titleCopy);
-  head.appendChild(titleRow);
-  const closeBtn = el('button', 'modal-close', CLOSE_ICON);
-  closeBtn.type = 'button';
-  closeBtn.setAttribute('aria-label', '关闭');
-  const actions = (headerActions || []).filter(Boolean);
-  if (actions.length) {
-    const actionWrap = el('div', 'modal-head-actions');
-    actions.forEach((node) => actionWrap.appendChild(node));
-    actionWrap.appendChild(closeBtn);
-    head.appendChild(actionWrap);
-  } else {
-    head.appendChild(closeBtn);
-  }
-  const bodyEl = el('div', 'modal-body');
-  if (typeof body === 'string') bodyEl.innerHTML = body; else bodyEl.appendChild(body);
-  const foot = el('div', 'modal-foot');
-  (footer || []).forEach((b) => foot.appendChild(b));
 
-  box.append(head, bodyEl, foot);
-  mask.appendChild(box);
   // 记住打开前的焦点位置，关闭后归还；就地替换时沿用原弹窗的归还目标。
   const active = document.activeElement;
   const opener = replace?._opener || (active instanceof HTMLElement && active !== document.body ? active : null);
   mask._opener = opener;
-  // 就地替换时插回原来的层级位置，不能盖到之后才打开的子页面上面。
-  if (replace?.isConnected) {
-    replace.after(mask);
-    // 被替换的窗口在关闭前不再参与绘制，避免两层遮罩叠在一起变暗。
-    replace.classList.add('is-replaced');
-  } else $('#modalRoot').appendChild(mask);
-  syncModalLayers();
-  if (from) continueModalTransition(mask, box, bodyEl, from);
 
   let closed = false;
   let asking = false;
+  let unmountFrame: () => void = () => {};
   const close = () => {
     if (closed) return;
     closed = true;
-    const root = $('#modalRoot');
-    const wasTop = root.lastChild === mask;
+    const root = $('#modalRoot') as HTMLElement | null;
+    const wasTop = root?.lastChild === mask;
     if (wasTop) fadeOutModal(mask);
     mask.remove();
     window.TidocSelect?.prune();
     syncModalLayers();
-    const top = root.lastChild;
+    const top = (root?.lastChild || null) as ModalMaskElement | null;
     if (wasTop) {
       const restore = mask._opener;
       if (restore?.isConnected) restore.focus({ preventScroll: true });
@@ -140,7 +122,11 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
         if (top.isConnected) top._onResume?.(mask);
       }, 0);
     }
-    if (onClose) onClose();
+    try {
+      if (onClose) onClose();
+    } finally {
+      unmountFrame();
+    }
     if (!top) setTimeout(() => handleSecondaryLaunch(), 0);
   };
   const requestClose = async () => {
@@ -149,8 +135,38 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
     try { if (guard && !(await guard())) return; } finally { asking = false; }
     close();
   };
+
+  const mounted = mountVue<ModalFrameExposed>(mask, ModalFrame, {
+    title,
+    subhead,
+    titleChip,
+    titleId,
+    wide,
+    compact,
+    headerActions,
+    body,
+    footer,
+    onRequestClose: () => { void requestClose(); },
+  });
+  unmountFrame = mounted.unmount;
+  const { box, body: bodyEl, foot } = mounted.instance.getElements();
+  if (!box || !bodyEl || !foot) {
+    unmountFrame();
+    throw new Error('ModalFrame failed to mount');
+  }
+
+  // 就地替换时插回原来的层级位置，不能盖到之后才打开的子页面上面。
+  if (replace?.isConnected) {
+    replace.after(mask);
+    // 被替换的窗口在关闭前不再参与绘制，避免两层遮罩叠在一起变暗。
+    replace.classList.add('is-replaced');
+  } else {
+    ($('#modalRoot') as HTMLElement | null)?.appendChild(mask);
+  }
+  syncModalLayers();
+  if (from) continueModalTransition(mask, box, bodyEl, from);
+
   mask._closeModal = requestClose;
-  closeBtn.onclick = requestClose;
   // 只有按下和松开都落在遮罩上才算"点遮罩关闭"；在弹窗里选文字拖到遮罩上松手不应关闭。
   let pressedOnMask = false;
   mask.addEventListener('mousedown', (e: MouseEvent) => { pressedOnMask = e.target === mask; });
@@ -158,12 +174,12 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
     // 尚未显示的加载窗口是透明的，误点不应取消正在进行的打开。
     const direct = pressedOnMask && e.target === mask && !mask.classList.contains('is-deferred');
     pressedOnMask = false;
-    if (direct) requestClose();
+    if (direct) void requestClose();
   });
   // 焦点留在最上层弹窗内循环。
   mask.addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key !== 'Tab') return;
-    const items = [...box.querySelectorAll(MODAL_FOCUSABLE)].filter(isFocusable);
+    const items = [...box.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].filter(isFocusable);
     if (!items.length) { e.preventDefault(); box.focus(); return; }
     const first = items[0], last = items[items.length - 1], current = document.activeElement;
     if (e.shiftKey && (current === first || current === box)) { e.preventDefault(); last.focus(); }
@@ -193,33 +209,49 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
   setupInlineProfileCreation(bodyEl);
   box.focus({ preventScroll: true });
   // 内容从文本框开始的窗口，直接把光标放进去，打开就能输入；以下拉或按钮开头的窗口保持焦点在窗口上。
-  const firstControl = [...bodyEl.querySelectorAll(MODAL_FOCUSABLE)].find(isFocusable);
+  const firstControl = [...bodyEl.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].find(isFocusable);
   if (firstControl instanceof HTMLTextAreaElement
       || (firstControl instanceof HTMLInputElement && TEXT_FIELD_TYPES.has(firstControl.type))) {
     firstControl.focus({ preventScroll: true });
     try { firstControl.setSelectionRange(firstControl.value.length, firstControl.value.length); } catch (e) { /* number、date 没有光标位置 */ }
   }
-  const api = { mask, body: bodyEl, close, requestClose, foot };
+  const api: ModalApi = { mask, body: bodyEl, close, requestClose, foot };
   mask._api = api;
   return api;
 }
 
 // 确认弹窗：代替原生 confirm()，样式与键盘行为和其他弹窗一致。危险操作默认聚焦"取消"，避免回车误确认。
-export function confirmDialog({ title, message, confirmText = '确定', cancelText = '取消', danger = false }: { title: string; message: string; confirmText?: string; cancelText?: string; danger?: boolean }) {
+export function confirmDialog({ title, message, confirmText = '确定', cancelText = '取消', danger = false }: {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     let decided = false;
-    let dialog: ModalApi;
+    let dialog!: ModalApi;
     const finish = (value: boolean) => {
       if (decided) return;
       decided = true;
       dialog.close();
       resolve(value);
     };
-    const body = el('p', 'confirm-message');
-    body.textContent = message;
+    const body = el('div') as HTMLDivElement;
+    const { unmount } = mountVue(body, ConfirmDialog, { message });
     const cancelBtn = mkBtn(cancelText, 'ghost', () => finish(false));
     const okBtn = mkBtn(confirmText, danger ? 'danger' : 'primary', () => finish(true));
-    dialog = modal({ title, compact: true, body, transient: true, onClose: () => finish(false), footer: [cancelBtn, okBtn] });
+    dialog = modal({
+      title,
+      compact: true,
+      body,
+      transient: true,
+      onClose: () => {
+        unmount();
+        finish(false);
+      },
+      footer: [cancelBtn, okBtn],
+    });
     (danger ? cancelBtn : okBtn).focus();
   });
 }
@@ -228,16 +260,29 @@ export function confirmDialog({ title, message, confirmText = '确定', cancelTe
 // 加载窗口先以透明状态占住层级（防止重复打开、挡住背后的误操作），100 ms 内加载完成就直接显示
 // 最终窗口；更慢时才显示与最终窗口同宽的加载窗口，内容到达后由 modal() 平滑过渡过去。
 export const MODAL_LOADING_DELAY = 100;
-export async function openOnce<T>(key: string, open: (pending: ModalApi) => T, title = '正在打开…', { wide = false, compact = false } = {}) {
+export async function openOnce<T>(
+  key: string,
+  open: (pending: ModalApi) => T | Promise<T>,
+  title = '正在打开…',
+  { wide = false, compact = false } = {},
+): Promise<Awaited<T> | undefined> {
   const existing = findModalByKey(key);
-  if (existing) { $('.modal', existing)?.focus({ preventScroll: true }); return undefined; }
-  const body = el('div', 'modal-loading' + (wide ? ' wide' : ''), `
-    <span class="modal-loading-line"></span>
-    <span class="modal-loading-line"></span>
-    <span class="modal-loading-line short"></span>
-    <span class="sr-only">正在读取，请稍候…</span>`);
-  body.setAttribute('role', 'status');
-  const pending = modal({ title, key, body, wide, compact, footer: [mkBtn('关闭', 'ghost', () => pending.close())] });
+  if (existing) {
+    ($('.modal', existing) as HTMLElement | null)?.focus({ preventScroll: true });
+    return undefined;
+  }
+  const body = el('div') as HTMLDivElement;
+  const { unmount } = mountVue(body, ModalLoadingBody, { wide });
+  let pending!: ModalApi;
+  pending = modal({
+    title,
+    key,
+    body,
+    wide,
+    compact,
+    onClose: unmount,
+    footer: [mkBtn('关闭', 'ghost', () => pending.close())],
+  });
   pending.mask.classList.add('is-deferred');
   const reveal = setTimeout(() => pending.mask.classList.remove('is-deferred'), MODAL_LOADING_DELAY);
   try { return await open(pending); } finally { clearTimeout(reveal); pending.close(); }
@@ -283,29 +328,30 @@ export function fadeOutModal(mask: HTMLElement) {
   ghost.inert = true;
   ghost.style.zIndex = mask.style.zIndex;
   document.body.appendChild(ghost);
-  const sourceBody = $('.modal-body', mask), ghostBody = $('.modal-body', ghost);
+  const sourceBody = $('.modal-body', mask) as HTMLElement | null;
+  const ghostBody = $('.modal-body', ghost) as HTMLElement | null;
   if (sourceBody && ghostBody) ghostBody.scrollTop = sourceBody.scrollTop;
   const remove = () => ghost.remove();
   ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: MODAL_EASE }).finished.then(remove, remove);
   // 窗口隐藏或最小化时动画可能暂停，快照不能因此一直留着。
   setTimeout(remove, 400);
-  $('.modal', ghost)?.animate([{ transform: 'none' }, { transform: 'translateY(4px) scale(.975)' }], { duration: 150, easing: MODAL_EASE });
+  ($('.modal', ghost) as HTMLElement | null)?.animate([{ transform: 'none' }, { transform: 'translateY(4px) scale(.975)' }], { duration: 150, easing: MODAL_EASE });
 }
 
 // 已打开的窗口内容大幅变化（加载完成、切换步骤）时，窗口高度平滑过渡到新内容。
 export function morphModalHeight(dialog: ModalApi, update: () => void) {
-  const box = dialog?.mask ? $('.modal', dialog.mask) : null;
+  const box = dialog?.mask ? ($('.modal', dialog.mask) as HTMLElement | null) : null;
   const before = box?.offsetHeight;
   update();
-  if (!box || !box.animate || prefersReducedMotion() || !box.isConnected) return;
+  if (!box || before == null || !box.animate || prefersReducedMotion() || !box.isConnected) return;
   const after = box.offsetHeight;
   if (Math.abs(after - before) < 4) return;
   box.animate([{ height: `${before}px` }, { height: `${after}px` }], { duration: 200, easing: MODAL_EASE });
   dialog.body.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
 }
 
-export function mkBtn(text: string, cls: string, onClick?: (event: MouseEvent) => unknown) {
-  const b = el('button', 'btn' + (cls ? ' ' + cls : ''), esc(text));
-  b.onclick = onClick;
+export function mkBtn(text: string, cls: string, onClick?: (event: MouseEvent) => unknown): HTMLButtonElement {
+  const b = el('button', 'btn' + (cls ? ' ' + cls : ''), esc(text)) as HTMLButtonElement;
+  if (onClick) b.onclick = onClick;
   return b;
 }

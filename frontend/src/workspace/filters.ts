@@ -50,7 +50,7 @@ export const SORT_DIR_LABEL: Record<string, Record<SortDirection, string>> = {
 export function syncSortDirButton(): void {
   const btn = $('#sortDirBtn') as HTMLElement | null;
   if (!btn) return;
-  const sort = ($('#sortSelect') as HTMLSelectElement | null)?.value || 'updated';
+  const sort = State.sortField;
   const label = (SORT_DIR_LABEL[sort] || { desc: '从新到旧', asc: '从旧到新' })[State.sortDir];
   btn.dataset.dir = State.sortDir;
   btn.title = `${label}（点击切换）`;
@@ -67,17 +67,10 @@ export function dateRangeOf(range?: DateRangePreset, today: Date = new Date()): 
 }
 
 export function currentFilters(): EntryFilters {
-  const val = (id: string): string => ($('#' + id) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
-  State.activeTitle = val('filterTitle');
   const f: EntryFilters = { title: State.activeTitle || undefined };
-  const check = val('filterCheck');
-  const profile = val('filterProfile');
-  const kw = val('filterKeyword').trim();
-  const amin = val('filterAmountMin');
-  const amax = val('filterAmountMax');
-  const dfrom = val('filterDateFrom');
-  const dto = val('filterDateTo');
-  const sort = val('sortSelect') || 'updated';
+  const { checkFilter: check, profileFilter: profile, amountMin: amin, amountMax: amax,
+    dateFrom: dfrom, dateTo: dto, sortField: sort } = State;
+  const kw = State.keyword.trim();
 
   // 先按状态在库里筛，待核对和已核对的分开在 applyCheckCategory 里做。
   if (State.quickView === 'warning') f.check_status = 'warning';
@@ -86,7 +79,7 @@ export function currentFilters(): EntryFilters {
 
   const hubConnected = typeof HubUI === 'undefined' || HubUI.isConnected();
   const hubReview = hubConnected
-    ? (val('filterHubReview') || (State.quickView === 'hub_needs_fix' ? 'needs_fix' : (State.quickView === 'hub_updated' ? 'updated' : '')))
+    ? (State.reviewFilter || (State.quickView === 'hub_needs_fix' ? 'needs_fix' : (State.quickView === 'hub_updated' ? 'updated' : '')))
     : '';
   if (hubReview) f.hub_review_state = hubReview;
 
@@ -124,7 +117,7 @@ export async function refreshEntries(): Promise<void> {
   let hubScopeEntries: Entry[] | null = null;
   let archivedMatches: ArchivedMatchCounts | null = null;
   let listKey = '';
-  const kw = (($('#filterKeyword') as HTMLInputElement | null)?.value || '').trim();
+  const kw = State.keyword.trim();
   // 后端忙时切换批次或搜索可能要等一会儿；稍等仍未返回就把列表标成刷新中，不让旧列表看起来像结果。
   const list = $('#entryList') as HTMLElement;
   const busyTimer = setTimeout(() => {

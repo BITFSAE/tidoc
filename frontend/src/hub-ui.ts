@@ -149,6 +149,7 @@ function applyVisibility(): void {
   syncBatchReviewVisibility();
   if (reviewChip) reviewChip.classList.toggle('hidden', !hubStore.state.connected);
   if (!hubStore.state.connected && typeof $ === 'function') {
+    State.reviewFilter = '';
     const reviewSelect = $('#filterHubReview') as HTMLSelectElement | null;
     if (reviewSelect && reviewSelect.value) reviewSelect.value = '';
   }
@@ -310,10 +311,7 @@ async function loadBatchReport(batchId: string): Promise<void> {
 }
 
 function activeHubReviewFilter(): string {
-  const selectVal = typeof $ === 'function'
-    ? (($('#filterHubReview') as HTMLSelectElement | null)?.value || '')
-    : '';
-  if (selectVal) return selectVal;
+  if (State.reviewFilter) return State.reviewFilter;
   if (State.quickView === 'hub_needs_fix') return 'needs_fix';
   if (State.quickView === 'hub_updated') return 'updated';
   return '';

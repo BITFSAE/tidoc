@@ -7,7 +7,10 @@ import { Api, type AttachmentType, type Entry, type EntryAttachment } from '../a
 import type { ModalApi } from '../adapter/types';
 import { expandQrTicketImages, reportQrOutcome, qrSourceLabel, type ExpandQrResult } from '../qr-ticket';
 import { State } from './state';
-import { $, $$, el, esc, toast, taskProgress, fmtMoney, baseName } from './common';
+import { mountVue } from '../mount';
+import AttachDroppedFilesDialog from '../dialogs/AttachDroppedFilesDialog.vue';
+import AddAttachmentDialog from '../dialogs/AddAttachmentDialog.vue';
+import { $, $$, el, toast, taskProgress, fmtMoney, baseName } from './common';
 import { refreshEntries } from './filters';
 import { isEntryReimbursed, reopenEntryDetail, type WorkspaceEntry } from './entries';
 import {
@@ -682,46 +685,25 @@ export async function openAttachDroppedFiles(
     return;
   }
 
-  const entryOptions = '<option value="">请选择条目</option>' +
-    entries.map((e) => `<option value="${e.id}">${esc(dropEntryLabel(e))}</option>`).join('');
   const body = el('div') as HTMLDivElement;
-  const rows = infos.map((info, idx) => `
-    <div class="drop-bind-row">
-      <div class="drop-bind-file">
-        <span class="attach-name" title="${esc(info.path)}">${esc(info.name || baseName(info.path))}${info.invoice_no ? ` · ${esc(info.invoice_no)}` : ''}</span>
-        ${info.binding_reason ? `<small>${esc(info.binding_reason)}</small>` : ''}
-      </div>
-      <select data-drop-entry="${idx}" aria-label="绑定到条目">${entryOptions}</select>
-      <select data-drop-type="${idx}">
-        ${ATTACHMENT_TYPE_OPTS.filter(([v]) => ['payment_screenshot', 'physical_image', 'inspection_pdf', 'other'].includes(v))
-          .map(([v, l]) => `<option value="${v}"${v === info.type ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <select data-drop-role="${idx}" aria-label="方案材料角色" class="hidden"></select>
-    </div>`).join('');
-  body.innerHTML = `
-    <div class="hint">这些材料无法唯一匹配，请逐份确认要绑定的条目。</div>
-    <div class="drop-bind-list">${rows}</div>`;
-  for (const index of infos.keys()) {
-    const entryInput = $(`[data-drop-entry="${index}"]`, body) as HTMLSelectElement;
-    const typeInput = $(`[data-drop-type="${index}"]`, body) as HTMLSelectElement;
-    const roleInput = $(`[data-drop-role="${index}"]`, body) as HTMLSelectElement;
-    entryInput.onchange = () => {
-      const entry = entries.find((e) => e.id === entryInput.value);
-      const custom = (entry?.material_roles || []).filter((r) => r.id.startsWith('custom:'));
-      roleInput.classList.toggle('hidden', !custom.length);
-      roleInput.innerHTML = '<option value="">按材料类型添加</option>' +
-        custom.map((r) => `<option value="${esc(r.id)}">${esc(r.label)}</option>`).join('');
-    };
-    roleInput.onchange = () => { if (roleInput.value) typeInput.value = 'other'; };
-    typeInput.onchange = () => { if (typeInput.value !== 'other') roleInput.value = ''; };
-  }
+  const { instance, unmount } = mountVue<{
+    getSelectedInfos: () => SelectedAttachMaterial[];
+  }>(body, AttachDroppedFilesDialog, {
+    infos,
+    entries,
+    entryLabel: dropEntryLabel,
+  });
   let submitting = false;
   let m!: ModalApi;
   m = modal({
     title: '绑定材料',
     guard: () => !submitting,
-    body, wide: true,
-    onClose: () => cleanupDroppedPaths(cleanupPaths),
+    body,
+    wide: true,
+    onClose: () => {
+      unmount();
+      void cleanupDroppedPaths(cleanupPaths);
+    },
     footer: [
       mkBtn('取消', 'ghost', async () => {
         if (submitting) return;
@@ -731,18 +713,13 @@ export async function openAttachDroppedFiles(
       mkBtn('确认绑定', 'primary', async () => {
         if (submitting) return;
         submitting = true;
-        const submit = m.foot.querySelector('.btn.primary') as HTMLButtonElement;
-        submit.disabled = true;
+        const submit = m.foot.querySelector('.btn.primary') as HTMLButtonElement | null;
+        if (submit) submit.disabled = true;
         body.inert = true;
         try {
           let progress: ReturnType<typeof taskProgress> | null = null;
           try {
-            const selectedInfos: SelectedAttachMaterial[] = infos.map((info, idx) => ({
-              ...info,
-              entryId: (body.querySelector(`[data-drop-entry="${idx}"]`) as HTMLSelectElement).value,
-              type: (body.querySelector(`[data-drop-type="${idx}"]`) as HTMLSelectElement).value,
-              role_id: (body.querySelector(`[data-drop-role="${idx}"]`) as HTMLSelectElement).value || null,
-            }));
+            const selectedInfos = instance.getSelectedInfos();
             if (selectedInfos.some((info) => !info.entryId)) {
               toast('请为每份材料选择条目', 'err');
               return;
@@ -769,7 +746,7 @@ export async function openAttachDroppedFiles(
           finally { progress?.close(); }
         } finally {
           submitting = false;
-          submit.disabled = false;
+          if (submit) submit.disabled = false;
           body.inert = false;
         }
       }),
@@ -792,21 +769,20 @@ export async function addAttachmentFlow(
   presetType?: AttachmentType | string,
 ): Promise<void> {
   const body = el('div') as HTMLDivElement;
-  body.innerHTML = `
-    <div class="form-row"><label>材料类型</label>
-      <select id="atType">
-        ${ATTACHMENT_TYPE_OPTS.map(([v, l]) => `<option value="${v}"${v === presetType ? ' selected' : ''}>${l}</option>`).join('')}
-      </select>
-    </div>`;
+  const { instance, unmount } = mountVue<{ getType: () => string }>(body, AddAttachmentDialog, {
+    presetType,
+  });
   let m!: ModalApi;
   m = modal({
-    title: '添加材料', body,
+    title: '添加材料',
+    body,
+    onClose: unmount,
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
       mkBtn('选择文件并添加', 'primary', async () => {
         let progress: ReturnType<typeof taskProgress> | null = null;
         try {
-          const type = (body.querySelector('#atType') as HTMLSelectElement).value;
+          const type = instance.getType();
           const res = await Api.pickFiles(type === 'payment_screenshot' || type === 'physical_image');
           const paths = res.paths || [];
           if (!paths.length) return;

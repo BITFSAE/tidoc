@@ -320,7 +320,6 @@ def test_selected_cards_use_a_quiet_wash_not_a_heavy_ring():
 
 def test_card_title_dot_has_distinct_colours_in_both_themes():
     css=(WEB/'styles.css').read_text('utf-8')
-    entries_ts=(FRONTEND_SRC/'workspace/entries.ts').read_text('utf-8')
     entry_card=(FRONTEND_SRC/'entries/EntryCard.vue').read_text('utf-8')
     colours=['blue','green','amber','purple','teal','red']
     light=[css.split(f'.title-{name} {{ --dot:',1)[1].split(';',1)[0] for name in colours]
@@ -330,7 +329,18 @@ def test_card_title_dot_has_distinct_colours_in_both_themes():
     wrap=entry_card.split('<span class="entry-title-wrap">',1)[1].split('</span>\n          <EntryBadges',1)[0]
     assert 'v-if="model.showTitleDot"' in wrap and '<span class="entry-item-title"' in wrap
     # 按抬头分组或已筛选到某个抬头时整页同一个抬头，不画圆点。
-    assert "State.groupBy !== 'title' && !($('#filterTitle')" in entries_ts
+    from tests.test_selection_performance import run_selection
+    run_selection(r"""
+globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
+const entry = {id: 'sample', title: '示例', total: '1.00'};
+State.groupBy = 'none';
+assert.ok(renderTestCard(entry).querySelector('.entry-title-dot'));
+State.activeTitle = '示例';
+assert.equal(renderTestCard(entry).querySelector('.entry-title-dot'), null);
+State.activeTitle = '';
+State.groupBy = 'title';
+assert.equal(renderTestCard(entry).querySelector('.entry-title-dot'), null);
+""")
 
 
 def test_print_outputs_merge_generic_equivalents_and_keep_custom_outputs():

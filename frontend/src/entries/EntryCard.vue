@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, onUnmounted, onUpdated, ref } from 'vue';
 import RailwayCardMain from '../railway/RailwayCardMain.vue';
 import EntryBadges from './EntryBadges.vue';
 import HtmlFragment from './HtmlFragment';
@@ -73,9 +73,29 @@ function onCardDrop(ev: DragEvent): void {
   props.handlers.onCardDrop(ev);
 }
 
+let mountedCard: HTMLDivElement | null = null;
+let mountedId = '';
+
 onMounted(() => {
   if (cardRef.value && rightRef.value && mainRef.value) {
+    mountedCard = cardRef.value;
+    mountedId = props.model.id;
     props.handlers.onMount(cardRef.value, rightRef.value, mainRef.value);
+  }
+});
+
+onUpdated(() => {
+  if (cardRef.value && rightRef.value && mainRef.value) {
+    mountedCard = cardRef.value;
+    mountedId = props.model.id;
+    props.handlers.onUpdate?.(cardRef.value, rightRef.value, mainRef.value);
+  }
+});
+
+onUnmounted(() => {
+  if (mountedCard) {
+    props.handlers.onUnmount?.(mountedCard, mountedId || props.model.id);
+    mountedCard = null;
   }
 });
 </script>

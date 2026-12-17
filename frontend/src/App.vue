@@ -3,7 +3,6 @@ import ReviewNotices from './workspace/ReviewNotices.vue';
 import TopBar from './workspace/TopBar.vue';
 import FilterToolbar from './workspace/FilterToolbar.vue';
 import SelectionBar from './workspace/SelectionBar.vue';
-import { openNewEntry } from './workspace/create';
 </script>
 
 <template>
@@ -26,12 +25,7 @@ import { openNewEntry } from './workspace/create';
 
       <div id="entryList" class="entry-list" data-density="comfortable" role="listbox" aria-label="报账条目" aria-multiselectable="true"></div>
 
-      <div id="emptyState" class="empty-state" hidden>
-        <div class="empty-illus" id="emptyIllus"></div>
-        <h2 class="empty-title" id="emptyTitle">还没有报账条目</h2>
-        <p class="empty-sub" id="emptySub"></p>
-        <button class="btn primary" id="emptyNew" @click="openNewEntry()">新建第一条</button>
-      </div>
+      <div id="emptyState" class="empty-state" hidden></div>
     </main>
   </div>
 </template>

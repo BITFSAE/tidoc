@@ -12,14 +12,14 @@ export const collapsedEntryGroups = new Set<string>();
 
 export const $ = (sel: string, root: ParentNode = document): any => root.querySelector(sel);
 export const $$ = (sel: string, root: ParentNode = document): any[] => [...root.querySelectorAll(sel)];
-export const el = (tag: string, cls?: string, html?: string): any => {
+export const el = (tag: string, cls?: string | null, html?: string): any => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
   if (html != null) n.innerHTML = html;
   return n;
 };
-export const esc = (s: unknown) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => (
-  { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
+export const esc = (s: unknown): string => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ESC_MAP[c] || c);
 export const uiIcon = (name: string, size = 14, cls = '') => (typeof window !== 'undefined' && window.TidocIcons?.icon(name, size, cls)) || '';
 export const CLOSE_ICON = uiIcon('close', 14) || '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>';
 
@@ -28,7 +28,13 @@ export function toast(msg: string, kind = '', duration = 2600) {
 }
 
 export function taskProgress(message: string) {
-  return beginTask(message);
+  const task = beginTask(message);
+  return {
+    ...task,
+    cancelable(callback?: (() => void) | null) {
+      task.cancelable(callback ?? undefined);
+    },
+  };
 }
 
 export const TITLE_CLASS: Record<string, string> = {};
@@ -77,7 +83,7 @@ export function normalizeThemeMode(value: unknown) {
   return value === 'light' || value === 'dark' || value === 'system' ? value : 'system';
 }
 
-export function applyTheme(mode: string, { persist = false } = {}) {
+export function applyTheme(mode: string | null | undefined, { persist = false } = {}) {
   const nextMode = normalizeThemeMode(mode);
   const resolved = nextMode === 'dark' || (nextMode === 'system' && systemThemeMedia.matches)
     ? 'dark'
@@ -143,7 +149,7 @@ export async function toggleTheme() {
     await Api.setAppPreference(THEME_KEY, nextMode);
   } catch (e) {
     applyTheme(previousMode, { persist: true });
-    toast(e.message, 'err');
+    toast((e as Error)?.message || String(e), 'err');
   } finally {
     button.disabled = false;
   }
@@ -205,7 +211,7 @@ export function fmtQuantity(v: unknown) {
   if (!text.includes('.')) return text;
   return text.replace(/0+$/, '').replace(/\.$/, '') || '0';
 }
-export function baseName(p: string) { return String(p).split(/[/\\]/).pop(); }
+export function baseName(p: string): string { return String(p).split(/[/\\]/).pop() || ''; }
 export function dirName(p: string) {
   const s = String(p || '');
   const idx = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
@@ -243,9 +249,10 @@ export function filenameTimestamp(date = new Date()) {
 export function exportDefaultName(ids: string[]) {
   const selected = new Set(ids);
   const entries = State.entries.filter(entry => selected.has(entry.id));
-  const batchIds = new Set(entries.map(entry => entry.batch_id || entry.batches?.[0]?.id));
+  const batchIds = new Set<string | null | undefined>(entries.map(entry => entry.batch_id || entry.batches?.[0]?.id));
   if (entries.length === selected.size && batchIds.size === 1 && !batchIds.has(undefined) && !batchIds.has(null)) {
-    const batch = State.batches.find(batch => batch.id === [...batchIds][0]);
+    const batchId = [...batchIds][0];
+    const batch = batchId ? State.batches.find(batch => batch.id === batchId) : null;
     if (batch?.name) return batch.name;
   }
   return '报账导出-' + filenameTimestamp();

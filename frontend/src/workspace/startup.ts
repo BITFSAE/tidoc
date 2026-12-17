@@ -10,12 +10,15 @@ import { HubUI } from '../hub-ui';
 import { State } from './state';
 import { $, el, esc, toast, TITLE_SHORT, configuredTitleNames, DOCS_SITE_URL, MULTI_CLAIMANT_KEY, DEFAULT_ENTRY_TITLE_KEY, THEME_KEY, VERIFICATION_WATCH_DIR_KEY, isPrerelease, SHOW_CREATED_AT_KEY, VIEW_BATCH_FILTER_KEY, VIEW_GROUP_BY_KEY, VIEW_GROUP_BY_EXPLICIT_KEY, VIEW_SORT_KEY, VIEW_SORT_DIR_KEY, VIEW_GROUP_BY_MODES, VIEW_SORT_FIELDS, PendingLaunchFiles, normalizeThemeMode, applyTheme, fmtBytes } from './common';
 import { inUnbatchedView, inArchivedView, actualBatchId, SORT_DEFAULT_DIR, syncSortDirButton, refreshEntries } from './filters';
-import { renderEntries, syncGroupingControls, showSearchHintIfEmpty } from './entries';
+import { renderEntries, syncGroupingControls } from './entries';
 import { loadBatches, validateRestoredBatchFilter } from './batches';
 import { bindEvents } from './events';
 import { modal, mkBtn } from './modal';
 import { openProfileManager } from './profiles';
-import { openUpdateDialog, maybeShowFirstUseGuide, usageGuideStepsMarkup } from './help';
+import { mountVue } from '../mount';
+import ReleaseHighlightsDialog from '../dialogs/ReleaseHighlightsDialog.vue';
+import QuickProfileCreateDialog from '../dialogs/QuickProfileCreateDialog.vue';
+import { openUpdateDialog, maybeShowFirstUseGuide, USAGE_GUIDE_STEPS } from './help';
 import { updateOcrSuggestBar } from './ocr';
 
 // ------------------------------------------------------------------ 初始化
@@ -112,7 +115,6 @@ export async function init(): Promise<void> {
   if (preloadedBatchListing) validateRestoredBatchFilter();
   await refreshEntries();
   await refreshTagOptions();
-  showSearchHintIfEmpty();
   await handleSecondaryLaunch();
   try { await Api.markFrontendReady(); } catch (e) {}
   if (startupUpdate?.upgraded) {
@@ -430,10 +432,10 @@ export function openReleaseHighlights(
   onClosed: (() => void) | null = null,
 ): void {
   const available = mode === 'available';
-  const version = available ? data.latest_version : data.current_version;
+  const version = (available ? data.latest_version : data.current_version) || '';
+  const previousVersion = (available ? data.current_version : data.previous_version) || '';
   const rawNotes = data.notes || [];
   const notes = Array.isArray(rawNotes) ? rawNotes : [rawNotes];
-  const hiddenNotes = Math.max(0, notes.length - RELEASE_NOTES_SHOWN);
   let closed = false;
   const finish = (): void => {
     if (closed) return;
@@ -441,29 +443,19 @@ export function openReleaseHighlights(
     if (data.seen_key) Api.setAppPreference(data.seen_key, '1').catch(() => {});
     if (typeof onClosed === 'function') onClosed();
   };
-  const body = el('div', 'release-highlights') as HTMLDivElement;
-  const previousVersion = available ? data.current_version : data.previous_version;
-  const versionLine = previousVersion
-    ? `<span>v${esc(previousVersion)}</span><i aria-hidden="true">→</i><strong>v${esc(version || '')}</strong>`
-    : `<strong>v${esc(version || '')}</strong>`;
-  body.innerHTML = `
-    <div class="release-version-line">
-      <span class="release-version-label">${available ? '可更新版本' : '已更新版本'}</span>
-      <div>${versionLine}</div>
-    </div>
-    <div class="release-change-list">
-      <b>本次更新</b>
-      ${notes.length
-        ? `<ul>${notes.slice(0, RELEASE_NOTES_SHOWN).map((note) => `<li>${esc(note)}</li>`).join('')}</ul>`
-        : '<p>此版本没有附加更新说明。</p>'}
-      <button type="button" class="link-btn release-changelog-link" title="在浏览器打开文档站的更新日志">${hiddenNotes ? `还有 ${hiddenNotes} 项更改，查看完整更新日志` : '查看完整更新日志'}</button>
-    </div>
-    <details class="release-guide">
-      <summary><span><b>使用指南</b><small>从导入发票到整理、打印的完整流程</small></span><em>6 步</em></summary>
-      <div class="guide-steps">${usageGuideStepsMarkup()}</div>
-    </details>`;
-  (body.querySelector('.release-changelog-link') as HTMLElement).onclick = () => Api.openExternalUrl(changelogUrl(version)).catch((e: Error) => toast(e.message, 'err'));
-  let m: ModalApi;
+  const body = el('div') as HTMLDivElement;
+  const { unmount } = mountVue(body, ReleaseHighlightsDialog, {
+    available,
+    version,
+    previousVersion,
+    notes,
+    shownLimit: RELEASE_NOTES_SHOWN,
+    steps: USAGE_GUIDE_STEPS,
+    onOpenChangelog: () => {
+      Api.openExternalUrl(changelogUrl(version)).catch((e: Error) => toast(e.message, 'err'));
+    },
+  });
+  let m!: ModalApi;
   const close = (): void => { m.close(); };
   const footer = available
     ? [
@@ -473,9 +465,13 @@ export function openReleaseHighlights(
     : [mkBtn('继续使用', 'primary', close)];
   m = modal({
     title: available ? '发现新版本' : '更新完成',
-    body, wide: true,
+    body,
+    wide: true,
     footer,
-    onClose: finish,
+    onClose: () => {
+      unmount();
+      finish();
+    },
   });
 }
 
@@ -550,7 +546,7 @@ export function renderCoreUpdateDialogRuntime(): void {
   const row = $('#modalRoot [data-core-update]') as HTMLElement | null;
   if (!row) return;
   const runtime = (State.coreUpdateRuntime || {}) as UpdateRuntime;
-  const state = runtime.state;
+  const state = runtime.state || '';
   const core = (State.updateStatus?.updates || []).find((item: UpdateItem) => item.component === 'core' && item.available);
   if (!core) return;
   const active = ['downloading', 'ready', 'failed', 'installing'].includes(state);
@@ -739,6 +735,7 @@ export function applySortPreference(field: string): boolean {
   const select = $('#sortSelect') as HTMLSelectElement | null;
   if (!select || !VIEW_SORT_FIELDS.includes(field)) return false;
   if (typeof select.querySelector === 'function' && !select.querySelector(`option[value="${field}"]`)) return false;
+  State.sortField = field;
   select.value = field;
   return true;
 }
@@ -827,7 +824,7 @@ export function applyTitleOptions(
   const sel = $('#filterTitle') as HTMLSelectElement | null;
   if (!sel) return;
   const configured = configuredTitleNames();
-  const current = State.activeTitle || sel.value || '';
+  const current = State.activeTitle;
   let titles: string[];
   if (Array.isArray(scopeOpts?.titles)) {
     const scopeSet = new Set(scopeOpts.titles);
@@ -939,7 +936,7 @@ export function applyProfileOptions(
 ): void {
   const sel = $('#filterProfile') as HTMLSelectElement | null;
   if (!sel) return;
-  const current = sel.value || '';
+  const current = State.profileFilter;
   const scopeSet = Array.isArray(scopeOpts?.profile_ids) ? new Set(scopeOpts.profile_ids) : null;
   let profiles = scopeSet ? State.profiles.filter((p) => scopeSet.has(p.id)) : State.profiles;
   if (Array.isArray(viewEntries) && viewEntries.length > 0 && !current) {
@@ -950,6 +947,7 @@ export function applyProfileOptions(
   const nextVal = allowedIds.has(current) ? current : '';
   sel.innerHTML = '<option value="">全部</option>' +
     profiles.map((p) => `<option value="${esc(p.id)}"${p.id === nextVal ? ' selected' : ''}>${esc(p.name)}</option>`).join('');
+  State.profileFilter = nextVal;
   sel.value = nextVal;
   setProfileChipHidden(profiles);
 }
@@ -987,7 +985,7 @@ export function syncStaticAdvancedOptions(entries: ViewFilterEntry[] | null): vo
     }
   };
   const checkSet = new Set<string>(list.map((e) => e.check_status || 'pass'));
-  update('filterCheck', checkSet, ($('#filterCheck') as HTMLSelectElement | null)?.value || '');
+  update('filterCheck', checkSet, State.checkFilter);
   const notesSet = new Set<string>();
   if (list.some((e) => !!(e.fields?.notes?.current || '').trim())) notesSet.add('yes');
   if (list.some((e) => !(e.fields?.notes?.current || '').trim())) notesSet.add('no');
@@ -1044,16 +1042,17 @@ export function setupInlineProfileCreation(root: ParentNode): void {
 
 export function openQuickProfileCreate(onCreated: (profile: Profile) => void): void {
   const body = el('div') as HTMLDivElement;
-  body.innerHTML = `
-    <div class="form-grid">
-      <div class="form-row"><label for="quickProfileName">姓名 *</label><input id="quickProfileName" autocomplete="off"/></div>
-      ${AdapterUI.reviewerControl("quickProfileReviewer")}
-    </div>`;
-  let m: ModalApi;
+  const { instance, unmount } = mountVue<{
+    getValues: () => { name: string; reviewer: string };
+    focusName: () => void;
+  }>(body, QuickProfileCreateDialog, {});
+  let m!: ModalApi;
   const createBtn = mkBtn('创建并选中', 'primary', async () => {
-    const name = body.querySelector<HTMLInputElement>('#quickProfileName').value.trim();
-    const reviewer = body.querySelector<HTMLInputElement>('#quickProfileReviewer').value.trim();
-    if (!name || (AdapterUI.reviewerRequired() && !reviewer)) { toast(AdapterUI.reviewerRequired() ? '请填写姓名与审核人' : '请填写姓名', 'err'); return; }
+    const { name, reviewer } = instance.getValues();
+    if (!name || (AdapterUI.reviewerRequired() && !reviewer)) {
+      toast(AdapterUI.reviewerRequired() ? '请填写姓名与审核人' : '请填写姓名', 'err');
+      return;
+    }
     createBtn.disabled = true;
     try {
       const profile = await Api.createProfile(name, reviewer, State.profiles.length === 0, {});
@@ -1070,7 +1069,8 @@ export function openQuickProfileCreate(onCreated: (profile: Profile) => void): v
     title: '新建报账人',
     compact: true,
     body,
+    onClose: unmount,
     footer: [mkBtn('取消', 'ghost', () => m.close()), createBtn],
   });
-  setTimeout(() => body.querySelector<HTMLInputElement>('#quickProfileName')?.focus(), 20);
+  setTimeout(() => instance.focusName(), 20);
 }

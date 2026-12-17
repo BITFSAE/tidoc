@@ -26,7 +26,6 @@ def test_deleting_one_entry_clears_only_its_selection_and_anchor():
 def test_orthogonal_filters_keep_the_current_status_view_and_manual_check_resets_it():
     run_selection(r"""
 syncFilterControlStates = () => {};
-updateQuickViewButtons = () => {};
 refreshEntries = async () => {};
 let hubRenders = 0;
 globalThis.HubUI = {renderBatchBar: () => {hubRenders++;}};
@@ -174,7 +173,7 @@ assert.ok(bar.innerHTML.includes('1 张发票尚未用阿里云识别'));
 let selected;
 renderEntries = () => {};
 openOcrDialog = ids => { selected = ids; };
-bar.querySelector('#ocrSuggestRun').onclick();
+bar.querySelector('#ocrSuggestRun').click();
 assert.deepEqual(selected, ['new']);
 assert.deepEqual([...State.selected], ['new']);
 State.entries[0].ocr_recognized = true;
@@ -200,7 +199,7 @@ def test_chip_grouping_and_person_summary_toggle_independently():
   });
   document.querySelectorAll = selector => selector === '[data-group-by]' ? buttons : [];
   const title = document.querySelector('#filterTitle'), profile = document.querySelector('#filterProfile');
-  title.value = '某抬头'; profile.value = 'p1'; State.tagFilter = '办公';
+  title.value = '某抬头'; State.profileFilter = 'p1'; State.tagFilter = '办公';
   State.selected.add('keep');
   let renders = 0;
   renderEntries = () => {renders++;};
@@ -216,19 +215,19 @@ def test_chip_grouping_and_person_summary_toggle_independently():
   assert.equal(buttons[1].getAttribute('aria-pressed'), 'false');
   assert.equal(buttons[2].getAttribute('aria-pressed'), 'true');
   assert.equal(title.value, '某抬头');
-  assert.equal(profile.value, 'p1');
+  assert.equal(State.profileFilter, 'p1');
   assert.ok(State.selected.has('keep'));
   assert.equal(renders, 4);
 
   // Clicking a person in batch stats toggles #filterProfile while retaining selection.
   syncFilterControlStates = () => {};
   const calls = [];
-  refreshEntries = async () => calls.push(profile.value);
+  refreshEntries = async () => calls.push(State.profileFilter);
   await toggleStatsProfile('p2');
-  assert.equal(profile.value, 'p2');
+  assert.equal(State.profileFilter, 'p2');
   assert.ok(State.selected.has('keep'));
   await toggleStatsProfile('p2');
-  assert.equal(profile.value, '');
+  assert.equal(State.profileFilter, '');
   assert.deepEqual(calls, ['p2', '']);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
@@ -263,24 +262,29 @@ State.groupBy = 'title';
 State.batchFilter = 'one';
 State.entries = [{id:'a1',title:'甲',total:'1'}, {id:'b',title:'乙',total:'2'}, {id:'a2',title:'甲',total:'3'}];
 State.selected = new Set(['a1']);
-const parent = document.createElement('div');
-renderGroupedEntries(parent);
+const parent = document.querySelector('#entryList');
+updateListSummary = updateOcrSuggestBar = () => {};
+renderEntries();
 assert.equal(parent.children.length, 2);
 const group = entrySelectionGroups.get('a1');
 assert.deepEqual([...group.content.children].map(card => card.dataset.entryId), ['a1','a2']);
-group.toggle.onclick();
+group.toggle.click();
 assert.equal(group.content.hidden, true);
 assert.equal(group.toggle.getAttribute('aria-expanded'), 'false');
 assert.deepEqual([...State.selected], ['a1']);
 assert.deepEqual(entryCards().map(card => card.dataset.entryId), ['b']);
-group.button.onclick();
+group.toggle.click();
+assert.equal(group.content.hidden, false);
+group.toggle.click();
+assert.equal(group.content.hidden, true);
+group.button.click();
 assert.deepEqual([...State.selected].sort(), ['a1', 'a2']);
 assert.equal(group.button.getAttribute('aria-checked'), 'true');
 entryCardOrder.length = 0; entryCardPositions.clear(); entrySelectionGroups.clear();
-renderGroupedEntries(document.createElement('div'));
+renderEntries();
 const refreshed = entrySelectionGroups.get('a1');
 assert.equal(refreshed.content.hidden, true);
-refreshed.toggle.onclick();
+refreshed.toggle.click();
 assert.equal(refreshed.content.hidden, false);
 assert.deepEqual(entryCards().map(card => card.dataset.entryId), ['a1','a2','b']);
 """)
@@ -349,16 +353,6 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
     run_selection(r"""
 (async () => {
   const dialogs = [], messages = [], requested = [], opened = [];
-  document.createElement = () => {
-    const node = makeNode();
-    node.querySelector = () => ({checked: true});
-    node.querySelectorAll = () => {
-      node.failureButtons = [...node.innerHTML.matchAll(/data-reparse-failure="(\d+)"/g)]
-        .map(match => ({dataset: {reparseFailure: match[1]}}));
-      return node.failureButtons;
-    };
-    return node;
-  };
   mkBtn = (text, cls, onclick) => ({textContent: text, onclick});
   modal = options => {
     const dialog = {...options, closed: false, close() {this.closed = true;}};
@@ -386,8 +380,9 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
   assert.ok(failures.body.innerHTML.includes('发票 TEST-002'));
   assert.ok(failures.body.innerHTML.includes('无法读取 &lt;原发票&gt;'));
   assert.ok(failures.body.innerHTML.includes('role="alert"'));
-  assert.equal(failures.body.failureButtons.length, 1);
-  failures.body.failureButtons[0].onclick();
+  const failureButtons = failures.body.querySelectorAll('[data-reparse-failure]');
+  assert.equal(failureButtons.length, 1);
+  failureButtons[0].click();
   assert.deepEqual(opened, ['bad']);
   assert.equal(failures.closed, false);
   await failures.footer[1].onclick();
@@ -486,7 +481,7 @@ def test_material_and_paid_amount_changes_refresh_batches_with_card_update():
   State.quickView = 'all';
   State.batches = [{id: 'batch', stats: {count: 11, incomplete: 1}}];
   State.currentBatch = {id: 'batch', stats: {count: 11, incomplete: 1}, entry_notes: {e: '保留备注'}};
-  document.querySelector('#filterKeyword').value = '';
+  State.keyword = '';
   document.querySelector('#filterCheck').value = '';
   let incomplete = 0, calls = 0;
   globalThis.Api = {listBatches: async () => {
@@ -627,7 +622,7 @@ State.batchFilter = UNBATCHED_BATCH_ID;
 assert.equal(currentFilters().unbatched, true);
 State.batchFilter = 'batch-7'; State.paymentCountFilter = 'multiple';
 State.quickView = 'warning';
-document.querySelector('#filterKeyword').value = '  samples  ';
+State.keyword = '  samples  ';
 const f = currentFilters();
 assert.equal(f.batch_id, 'batch-7');
 assert.equal(f.payment_count, 'multiple');
@@ -732,18 +727,18 @@ def test_manual_amount_equal_to_invoice_and_refunds_still_require_deliberate_use
 
 def test_sort_direction_follows_field_default_and_date_shortcuts_use_local_calendar():
     run_selection(r"""
-document.querySelector('#sortSelect').value = 'seller';
+State.sortField = 'seller';
 State.sortDir = SORT_DEFAULT_DIR.seller;
 syncSortDirButton();
 assert.equal(currentFilters().sort, 'seller');
 assert.equal(currentFilters().sort_dir, 'asc');
 assert.equal(document.querySelector('#sortDirBtn').getAttribute('aria-label'), '按名称正序');
-document.querySelector('#sortSelect').value = 'amount';
+State.sortField = 'amount';
 State.sortDir = 'asc';
 syncSortDirButton();
 assert.equal(currentFilters().sort_dir, 'asc');
 assert.equal(document.querySelector('#sortDirBtn').getAttribute('aria-label'), '从低到高');
-document.querySelector('#sortSelect').value = '';
+State.sortField = 'updated';
 assert.equal(currentFilters().sort, 'updated');
 const today = new Date(2026, 0, 15);
 assert.deepEqual(dateRangeOf('this_month', today), ['2026-01-01', '2026-01-31']);
@@ -1023,7 +1018,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   assert.match(document.querySelector('#stats').innerHTML, /已报销 · 2026-07-05/);
 
   State.batchFilter = '';
-  const cardNode = entryCard({
+  const cardNode = renderTestCard({
     id: 'e-1', profile_id: 'p-1', profile_name: '张三', seller: '测试店', total: '50.00',
     invoice_date: '2026-07-01', invoice_no: 'INV-1', status: 'complete', attachments: [],
     fields: { paid_amount: { current: '50.00' }, actual_item: { current: '耗材' }, notes: { current: '' } },
@@ -1128,79 +1123,52 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
 def test_archived_search_match_hint_and_jump():
     run_selection(r"""
 (async () => {
-  const mkEl = (tag = 'div', cls = '', html = '') => {
-    const attrs = new Map();
-    const listeners = {};
-    const children = [];
-    const node = {
-      tagName: tag.toUpperCase(), className: cls, innerHTML: html, textContent: '',
-      value: '', hidden: false, dataset: {}, children, style: {},
-      classList: {
-        _set: new Set(cls ? cls.split(/\s+/) : []),
-        toggle(k, on) { if (on === undefined ? !this._set.has(k) : on) this._set.add(k); else this._set.delete(k); },
-        add(...ks) { ks.forEach(k => this._set.add(k)); },
-        remove(...ks) { ks.forEach(k => this._set.delete(k)); },
-        contains(k) { return this._set.has(k); },
-      },
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.get(k) ?? null; },
-      appendChild(c) { children.push(c); return c; },
-      replaceChildren(...cs) { this.children = cs; },
-      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
-      querySelector(sel) {
-        if (sel === '[data-jump-archived]') return this._jumpBtn ||= mkEl('button');
-        return mkEl();
-      },
-      querySelectorAll() { return []; },
-      getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
-      scrollLeft: 0, scrollWidth: 0, clientWidth: 0,
-      focus() {},
-    };
-    return node;
-  };
-  document.createElement = (tag) => mkEl(tag);
-  globalThis.el = mkEl;
-  globalThis.esc = s => String(s ?? '');
-  globalThis.showSearchHintIfEmpty = () => {};
-  globalThis.updateQuickViewButtons = () => {};
+  globalThis.AdapterUI = {cardActions: () => '', settings: () => ({}), bindCardActions() {}};
+  State.entries = [{id:'e-1', title:'示例', total:'9.00'}];
+  updateListSummary = updateOcrSuggestBar = () => {};
+  function archivedBar(matches) {
+    State.archivedSearchMatches = matches;
+    renderEntries();
+    return document.querySelector('#entryList').querySelector('.archived-match-bar');
+  }
   globalThis.syncHorizontalScrollers = () => {};
   globalThis.syncFilterControlStates = () => {};
   globalThis.renderBatchFolders = () => {};
 
   const focused = [];
-  globalThis.refreshEntries = async () => { focused.push([State.batchFilter, document.querySelector('#filterKeyword').value, document.querySelector('#filterProfile').value]); };
+  globalThis.refreshEntries = async () => { focused.push([State.batchFilter, State.keyword, State.profileFilter]); };
 
-  document.querySelector('#filterKeyword').value = '示波器';
-  document.querySelector('#filterProfile').value = 'p-1';
+  State.keyword = '示波器';
+  State.profileFilter = 'p-1';
   State.batchFilter = '';
   State.selected = new Set(['e-1']);
   State.tagFilter = '设备';
 
   // Case 1: matched_with_filters > 0 -> shows '查看已归档', keeps filters and switches to ARCHIVED_BATCH_ID
-  const bar1 = buildArchivedMatchBar({ keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 });
+  const bar1 = archivedBar({ keyword: '示波器', matched_with_filters: 2, matched_keyword_only: 2 });
   assert.ok(bar1);
   assert.match(bar1.innerHTML, /已归档中还有 <b>2<\/b> 条匹配/);
   assert.match(bar1.innerHTML, /查看已归档/);
-  bar1.querySelector('[data-jump-archived]').onclick();
+  bar1.querySelector('[data-jump-archived]').click();
   assert.equal(State.selected.size, 0);
   assert.equal(State.batchFilter, ARCHIVED_BATCH_ID);
-  assert.equal(document.querySelector('#filterKeyword').value, '示波器');
-  assert.equal(document.querySelector('#filterProfile').value, 'p-1');
+  assert.equal(State.keyword, '示波器');
+  assert.equal(State.profileFilter, 'p-1');
 
   // Case 2: matched_with_filters === 0 & matched_keyword_only === 3 -> shows '清空筛选并查看已归档', clears extra filters while keeping keyword
   State.batchFilter = '';
   State.selected = new Set(['e-2']);
-  document.querySelector('#filterProfile').value = 'p-1';
+  State.profileFilter = 'p-1';
   State.tagFilter = '设备';
-  const bar2 = buildArchivedMatchBar({ keyword: '示波器', matched_with_filters: 0, matched_keyword_only: 3 });
+  const bar2 = archivedBar({ keyword: '示波器', matched_with_filters: 0, matched_keyword_only: 3 });
   assert.ok(bar2);
   assert.match(bar2.innerHTML, /已归档中有 <b>3<\/b> 条匹配「示波器」（被当前筛选隐藏）/);
   assert.match(bar2.innerHTML, /清空筛选并查看已归档/);
-  bar2.querySelector('[data-jump-archived]').onclick();
+  bar2.querySelector('[data-jump-archived]').click();
   assert.equal(State.selected.size, 0);
   assert.equal(State.batchFilter, ARCHIVED_BATCH_ID);
-  assert.equal(document.querySelector('#filterKeyword').value, '示波器');
-  assert.equal(document.querySelector('#filterProfile').value, '');
+  assert.equal(State.keyword, '示波器');
+  assert.equal(State.profileFilter, '');
   assert.equal(State.tagFilter, '');
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """)

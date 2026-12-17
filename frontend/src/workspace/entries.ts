@@ -5,8 +5,11 @@ import type { ModalApi } from '../adapter/types';
 import { Api, type EntryDetail, type Profile, type ReimbursementStage } from '../api';
 import { HubUI } from '../hub-ui';
 import type { TidocBatch, TidocEntry } from '../hub/types';
-import EntryCard from '../entries/EntryCard.vue';
+import EntryEmptyState from '../entries/EntryEmptyState.vue';
+import EntryListView from '../entries/EntryListView.vue';
+import EntryStatsBar from '../entries/EntryStatsBar.vue';
 import type {
+  ArchivedMatchBarModel,
   ArchivedSearchMatches,
   AttachmentCardAction,
   CheckLine,
@@ -15,8 +18,15 @@ import type {
   EntryCardBatchBadge,
   EntryCardCheckBadge,
   EntryCardHandlers,
+  EntryCardItem,
   EntryCardViewModel,
+  EntryEmptyKind,
+  EntryEmptyStateViewModel,
+  EntryGroupHandlers,
+  EntryGroupViewModel,
   EntrySelectionGroup,
+  EntryStatsPersonModel,
+  EntryStatsViewModel,
   MaterialRole,
   SortedCheckLine,
   WorkspaceBatch,
@@ -32,13 +42,11 @@ import {
   collapsedEntryGroups,
   $,
   $$,
-  el,
   esc,
   uiIcon,
   toast,
   taskProgress,
   TITLE_CLASS,
-  MOD_KEY,
   CHECK_LABEL,
   CHECK_CATEGORIES,
   CHECK_CATEGORY_LABEL,
@@ -58,7 +66,6 @@ import {
   activeBatchId,
   actualBatchId,
   inArchivedShelf,
-  dateRangeOf,
   refreshEntries,
 } from './filters';
 import { toggleSelect, selectEntryFromCard, syncVisibleSelectionState, selectAllVisible, clearEntrySelection } from './selection';
@@ -87,16 +94,103 @@ interface CheckCategoryCounts {
   [key: string]: number | undefined;
 }
 
-// 卡片移入列表后，保留 Vue 挂载容器，便于移除时释放组件。
-// model 包含原条目以及批次、筛选、锁定状态等派生信息。只在整表重绘时复用完全相同的卡片。
-const mountedCardHosts = new WeakMap<HTMLElement, { host: HTMLElement; signature: string }>();
+interface CachedEntryCard {
+  signature: string;
+  model: EntryCardViewModel;
+  handlers: EntryCardHandlers;
+  entryRef: { current: WorkspaceEntry };
+}
 
-function unmountEntryCardNode(card: HTMLElement | null | undefined): void {
-  if (!card) return;
-  const mounted = mountedCardHosts.get(card);
-  if (!mounted) return;
-  mountedCardHosts.delete(card);
-  render(null, mounted.host);
+type EntryListViewProps = {
+  empty: boolean;
+  grouped: boolean;
+  items: EntryCardItem[];
+  groups: EntryGroupViewModel[];
+  groupHandlers: EntryGroupHandlers;
+  archivedMatch: ArchivedMatchBarModel | null;
+  onJumpArchived: (mode: 'keep' | 'clear') => void;
+}
+
+// Vue 管理列表、分组与卡片生命周期；保留按条目 id 缓存的 model/handlers 以避免无关卡片重绘。
+const entryCardCache = new Map<string, CachedEntryCard>();
+const mountedGroupRecords = new Map<string, EntrySelectionGroup>();
+let mountedListHost: HTMLElement | null = null;
+let activeListProps: EntryListViewProps | null = null;
+
+function isMountableHost(node: unknown): node is HTMLElement {
+  return !!node && typeof (node as HTMLElement).appendChild === 'function' && typeof (node as HTMLElement).nodeType === 'number';
+}
+
+const groupHandlers: EntryGroupHandlers = {
+  onSelectGroup(group: EntrySelectionGroup): void {
+    const selectedSet = State.selected;
+    if (group.selectedCount === group.size) group.items.forEach((entry) => selectedSet.delete(entry.id));
+    else group.items.forEach((entry) => selectedSet.add(entry.id));
+    syncVisibleSelectionState(group.items.map((entry) => entry.id));
+  },
+  onToggleGroup(group: EntrySelectionGroup): void {
+    toggleEntryGroup(group);
+  },
+  onRegisterGroup(group: EntrySelectionGroup): void {
+    mountedGroupRecords.set(group.collapseKey, group);
+    group.items.forEach((entry) => entrySelectionGroups.set(entry.id, group));
+  },
+  onUnregisterGroup(group: EntrySelectionGroup): void {
+    if (mountedGroupRecords.get(group.collapseKey) === group) {
+      mountedGroupRecords.delete(group.collapseKey);
+    }
+    group.items.forEach((entry) => {
+      if (entrySelectionGroups.get(entry.id) === group) entrySelectionGroups.delete(entry.id);
+    });
+  },
+};
+
+function syncRenderedListIndices(orderedIds: string[], groups: EntryGroupViewModel[] | null): void {
+  const liveNodes = new Map<string, HTMLElement>();
+  entryCardOrder.length = 0;
+  entryCardPositions.clear();
+  const selectedSet = State.selected;
+  for (const id of orderedIds) {
+    const card = entryCardNodes.get(id);
+    if (!card) continue;
+    liveNodes.set(id, card);
+    entryCardPositions.set(id, entryCardOrder.length);
+    entryCardOrder.push(card);
+    card.tabIndex = -1;
+    card.classList.remove('card-dragging', 'detail-return-focus');
+    const isSelected = selectedSet.has(id);
+    if (card.classList.contains('selected') !== isSelected) {
+      card.classList.toggle('selected', isSelected);
+    }
+    const ariaSel = isSelected ? 'true' : 'false';
+    if (card.getAttribute('aria-selected') !== ariaSel) {
+      card.setAttribute('aria-selected', ariaSel);
+    }
+  }
+  entryCardNodes.clear();
+  for (const [id, card] of liveNodes) {
+    entryCardNodes.set(id, card);
+  }
+
+  entrySelectionGroups.clear();
+  if (groups) {
+    for (const group of groups) {
+      const record = mountedGroupRecords.get(group.collapseKey);
+      if (!record) continue;
+      record.items = group.entries;
+      record.size = group.size;
+      record.selectedCount = group.selectedCount;
+      record.collapsed = group.collapsed;
+      record.content.hidden = group.collapsed;
+      record.toggle.setAttribute('aria-expanded', String(!group.collapsed));
+      const label = group.selectedCount === group.size ? '✓' : group.selectedCount ? '−' : '';
+      if (record.button.textContent !== label) record.button.textContent = label;
+      record.button.setAttribute('aria-checked', group.selectedCount === group.size ? 'true' : group.selectedCount ? 'mixed' : 'false');
+      for (const entry of group.entries) {
+        entrySelectionGroups.set(entry.id, record);
+      }
+    }
+  }
 }
 
 // ------------------------------------------------------------------ 渲染列表
@@ -108,29 +202,30 @@ export function renderEntries(): void {
   const restoreFocusId = activeCard?.dataset.entryId || null;
   const restoreDetailFocus = activeCard?.classList.contains('detail-return-focus') ?? false;
   list.dataset.density = State.density;
-  const nodeMap = entryCardNodes;
-  const previous = new Map(nodeMap);
-  nodeMap.clear();
-  entryCardOrder.length = 0;
-  entryCardPositions.clear();
-  entrySelectionGroups.clear();
+  if (focusedEntryCard) focusedEntryCard.tabIndex = -1;
   focusedEntryCard = null;
-  const fragment = document.createDocumentFragment();
   const empty = $('#emptyState') as HTMLElement;
   const entries: WorkspaceEntry[] = State.entries;
   const emptyAll = entries.length === 0;
 
-  if (State.groupBy !== 'none' && !emptyAll) {
-    renderGroupedEntries(fragment, previous);
-  } else {
-    entries.forEach((e) => fragment.appendChild(entryCard(e, previous)));
+  const liveIds = new Set(entries.map((entry) => entry.id));
+  for (const cachedId of entryCardCache.keys()) {
+    if (!liveIds.has(cachedId)) entryCardCache.delete(cachedId);
   }
-  if (!emptyAll) {
-    const archivedBar = buildArchivedMatchBar(State.archivedSearchMatches as ArchivedSearchMatches | null);
-    if (archivedBar) fragment.appendChild(archivedBar);
-  }
-  list.replaceChildren(fragment);
-  for (const oldCard of previous.values()) unmountEntryCardNode(oldCard);
+
+  const grouped = !emptyAll && State.groupBy !== 'none';
+  const groups = grouped ? buildEntryGroupViewModels(entries) : [];
+  const items = grouped ? [] : entries.map(buildEntryCardItem);
+  const nextProps = {
+    empty: emptyAll, grouped, items, groups, groupHandlers,
+    archivedMatch: emptyAll ? null : buildArchivedMatchBarModel(State.archivedSearchMatches),
+    onJumpArchived: jumpToArchivedMatches,
+  };
+  render(createVNode(EntryListView, nextProps), list);
+  mountedListHost = list;
+  activeListProps = nextProps;
+  const orderedIds = grouped ? groups.flatMap(group => group.entries.map(entry => entry.id)) : entries.map(entry => entry.id);
+  syncRenderedListIndices(orderedIds, groups);
 
   updateListSummary();
   updateOcrSuggestBar();
@@ -138,74 +233,14 @@ export function renderEntries(): void {
   list.hidden = emptyAll;
   empty.hidden = !emptyAll;
   if (emptyAll) renderEmptyState();
-  updateSelectionBar();
   const visibleCards = entryCards();
   if (!visibleCards.some((card) => card.dataset.entryId === State.focusedEntryId)) {
     State.focusedEntryId = visibleCards[0]?.dataset.entryId || null;
   }
-  syncEntryCardFocus(State.focusedEntryId ? nodeMap.get(State.focusedEntryId) : undefined);
+  syncEntryCardFocus(State.focusedEntryId ? entryCardNodes.get(State.focusedEntryId) : undefined);
   if (restoreFocusId) {
     if (restoreDetailFocus) restoreEntryDetailFocus(restoreFocusId, false);
     else focusEntryCard(restoreFocusId, false);
-  }
-}
-
-export function updateSelectionBar(): void {
-  const entries: WorkspaceEntry[] = State.entries;
-  const selectedSet = State.selected;
-  const hasSelection = selectedSet.size > 0;
-  const allSelected = entries.length > 0 && selectedSet.size >= entries.length
-    && entries.every((entry) => selectedSet.has(entry.id));
-  const reparseBtn = $('#batchReparseBtn') as HTMLButtonElement | null;
-  if (reparseBtn?.classList.contains('hidden')) reparseBtn.classList.remove('hidden');
-  const bar = $('#selectionBar') as HTMLElement;
-  if (bar.classList.contains('empty') === hasSelection) bar.classList.toggle('empty', !hasSelection);
-  const count = $('#selCount') as HTMLElement;
-  const visibleIds = new Set(entries.map((entry) => entry.id));
-  const hiddenSelected = [...selectedSet].filter((id) => !visibleIds.has(id)).length;
-  const countText = hasSelection ? `已选 ${selectedSet.size}${hiddenSelected ? `（筛选外 ${hiddenSelected}）` : ''}` : '选择条目';
-  if (count.textContent !== countText) count.textContent = countText;
-  const countHint = hasSelection ? 'Shift + 点击卡片可连续选择，Esc 取消选择' : '点击卡片选择，Shift + 点击连续选择';
-  if (count.dataset.tooltip !== countHint) count.dataset.tooltip = countHint;
-  const selectAllBtn = $('#selectAllBtn') as HTMLButtonElement | null;
-  if (selectAllBtn) {
-    const disabled = !entries.length;
-    if (selectAllBtn.disabled !== disabled) selectAllBtn.disabled = disabled;
-    const hint = allSelected ? '取消选择当前列表' : '选择当前列表';
-    const tooltip = `${hint}（${allSelected ? 'Esc' : `${MOD_KEY}A`}）`;
-    if (selectAllBtn.dataset.tooltip !== tooltip) selectAllBtn.dataset.tooltip = tooltip;
-    if (selectAllBtn.getAttribute('aria-label') !== hint) selectAllBtn.setAttribute('aria-label', hint);
-    const label = selectAllBtn.querySelector('span');
-    const labelText = allSelected ? '取消全选' : '全选';
-    if (label && label.textContent !== labelText) label.textContent = labelText;
-  }
-  const reviewBtn = $('#batchReviewBtn') as HTMLButtonElement | null;
-  const hideReview = State.quickView !== 'warning' || State.checkCategory === 'reviewed';
-  if (reviewBtn && reviewBtn.classList.contains('hidden') !== hideReview) reviewBtn.classList.toggle('hidden', hideReview);
-  const clearBtn = $('#clearSelBtn') as HTMLButtonElement | null;
-  const hideClear = !hasSelection || (allSelected && !hiddenSelected);
-  if (clearBtn && clearBtn.classList.contains('hidden') !== hideClear) clearBtn.classList.toggle('hidden', hideClear);
-  [
-    'clearSelBtn',
-    'addToBatchBtn',
-    'tagBtn',
-    'changeProfileBtn',
-    'batchReviewBtn',
-    'batchReparseBtn',
-    'batchOcrBtn',
-    'batchVerificationBtn',
-    'batchSummaryBtn',
-    'batchExportBtn',
-    'batchHubReviewBtn',
-    'batchPrintBtn',
-    'batchDeleteBtn',
-  ].forEach((id) => {
-    const btn = $('#' + id) as HTMLButtonElement | null;
-    if (btn && btn.disabled === hasSelection) btn.disabled = !hasSelection;
-  });
-  // 批量审核只对管理员且当前在共享批次内有效；未进批次或本地批次未共享时隐藏。
-  if (typeof HubUI !== 'undefined' && typeof HubUI.syncBatchReviewVisibility === 'function') {
-    HubUI.syncBatchReviewVisibility();
   }
 }
 
@@ -275,43 +310,32 @@ export function selectionHasReimbursed(ids?: string[] | null): boolean {
   });
 }
 
-export function buildArchivedMatchBar(
+function jumpToArchivedMatches(mode: 'keep' | 'clear'): void {
+  State.selected.clear();
+  State.lastSelectedId = null;
+  if (mode === 'clear') resetNonBatchFilters({ keepKeyword: true });
+  focusBatch(ARCHIVED_BATCH_ID);
+}
+
+function buildArchivedMatchBarModel(
   matches: ArchivedSearchMatches | null | undefined,
   { inEmpty = false }: { inEmpty?: boolean } = {},
-): HTMLElement | null {
+): ArchivedMatchBarModel | null {
   if (!matches || inArchivedShelf()) return null;
-  const kw = (matches.keyword || (($('#filterKeyword') as HTMLInputElement | null)?.value || '')).trim();
+  const kw = (matches.keyword || (State.keyword || '')).trim();
   if (!kw) return null;
   const withFilters = Number(matches.matched_with_filters || 0);
   const keywordOnly = Number(matches.matched_keyword_only || 0);
   if (withFilters <= 0 && keywordOnly <= 0) return null;
-  const bar = el('div', `archived-match-bar${inEmpty ? ' in-empty' : ''}`) as HTMLElement;
-  if (withFilters > 0) {
-    bar.innerHTML = `<span>已归档中还有 <b>${withFilters}</b> 条匹配</span><button type="button" class="link-btn" data-jump-archived="keep">查看已归档</button>`;
-    const btn = bar.querySelector('[data-jump-archived]') as HTMLButtonElement | null;
-    if (btn) {
-      btn.onclick = () => {
-        State.selected.clear();
-        State.lastSelectedId = null;
-        focusBatch(ARCHIVED_BATCH_ID);
-      };
-    }
-  } else {
-    bar.innerHTML = `<span>已归档中有 <b>${keywordOnly}</b> 条匹配「${esc(kw)}」（被当前筛选隐藏）</span><button type="button" class="link-btn" data-jump-archived="clear">清空筛选并查看已归档</button>`;
-    const btn = bar.querySelector('[data-jump-archived]') as HTMLButtonElement | null;
-    if (btn) {
-      btn.onclick = () => {
-        State.selected.clear();
-        State.lastSelectedId = null;
-        resetNonBatchFilters({ keepKeyword: true });
-        focusBatch(ARCHIVED_BATCH_ID);
-      };
-    }
-  }
-  return bar;
+  return {
+    inEmpty,
+    mode: withFilters > 0 ? 'keep' : 'clear',
+    count: withFilters > 0 ? withFilters : keywordOnly,
+    keyword: kw,
+  };
 }
 
-export function updateListSummary(): void {
+function buildEntryStatsModel(): EntryStatsViewModel {
   const entries: WorkspaceEntry[] = State.entries;
   const batches: WorkspaceBatch[] = State.batches;
   const currentBatch = State.currentBatch as WorkspaceBatch | null;
@@ -326,63 +350,82 @@ export function updateListSummary(): void {
   });
   const activeBatch = actualBatchId();
   const batch = activeBatch ? (currentBatch || batches.find((item) => item.id === activeBatch) || null) : null;
-  const parts: string[] = [];
+  const batchStage = batchReimbStage(batch);
+  const batchReimbursed = batchStage === 'reimbursed';
+  const batchDatePart = batchReimbursed && batch?.reimbursement_date ? ` · ${batch.reimbursement_date}` : '';
+  let batchTitle = '';
   if (batch) {
-    const stage = batchReimbStage(batch);
-    const reimbursed = stage === 'reimbursed';
-    const datePart = reimbursed && batch.reimbursement_date ? ` · ${batch.reimbursement_date}` : '';
     const shared = typeof HubUI !== 'undefined' && HubUI.isConnected()
       ? HubUI.batchInfo(batch as unknown as TidocBatch)
       : null;
-    const tipParts = reimbursed
+    const tipParts = batchReimbursed
       ? ['整批已报销（点击查看或撤回）']
       : ['点击标为已报销或查看记录'];
-    if (reimbursed && batch.reimbursement_date) tipParts.push(`日期 ${batch.reimbursement_date}`);
-    if (reimbursed && batch.reimbursement_note) tipParts.push(batch.reimbursement_note);
+    if (batchReimbursed && batch.reimbursement_date) tipParts.push(`日期 ${batch.reimbursement_date}`);
+    if (batchReimbursed && batch.reimbursement_note) tipParts.push(batch.reimbursement_note);
     if (shared?.state === 'error') tipParts.push('最近同步失败，显示上次已同步进度');
     if (shared?.reimbursement_needs_upgrade) tipParts.push('当前服务端较旧，未支持共享进度同步');
-    const pillBody = reimbursed
-      ? `${uiIcon('checkCircle', 12)}<span>已报销${esc(datePart)}</span>`
-      : '<span>整理中</span>';
-    parts.push(`<button type="button" class="batch-stage-pill is-${esc(stage)}" id="batchStageBtn" title="${esc(tipParts.join(' · '))}">${pillBody}</button>`);
-  }
-  if (entries.length) {
-    parts.push(`<span><b>${entries.length}</b> 条</span>`);
-    parts.push(`<span class="sep">·</span><span>合计 <b class="stats-sum">${fmtMoney(sum / 100)}</b></span>`);
-    if (paidSum) parts.push(`<span class="sep">·</span><span>实付 <b style="color:var(--pass)">${fmtMoney(paidSum / 100)}</b></span>`);
-    if (modifiedCount) parts.push(`<span class="sep">·</span><span>已改 <b>${modifiedCount}</b></span>`);
+    batchTitle = tipParts.join(' · ');
   }
   const refundFees = typeof RailwayUI !== 'undefined' ? RailwayUI.feeTotal(entries as unknown as RailwayEntry[]) : 0;
-  if (refundFees) parts.push(`<span class="sep">·</span><span>含退票费 <b>${fmtMoney(refundFees)}</b></span>`);
-  if (batch?.note) {
-    if (parts.length) parts.push(`<span class="sep">·</span>`);
-    parts.push(`<span class="batch-stats-note" data-tooltip="批次备注：${esc(batch.note)}">${iconNote(11)}${esc(batch.note)}</span>`);
-  }
-  if (batch?.stats?.by_person?.length) {
-    const profileValue = ($('#filterProfile') as HTMLSelectElement | null)?.value || '';
-    const byPerson = batch.stats.by_person;
-    byPerson.forEach((person) => {
-      if (parts.length) parts.push(`<span class="sep">·</span>`);
-      const active = profileValue === person.profile_id;
-      const duplicate = byPerson.some((other) => other !== person && other.name === person.name);
-      const label = duplicate && person.reviewer ? `${person.name} · ${person.reviewer}` : person.name;
-      parts.push(`<button type="button" class="stats-person" data-stats-profile="${esc(person.profile_id)}" aria-pressed="${active}" title="${active ? '取消报账人筛选' : `只看${esc(label)}的条目`}"><b>${esc(label)}</b> ${person.count} 条 · ${fmtMoney(person.total)}${person.incomplete ? ` · <i class="stats-person-missing">缺 ${person.incomplete}</i>` : ''}</button>`);
-    });
-  }
-  const stats = $('#stats') as HTMLElement;
-  stats.innerHTML = parts.join('');
-  const stageBtn = $('#batchStageBtn') as HTMLButtonElement | null;
-  if (stageBtn && batch) stageBtn.onclick = () => openBatchReimbursementDialog(batch);
-  stats.querySelectorAll<HTMLButtonElement>('[data-stats-profile]').forEach((button) => {
-    button.onclick = () => toggleStatsProfile(button.dataset.statsProfile || '');
+  const byPersonRows = batch?.stats?.by_person || [];
+  const profileValue = State.profileFilter || '';
+  const byPerson: EntryStatsPersonModel[] = byPersonRows.map((person) => {
+    const active = profileValue === person.profile_id;
+    const duplicate = byPersonRows.some((other) => other !== person && other.name === person.name);
+    const label = duplicate && person.reviewer ? `${person.name} · ${person.reviewer}` : person.name;
+    return {
+      profileId: person.profile_id,
+      label,
+      count: person.count,
+      totalText: fmtMoney(person.total),
+      incomplete: person.incomplete || 0,
+      active,
+    };
   });
+  return {
+    batch,
+    batchStage,
+    batchReimbursed,
+    batchDatePart,
+    batchTitle,
+    checkCircleIconHtml: uiIcon('checkCircle', 12),
+    noteIconHtml: iconNote(11),
+    entryCount: entries.length,
+    totalText: fmtMoney(sum / 100),
+    paidSum,
+    paidText: fmtMoney(paidSum / 100),
+    modifiedCount,
+    refundFees,
+    refundFeesText: fmtMoney(refundFees),
+    batchNote: batch?.note || '',
+    byPerson,
+  };
+}
+
+export function updateListSummary(): void {
+  const model = buildEntryStatsModel();
+  const stats = $('#stats') as HTMLElement | null;
+  if (isMountableHost(stats)) {
+    render(
+      createVNode(EntryStatsBar, {
+        model,
+        onOpenReimbursement: (batch: WorkspaceBatch) => {
+          void openBatchReimbursementDialog(batch as Parameters<typeof openBatchReimbursementDialog>[0]);
+        },
+        onToggleProfile: (profileId: string) => {
+          void toggleStatsProfile(profileId);
+        },
+      }),
+      stats,
+    );
+  }
   if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
   syncHorizontalScrollers();
 }
 
 export function toggleStatsProfile(profileId: string): Promise<void> {
-  const select = $('#filterProfile') as HTMLSelectElement;
-  select.value = select.value === profileId ? '' : profileId;
+  State.profileFilter = State.profileFilter === profileId ? '' : profileId;
   syncFilterControlStates();
   return refreshEntries();
 }
@@ -452,6 +495,7 @@ export async function refreshEntryCard(
 
   if (removedByView) {
     entries.splice(index, 1);
+    State.entries = State.entries.slice();
     renderEntries();
     return;
   }
@@ -464,18 +508,67 @@ export async function refreshEntryCard(
       return;
     }
     group.items[position] = entry;
-    group.meta.innerHTML = entryGroupMeta(group.items);
   }
 
   const current = entryCardNodes.get(entryId);
   if (!current) return;
   const hadFocus = current.contains(document.activeElement);
   const hadDetailFocus = hadFocus && current.classList.contains('detail-return-focus');
-  const replacement = entryCard(entry);
+  const updatedItem = buildEntryCardItem(entry);
+
+  if (!mountedListHost || !activeListProps) {
+    renderEntries();
+    return;
+  }
+  let nextProps: EntryListViewProps;
+  if (activeListProps.grouped) {
+    const groupIdx = activeListProps.groups.findIndex((g) => g.items.some((item) => item.id === entryId));
+    if (groupIdx < 0) {
+      renderEntries();
+      return;
+    }
+    const targetGroup = activeListProps.groups[groupIdx];
+    const itemPos = targetGroup.items.findIndex((item) => item.id === entryId);
+    if (itemPos < 0) {
+      renderEntries();
+      return;
+    }
+    const nextGroupItems = targetGroup.items.slice();
+    nextGroupItems[itemPos] = updatedItem;
+    const nextGroupEntries = targetGroup.entries.slice();
+    nextGroupEntries[itemPos] = entry;
+    const nextGroup = createEntryGroupViewModel(
+      targetGroup.key,
+      targetGroup.contentId,
+      nextGroupEntries,
+      nextGroupItems,
+    );
+    const nextGroups = activeListProps.groups.slice();
+    nextGroups[groupIdx] = nextGroup;
+    nextProps = { ...activeListProps, groups: nextGroups };
+  } else {
+    const itemIdx = activeListProps.items.findIndex((item) => item.id === entryId);
+    if (itemIdx < 0) {
+      renderEntries();
+      return;
+    }
+    const nextItems = activeListProps.items.slice();
+    nextItems[itemIdx] = updatedItem;
+    nextProps = { ...activeListProps, items: nextItems };
+  }
+  render(createVNode(EntryListView, nextProps), mountedListHost);
+  activeListProps = nextProps;
+  const replacement = entryCardNodes.get(entryId) || current;
   replacement.tabIndex = entryId === State.focusedEntryId ? 0 : -1;
-  current.replaceWith(replacement);
-  unmountEntryCardNode(current);
+  const isSelected = State.selected.has(entryId);
+  if (replacement.classList.contains('selected') !== isSelected) {
+    replacement.classList.toggle('selected', isSelected);
+  }
+  replacement.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+  const pos = entryCardPositions.get(entryId);
+  if (pos !== undefined) entryCardOrder[pos] = replacement;
   if (focusedEntryCard === current) syncEntryCardFocus(replacement);
+
   updateListSummary();
   if (hadDetailFocus) restoreEntryDetailFocus(entryId, false);
   else if (hadFocus) focusEntryCard(entryId, false);
@@ -496,15 +589,15 @@ export async function syncEntryAfterChange(
   } = {},
   detail: EntryDetail | WorkspaceEntry | null = null,
 ): Promise<void> {
-  const keywordActive = !!($('#filterKeyword') as HTMLInputElement | null)?.value;
+  const keywordActive = !!State.keyword;
   const derivedViewActive = ['incomplete', 'warning', 'hub_needs_fix', 'hub_updated'].includes(State.quickView);
-  const hubReviewActive = !!($('#filterHubReview') as HTMLSelectElement | null)?.value;
+  const hubReviewActive = !!State.reviewFilter;
   if (
     relist
     || (typeof RailwayUI !== 'undefined' && RailwayUI.active())
     || (searchable && keywordActive)
     || (notes && State.notesFilter)
-    || (affectsStatus && (($('#filterCheck') as HTMLSelectElement | null)?.value || derivedViewActive || hubReviewActive || State.paymentCountFilter))
+    || (affectsStatus && (State.checkFilter || derivedViewActive || hubReviewActive || State.paymentCountFilter))
   ) {
     await refreshEntries();
     return;
@@ -568,7 +661,7 @@ function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
 
   const profiles = State.profiles as Profile[];
   const profileById = State.profileById as Record<string, Profile | undefined>;
-  const filterProfileVal = ($('#filterProfile') as HTMLSelectElement | null)?.value || '';
+  const filterProfileVal = State.profileFilter || '';
   const ownerProfile = (profiles.length > 1 && !filterProfileVal) ? profileById[e.profile_id || ''] : undefined;
   const owner = ownerProfile
     ? {
@@ -646,7 +739,7 @@ function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     selected,
     ariaLabel: `${itemCardLabel(e)}，${e.title ? `${e.title}，` : ''}${fmtMoney(e.total)}`,
     titleTooltip: entryTitleTooltip(e),
-    showTitleDot: State.groupBy !== 'title' && !($('#filterTitle') as HTMLSelectElement | null)?.value,
+    showTitleDot: State.groupBy !== 'title' && !State.activeTitle,
     hasTitle: !!e.title,
     itemTitle,
     owner,
@@ -662,7 +755,7 @@ function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     sellerText: e.seller || '未识别销售方',
     sellerTooltip: e.seller || '',
     invoiceNoText: e.invoice_no || '无发票号',
-    invoiceDateText: dateShort(e.invoice_date),
+    invoiceDateText: dateShort(e.invoice_date || ''),
     createdAtText: State.showCreatedAt && e.created_at ? fmtCreatedMinute(e.created_at) : '',
     notesCur,
     tags: Array.isArray(e.tags) ? e.tags : [],
@@ -699,22 +792,44 @@ function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
   };
 }
 
-function buildEntryCardHandlers(e: WorkspaceEntry, model: EntryCardViewModel): EntryCardHandlers {
+function bindCardInnerElements(
+  card: HTMLElement,
+  right: HTMLElement,
+  entry: WorkspaceEntry,
+  model: EntryCardViewModel,
+): void {
+  if (model.adapterActionsHtml) {
+    AdapterUI.bindCardActions(right, entry as unknown as Parameters<typeof AdapterUI.bindCardActions>[1]);
+  }
+  // Tab 在卡片之间移动（见 stepEntryTab），卡片里的按钮不进 Tab 顺序；
+  // 键盘操作这些按钮的功能走 Enter 打开的详情，或菜单键打开的条目菜单。
+  if (model.adapterActionsHtml || model.hubBadgeHtml) {
+    card.querySelectorAll('button').forEach((button) => {
+      button.tabIndex = -1;
+    });
+  }
+}
+
+function buildEntryCardHandlers(
+  entryRef: { current: WorkspaceEntry },
+  model: EntryCardViewModel,
+): EntryCardHandlers {
   const lockedMessage = '已报销锁定，如需调整请先撤回已报销';
+  const currentEntry = () => entryRef.current;
   return {
     onCardClick(card, shiftKey) {
       syncEntryCardFocus(card);
       card.focus({ preventScroll: true });
-      selectEntryFromCard(e.id, shiftKey);
+      selectEntryFromCard(currentEntry().id, shiftKey);
     },
     onCardFocus(card) {
       syncEntryCardFocus(card);
     },
     onCardKeydown(ev) {
-      handleEntryCardKeydown(ev, e);
+      handleEntryCardKeydown(ev, currentEntry());
     },
     onCardContextMenu(ev) {
-      openEntryMenu(ev.clientX, ev.clientY, e, {});
+      openEntryMenu(ev.clientX, ev.clientY, currentEntry(), {});
     },
     async onCardDrop(ev) {
       // 不拦截冒泡：原生层的拖放监听挂在 document 上，靠它拿到文件的真实路径；
@@ -725,7 +840,7 @@ function buildEntryCardHandlers(e: WorkspaceEntry, model: EntryCardViewModel): E
       }
       const progress = taskProgress('正在读取拖入材料…');
       try {
-        const added = await addDroppedMaterialFiles(e.id, [...(ev.dataTransfer?.files || [])], progress);
+        const added = await addDroppedMaterialFiles(currentEntry().id, [...(ev.dataTransfer?.files || [])], progress);
         if (added) {
           progress.update('正在刷新条目状态…');
           await refreshEntries();
@@ -742,95 +857,89 @@ function buildEntryCardHandlers(e: WorkspaceEntry, model: EntryCardViewModel): E
         toast(lockedMessage, 'err');
         return;
       }
-      changeSelectionProfile([e.id], e.profile_id || '');
+      const entry = currentEntry();
+      changeSelectionProfile([entry.id], entry.profile_id || '');
     },
     onOcrClick() {
-      void openEntryDetail(e.id);
+      void openEntryDetail(currentEntry().id);
     },
     onCheckClick(ev) {
       const target = ev.currentTarget as HTMLElement | null;
       if (!target) return;
       const rect = target.getBoundingClientRect();
-      openCheckMenu(rect.left, rect.bottom + 4, e);
+      openCheckMenu(rect.left, rect.bottom + 4, currentEntry());
     },
     onBatchClick() {
       if (model.reimbLocked) {
         toast(lockedMessage, 'err');
         return;
       }
-      void openEntryBatchFlow(e);
+      void openEntryBatchFlow(currentEntry());
     },
     async onCardAction(action: EntryCardAction, button: HTMLElement | null) {
+      const entry = currentEntry();
       if (action === 'detail') {
-        await openEntryDetail(e.id);
+        await openEntryDetail(entry.id);
         return;
       }
       if (model.reimbLocked) {
         toast(lockedMessage, 'err');
         return;
       }
-      if (action === 'hub-approve') await HubUI.quickApproveEntry(e as unknown as TidocEntry, { button: button as HTMLButtonElement | undefined });
-      else if (action === 'hub-return') await HubUI.openReturnDialog(e as unknown as TidocEntry);
-      else if (action === 'invoice') await quickAddAttachment(e.id, 'invoice_pdf');
-      else if (action === 'paid') await quickPaidFlow(e);
-      else if (action === 'pay') await quickAddAttachment(e.id, 'payment_screenshot');
-      else if (action === 'physical') await quickAddAttachment(e.id, 'physical_image');
-      else if (action === 'inspect') await (model.onlineVerify ? onlineVerificationFlow(e.id) : quickAddAttachment(e.id, 'inspection_pdf'));
+      if (action === 'hub-approve') await HubUI.quickApproveEntry(entry as unknown as TidocEntry, { button: button as HTMLButtonElement | undefined });
+      else if (action === 'hub-return') await HubUI.openReturnDialog(entry as unknown as TidocEntry);
+      else if (action === 'invoice') await quickAddAttachment(entry.id, 'invoice_pdf');
+      else if (action === 'paid') await quickPaidFlow(entry);
+      else if (action === 'pay') await quickAddAttachment(entry.id, 'payment_screenshot');
+      else if (action === 'physical') await quickAddAttachment(entry.id, 'physical_image');
+      else if (action === 'inspect') await (model.onlineVerify ? onlineVerificationFlow(entry.id) : quickAddAttachment(entry.id, 'inspection_pdf'));
     },
     async onAttachmentContextMenu(action: AttachmentCardAction) {
-      await openCardAttachment(e, action);
+      await openCardAttachment(currentEntry(), action);
     },
     onLockedAction() {
       toast(lockedMessage, 'err');
     },
     onMount(card, right) {
-      if (model.adapterActionsHtml) {
-        AdapterUI.bindCardActions(right, e as unknown as Parameters<typeof AdapterUI.bindCardActions>[1]);
-      }
-      // Tab 在卡片之间移动（见 stepEntryTab），卡片里的按钮不进 Tab 顺序；
-      // 键盘操作这些按钮的功能走 Enter 打开的详情，或菜单键打开的条目菜单。
-      if (model.adapterActionsHtml || model.hubBadgeHtml) {
-        card.querySelectorAll('button').forEach((button) => {
-          button.tabIndex = -1;
-        });
-      }
+      const entry = currentEntry();
+      entryCardNodes.set(entry.id, card);
+      bindCardInnerElements(card, right, entry, model);
+    },
+    onUpdate(card, right) {
+      const entry = currentEntry();
+      entryCardNodes.set(entry.id, card);
+      bindCardInnerElements(card, right, entry, model);
+    },
+    onUnmount(card, id) {
+      if (entryCardNodes.get(id) === card) entryCardNodes.delete(id);
+      if (focusedEntryCard === card) focusedEntryCard = null;
     },
   };
 }
 
-export function entryCard(e: WorkspaceEntry, previous?: Map<string, HTMLElement>): HTMLElement {
+function buildEntryCardItem(e: WorkspaceEntry): EntryCardItem {
   const model = buildEntryCardModel(e);
   const signature = JSON.stringify(model);
-  const oldCard = previous?.get(e.id);
-  let card: HTMLElement;
-  if (oldCard && mountedCardHosts.get(oldCard)?.signature === signature) {
-    previous.delete(e.id);
-    card = oldCard;
-    card.tabIndex = -1;
-    card.classList.remove('card-dragging', 'detail-return-focus');
-    // 选中态会在点击时直接写入 DOM，可能与上次渲染的值不同。
-    card.classList.toggle('selected', model.selected);
-    card.setAttribute('aria-selected', String(model.selected));
-  } else {
-    const host = document.createElement('div');
-    const handlers = buildEntryCardHandlers(e, model);
-    render(createVNode(EntryCard, { model, handlers }), host);
-    card = host.firstElementChild as HTMLElement;
-    mountedCardHosts.set(card, { host, signature });
+  const cached = entryCardCache.get(e.id);
+  if (cached && cached.signature === signature) {
+    cached.entryRef.current = e;
+    return {
+      id: e.id,
+      entry: e,
+      model: cached.model,
+      handlers: cached.handlers,
+    };
   }
-
-  const cardPositions = entryCardPositions;
-  const cardOrder = entryCardOrder;
-  const cardNodes = entryCardNodes;
-  const position = cardPositions.get(e.id);
-  if (position === undefined) {
-    cardPositions.set(e.id, cardOrder.length);
-    cardOrder.push(card);
-  } else {
-    cardOrder[position] = card;
-  }
-  cardNodes.set(e.id, card);
-  return card;
+  const entryRef = cached?.entryRef || { current: e };
+  entryRef.current = e;
+  const handlers = buildEntryCardHandlers(entryRef, model);
+  entryCardCache.set(e.id, { signature, model, handlers, entryRef });
+  return {
+    id: e.id,
+    entry: e,
+    model,
+    handlers,
+  };
 }
 
 // 卡片的抬头提示；不在方案抬头列表里时注明（工具栏筛选也有对应的提示点）。
@@ -1156,145 +1265,152 @@ export function entryGroupRank(key: string): number {
   return key === 'railway:nonrailway' ? 2 : key === 'railway:missing' || key === 'railway:nocity' ? 1 : 0;
 }
 
-export function entryGroupMeta(items: WorkspaceEntry[]): string {
-  const total = items.reduce((s, e) => s + Math.round((Number(e.total) || 0) * 100), 0) / 100;
-  const ready = items.filter((e) => e.completeness?.ready).length;
-  const fees = typeof RailwayUI !== 'undefined'
-    ? items.filter((e) => RailwayUI.isRailway(e as unknown as RailwayEntry) && RailwayUI.facts(e as unknown as RailwayEntry).business_type === 'refund')
-    : [];
-  return `<b>${items.length}</b> 条 · 合计 <b>${fmtMoney(total)}</b> · 齐备 ${ready}/${items.length}${fees.length ? ` · 含 ${fees.length} 笔退票费` : ''}`;
+function createEntryGroupViewModel(
+  key: string,
+  contentId: string,
+  groupEntries: WorkspaceEntry[],
+  cardItems: EntryCardItem[],
+): EntryGroupViewModel {
+  const titleMap = TITLE_CLASS as Record<string, string>;
+  const name = entryGroupName(key);
+  const selectedCount = groupEntries.filter((entry) => State.selected.has(entry.id)).length;
+  const titleClass = State.groupBy === 'title' ? (titleMap[name] || '') : '';
+  const collapseKey = JSON.stringify([activeBatchId(), State.groupBy, key]);
+  const collapsed = collapsedEntryGroups.has(collapseKey);
+  const total = groupEntries.reduce((s, entry) => s + Math.round((Number(entry.total) || 0) * 100), 0) / 100;
+  const readyCount = groupEntries.filter((entry) => entry.completeness?.ready).length;
+  const refundCount = typeof RailwayUI !== 'undefined'
+    ? groupEntries.filter((entry) => RailwayUI.isRailway(entry as unknown as RailwayEntry) && RailwayUI.facts(entry as unknown as RailwayEntry).business_type === 'refund').length
+    : 0;
+  return {
+    key,
+    name,
+    titleClass,
+    collapseKey,
+    collapsed,
+    contentId,
+    items: cardItems,
+    entries: groupEntries,
+    size: groupEntries.length,
+    totalText: fmtMoney(total),
+    readyCount,
+    refundCount,
+    selectedCount,
+  };
 }
 
-export function renderGroupedEntries(list: DocumentFragment | HTMLElement, previous?: Map<string, HTMLElement>): void {
-  const entries: WorkspaceEntry[] = State.entries;
-  const selectedSet = State.selected;
-  const groupMap = entrySelectionGroups;
-  const collapsedSet = collapsedEntryGroups;
-  const titleMap = TITLE_CLASS as Record<string, string>;
-
+function buildEntryGroupViewModels(entries: WorkspaceEntry[]): EntryGroupViewModel[] {
   const groups = new Map<string, WorkspaceEntry[]>();
-  entries.forEach((e) => {
-    const k = entryGroupKey(e);
-    let bucket = groups.get(k);
+  entries.forEach((entry) => {
+    const key = entryGroupKey(entry);
+    let bucket = groups.get(key);
     if (!bucket) {
       bucket = [];
-      groups.set(k, bucket);
+      groups.set(key, bucket);
     }
-    bucket.push(e);
+    bucket.push(entry);
   });
 
   const railwayGrouping = State.groupBy === 'passenger' || State.groupBy === 'corridor';
   // 未知项排在方向组之后，普通发票最后；方向组之间按组名排序，去程与返程自然排在一起。
-  [...groups.entries()].sort(([a], [b]) => {
+  const sorted = [...groups.entries()].sort(([a], [b]) => {
     if (!railwayGrouping) return 0;
     const byRank = entryGroupRank(a) - entryGroupRank(b);
     return byRank || (State.groupBy === 'corridor'
       ? entryGroupName(a).localeCompare(entryGroupName(b), 'zh-CN') : 0);
-  }).forEach(([key, items]) => {
-    const name = entryGroupName(key);
-    const selectedCount = items.filter((e) => selectedSet.has(e.id)).length;
-    const tcls = State.groupBy === 'title' ? (titleMap[name] || '') : '';
+  });
 
-    const section = el('section', 'entry-group') as HTMLElement;
-    const content = el('div', 'entry-group-cards') as HTMLElement;
-    content.id = `entryGroup${groups.size}-${groupMap.size}`;
-    const collapseKey = JSON.stringify([activeBatchId(), State.groupBy, key]);
-    const collapsed = collapsedSet.has(collapseKey);
-    content.hidden = collapsed;
-    const head = el('div', 'group-head' + (tcls ? ' ' + tcls : '')) as HTMLElement;
-    head.innerHTML = `
-      <button type="button" class="group-sel" role="checkbox" aria-checked="${selectedCount === items.length ? 'true' : selectedCount ? 'mixed' : 'false'}" aria-label="选择${esc(name)}这组" title="选中/取消这组">${selectedCount === items.length ? '✓' : selectedCount ? '−' : ''}</button>
-      <button type="button" class="group-toggle" aria-expanded="${!collapsed}" aria-controls="${content.id}">
-        <span class="group-name" title="${esc(name)}">${esc(name)}</span>
-        <span class="group-meta">${entryGroupMeta(items)}</span>
-      </button>`;
-    // items 与单卡刷新共用：分组不变时只替换卡片并更新这一组的合计。
-    const group: EntrySelectionGroup = {
-      key,
-      items,
-      meta: head.querySelector('.group-meta') as HTMLElement,
-      button: head.querySelector('.group-sel') as HTMLButtonElement,
-      toggle: head.querySelector('.group-toggle') as HTMLButtonElement,
-      content,
-      collapseKey,
-      collapsed,
-      size: items.length,
-      selectedCount,
-    };
-    items.forEach((e) => groupMap.set(e.id, group));
-    group.button.onclick = () => {
-      if (group.selectedCount === group.size) items.forEach((e) => selectedSet.delete(e.id));
-      else items.forEach((e) => selectedSet.add(e.id));
-      syncVisibleSelectionState(items.map((e) => e.id));
-    };
-    group.toggle.onclick = () => toggleEntryGroup(group);
-    section.append(head, content);
-    list.appendChild(section);
-    items.forEach((e) => content.appendChild(entryCard(e, previous)));
+  let runningCount = 0;
+  return sorted.map(([key, groupEntries]) => {
+    const contentId = `entryGroup${groups.size}-${runningCount}`;
+    runningCount += groupEntries.length;
+    const cardItems = groupEntries.map((entry) => buildEntryCardItem(entry));
+    return createEntryGroupViewModel(key, contentId, groupEntries, cardItems);
   });
 }
 
-export function renderEmptyState(): void {
+function buildEmptyStateModel(): EntryEmptyStateViewModel {
   const hasFilter = hasAnyFilter();
-  const fieldVal = (id: string): string => ($('#' + id) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
-  // 批次栏聚焦（含「已归档」）本身不算普通筛选；只有搜索/状态/日期等条件才应显示“没有匹配”。
-  const hasNonBatchFilter = !!(
-    fieldVal('filterCheck') || fieldVal('filterProfile') ||
-    fieldVal('filterTitle') || fieldVal('filterKeyword') || fieldVal('filterAmountMin') ||
-    fieldVal('filterAmountMax') || fieldVal('filterDateFrom') || fieldVal('filterDateTo') ||
-    State.tagFilter || State.notesFilter || State.paymentCountFilter || State.quickView !== 'all' ||
-    (typeof RailwayUI !== 'undefined' && RailwayUI.active())
-  );
-    const batches: WorkspaceBatch[] = State.batches;
+  const hasNonBatchFilter = hasNonBatchFilters();
+  const batches: WorkspaceBatch[] = State.batches;
   const hasArchivedEntries = batches.some((batch) => batch.archived && (batch.stats?.count || 0) > 0);
-  const illus = $('#emptyIllus') as HTMLElement;
-  const emptyTitle = $('#emptyTitle') as HTMLElement;
-  const emptySub = $('#emptySub') as HTMLElement;
-  const emptyNew = $('#emptyNew') as HTMLButtonElement;
   const checkCategoryCounts = State.checkCategoryCounts as CheckCategoryCounts | null;
+  const archivedMatch = buildArchivedMatchBarModel(State.archivedSearchMatches as ArchivedSearchMatches | null, { inEmpty: true });
+
   if (inArchivedShelf()) {
     if (hasNonBatchFilter) {
-      illus.innerHTML = '<svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="21" cy="21" r="13"/><path d="m31 31 7 7M16 21h10M21 16v10"/></svg>';
-      emptyTitle.textContent = '没有匹配的条目';
-      emptySub.textContent = '清掉一些筛选，或换个关键词、抬头。';
-      emptyNew.textContent = '清空筛选';
-      emptyNew.onclick = () => clearAllFilters();
-    } else {
-      illus.innerHTML = '<svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17h34v24H7z"/><path d="M5 11h38v6H5zM18 25h12"/></svg>';
-      emptyTitle.textContent = '还没有归档条目';
-      emptySub.textContent = '批次归档后，其中的条目会放在这里。';
-      emptyNew.textContent = '返回在办';
-      emptyNew.onclick = () => focusBatch('');
+      return {
+        kind: 'archived-filtered',
+        title: '没有匹配的条目',
+        subtitle: '清掉一些筛选，或换个关键词、抬头。',
+        actionLabel: '清空筛选',
+        archivedMatch,
+      };
     }
-  } else if (!hasFilter && hasArchivedEntries) {
-    illus.innerHTML = '<svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17h34v24H7z"/><path d="M5 11h38v6H5zM18 25h12"/></svg>';
-    emptyTitle.textContent = '在办没有条目';
-    emptySub.textContent = '当前要处理的条目都已完成批次并归档；可到「已归档」查看或恢复。';
-    emptyNew.textContent = '查看已归档';
-    emptyNew.onclick = () => focusBatch(ARCHIVED_BATCH_ID);
-  } else if (State.quickView === 'warning' && !State.checkCategory && checkCategoryCounts?.reviewed) {
-    illus.innerHTML = '<svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="16"/><path d="m16.5 24.5 5 5 10-11"/></svg>';
-    emptyTitle.textContent = '提醒都已核对';
-    emptySub.textContent = '核对过的条目在「已核对」里，可以随时撤销。';
-    emptyNew.textContent = '查看已核对';
-    emptyNew.onclick = () => setQuickView('warning', 'reviewed');
-  } else if (hasFilter) {
-    illus.innerHTML = '<svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="21" cy="21" r="13"/><path d="m31 31 7 7M16 21h10M21 16v10"/></svg>';
-    emptyTitle.textContent = '没有匹配的条目';
-    emptySub.textContent = '清掉一些筛选，或换个关键词、抬头。';
-    emptyNew.textContent = '清空筛选';
-    emptyNew.onclick = () => clearAllFilters();
-  } else {
-    illus.innerHTML = '<svg viewBox="0 0 48 48" width="42" height="42" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14h22l6 6v22a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V16a2 2 0 0 1 2-2z"/><path d="M31 14v6h6M14 26h16M14 32h12M14 38h8"/><path d="M9 14l3-5h18l3 5" opacity=".6"/></svg>';
-    emptyTitle.textContent = '还没有报账条目';
-    emptySub.textContent = '上传一张发票，开始整理报账凭证。';
-    emptyNew.textContent = '新建第一条';
-    emptyNew.onclick = () => openNewEntry();
+    return {
+      kind: 'archived-empty',
+      title: '还没有归档条目',
+      subtitle: '批次归档后，其中的条目会放在这里。',
+      actionLabel: '返回在办',
+      archivedMatch,
+    };
   }
-  const emptyBox = $('#emptyState') as HTMLElement;
-  emptyBox.querySelector('.archived-match-bar')?.remove();
-  const archivedBar = buildArchivedMatchBar(State.archivedSearchMatches as ArchivedSearchMatches | null, { inEmpty: true });
-  if (archivedBar) emptyBox.appendChild(archivedBar);
+  if (!hasFilter && hasArchivedEntries) {
+    return {
+      kind: 'active-all-archived',
+      title: '在办没有条目',
+      subtitle: '当前要处理的条目都已完成批次并归档；可到「已归档」查看或恢复。',
+      actionLabel: '查看已归档',
+      archivedMatch,
+    };
+  }
+  if (State.quickView === 'warning' && !State.checkCategory && checkCategoryCounts?.reviewed) {
+    return {
+      kind: 'warning-all-reviewed',
+      title: '提醒都已核对',
+      subtitle: '核对过的条目在「已核对」里，可以随时撤销。',
+      actionLabel: '查看已核对',
+      archivedMatch,
+    };
+  }
+  if (hasFilter) {
+    return {
+      kind: 'filtered-empty',
+      title: '没有匹配的条目',
+      subtitle: '清掉一些筛选，或换个关键词、抬头。',
+      actionLabel: '清空筛选',
+      archivedMatch,
+    };
+  }
+  return {
+    kind: 'initial-empty',
+    title: '还没有报账条目',
+    subtitle: '上传一张发票，开始整理报账凭证。',
+    actionLabel: '新建第一条',
+    archivedMatch,
+  };
+}
+
+function handleEmptyStateAction(kind: EntryEmptyKind): void {
+  if (kind === 'archived-filtered' || kind === 'filtered-empty') clearAllFilters();
+  else if (kind === 'archived-empty') focusBatch('');
+  else if (kind === 'active-all-archived') focusBatch(ARCHIVED_BATCH_ID);
+  else if (kind === 'warning-all-reviewed') void setQuickView('warning', 'reviewed');
+  else openNewEntry();
+}
+
+export function renderEmptyState(): void {
+  const emptyBox = $('#emptyState') as HTMLElement | null;
+  if (!isMountableHost(emptyBox)) return;
+  const model = buildEmptyStateModel();
+  render(
+    createVNode(EntryEmptyState, {
+      model,
+      onAction: handleEmptyStateAction,
+      onJumpArchived: jumpToArchivedMatches,
+    }),
+    emptyBox,
+  );
 }
 
 export function syncGroupingControls(): void {
@@ -1329,132 +1445,64 @@ export function toggleEntryGrouping(mode: string): void {
   setEntryGrouping(State.groupBy === mode ? 'none' : mode);
 }
 
+// 自绘下拉和铁路条件使用原生 select，分组、可见性与筛选状态独立。
 export function syncFilterControlStates(): void {
-  const kw = $('#filterKeyword') as HTMLInputElement | null;
-  kw?.closest('.search')?.classList.toggle('is-filtered', !!kw.value);
-
-  ['filterTitle', 'filterProfile', 'filterTag', 'filterHubReview'].forEach((id) => {
-    const control = $('#' + id) as HTMLSelectElement | null;
-    control?.closest('.chip-select')?.classList.toggle('is-filtered', !!control.value);
-  });
+  const fields = {
+    filterTitle: State.activeTitle, filterProfile: State.profileFilter,
+    filterTag: State.tagFilter, filterHubReview: State.reviewFilter,
+  };
+  for (const [id, value] of Object.entries(fields)) {
+    document.getElementById(id)?.closest('.chip-select')?.classList.toggle('is-filtered', !!value);
+  }
   syncGroupingControls();
-  const dateRange = [
-    ($('#filterDateFrom') as HTMLInputElement | null)?.value || '',
-    ($('#filterDateTo') as HTMLInputElement | null)?.value || '',
-  ].join();
-  ($$('[data-date-range]') as HTMLElement[]).forEach((btn) => {
-    btn.classList.toggle('active', dateRange === dateRangeOf(btn.dataset.dateRange).join());
-  });
-
-  const advancedGroups = [
-    ['filterDateFrom', 'filterDateTo'],
-    ['filterAmountMin', 'filterAmountMax'],
-    ['filterCheck'],
-    ['filterNotes'],
-    ['filterPaymentCount'],
-  ];
-  let hasAdvancedFilter = !!($('#filterTrain') as HTMLInputElement | null)?.value;
-  advancedGroups.forEach((ids) => {
-    const filtered = ids.some((id) => !!($('#' + id) as HTMLInputElement | HTMLSelectElement | null)?.value);
-    const field = $('#' + ids[0])?.closest('.adv-field');
-    field?.classList.toggle('is-filtered', filtered);
-    hasAdvancedFilter ||= filtered;
-  });
-
-  const toggle = $('#advancedToggle') as HTMLElement | null;
-  toggle?.classList.toggle('is-filtered', hasAdvancedFilter);
-  if (toggle) toggle.title = hasAdvancedFilter ? '已启用高级筛选' : '高级筛选';
-
   if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
   const clearButton = $('#clearFilters') as HTMLButtonElement | null;
   if (clearButton) clearButton.disabled = !hasAnyFilter();
 }
 
-export function hasAnyFilter(): boolean {
-  const fieldVal = (id: string): string => ($('#' + id) as HTMLInputElement | HTMLSelectElement | null)?.value || '';
+export function hasNonBatchFilters(): boolean {
   return !!(
-    fieldVal('filterCheck') || fieldVal('filterProfile') || fieldVal('filterTitle') ||
-    fieldVal('filterKeyword') || fieldVal('filterAmountMin') || fieldVal('filterAmountMax') ||
-    fieldVal('filterDateFrom') || fieldVal('filterDateTo') || fieldVal('filterHubReview') ||
-    State.tagFilter || State.notesFilter || State.paymentCountFilter || State.batchFilter ||
+    State.checkFilter || State.profileFilter || State.activeTitle || State.keyword ||
+    State.amountMin || State.amountMax || State.dateFrom || State.dateTo || State.reviewFilter ||
+    State.tagFilter || State.notesFilter || State.paymentCountFilter ||
     State.quickView !== 'all' || (typeof RailwayUI !== 'undefined' && RailwayUI.active())
   );
 }
 
-export function updateQuickViewButtons(): void {
-  ($$('[data-view]') as HTMLElement[]).forEach((b) => b.classList.toggle('active', b.dataset.view === State.quickView));
+export function hasAnyFilter(): boolean {
+  return !!State.batchFilter || hasNonBatchFilters();
 }
 
 export function resetNonBatchFilters({ keepKeyword = false }: { keepKeyword?: boolean } = {}): void {
-  [
-    'filterCheck',
-    'filterProfile',
-    'filterTitle',
-    ...(keepKeyword ? [] : ['filterKeyword']),
-    'filterAmountMin',
-    'filterAmountMax',
-    'filterDateFrom',
-    'filterDateTo',
-    'filterTag',
-    'filterHubReview',
-    'filterNotes',
-    'filterPaymentCount',
-  ].forEach((id) => {
-    const n = $('#' + id) as HTMLInputElement | HTMLSelectElement | null;
-    if (n) n.value = '';
-  });
+  if (!keepKeyword) State.keyword = '';
+  State.checkFilter = State.profileFilter = State.activeTitle = State.reviewFilter = '';
+  State.amountMin = State.amountMax = State.dateFrom = State.dateTo = '';
   State.quickView = 'all';
   State.checkCategory = '';
-  updateQuickViewButtons();
-  State.activeTitle = '';
+  State.tagFilter = State.notesFilter = State.paymentCountFilter = '';
   if (typeof RailwayUI !== 'undefined') {
     const type = $('#filterInvoiceType') as HTMLSelectElement | null;
     if (type) type.value = '';
     RailwayUI.clearConditions();
   }
-  State.tagFilter = '';
-  State.notesFilter = '';
-  State.paymentCountFilter = '';
-  showSearchHintIfEmpty();
 }
 
 export function setHubReviewFilter(reviewState = ''): Promise<void> {
-  const next = String(reviewState || '').trim();
-  const select = $('#filterHubReview') as HTMLSelectElement | null;
-  if (select) select.value = next;
-  if (State.quickView === 'hub_needs_fix' || State.quickView === 'hub_updated') {
-    State.quickView = 'all';
-    updateQuickViewButtons();
-  }
+  State.reviewFilter = reviewState.trim();
+  if (State.quickView === 'hub_needs_fix' || State.quickView === 'hub_updated') State.quickView = 'all';
   syncFilterControlStates();
-  if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
+  if (typeof HubUI !== 'undefined') HubUI.renderBatchBar();
   return refreshEntries();
 }
 
-export function setQuickView(v?: string, checkCategory = ''): Promise<void> {
+export function setQuickView(v = 'all', checkCategory = ''): Promise<void> {
   State.quickView = v || 'all';
   State.checkCategory = State.quickView === 'warning' ? checkCategory : '';
-  // 「识别提醒」本身就是按校验结果筛选，再叠加高级里的校验条件只会互相覆盖。
-  if (State.quickView === 'warning') {
-    const check = $('#filterCheck') as HTMLSelectElement | null;
-    if (check) check.value = '';
-  }
-  const select = $('#filterHubReview') as HTMLSelectElement | null;
-  if (select) {
-    if (State.quickView === 'hub_needs_fix') select.value = 'needs_fix';
-    else if (State.quickView === 'hub_updated') select.value = 'updated';
-    else if (State.quickView === 'all' && (select.value === 'needs_fix' || select.value === 'updated')) select.value = '';
-  }
-  updateQuickViewButtons();
+  if (State.quickView === 'warning') State.checkFilter = '';
+  if (State.quickView === 'hub_needs_fix') State.reviewFilter = 'needs_fix';
+  else if (State.quickView === 'hub_updated') State.reviewFilter = 'updated';
+  else if (State.quickView === 'all' && ['needs_fix', 'updated'].includes(State.reviewFilter)) State.reviewFilter = '';
   syncFilterControlStates();
-  if (typeof HubUI !== 'undefined' && typeof HubUI.renderBatchBar === 'function') HubUI.renderBatchBar();
+  if (typeof HubUI !== 'undefined') HubUI.renderBatchBar();
   return refreshEntries();
-}
-
-export function showSearchHintIfEmpty(): void {
-  const hasText = !!($('#filterKeyword') as HTMLInputElement | null)?.value;
-  const kb = $('#searchKbd') as HTMLElement | null;
-  if (kb) kb.hidden = hasText;
-  const clear = $('#searchClear') as HTMLElement | null;
-  if (clear) clear.classList.toggle('hidden', !hasText);
 }

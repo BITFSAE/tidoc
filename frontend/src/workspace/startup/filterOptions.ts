@@ -1,7 +1,7 @@
 import { reactive } from 'vue';
-import { Api, type Batch, type Entry, type EntryFilters, type Profile } from '../../api';
+import { Api, type Batch, type Entry, type EntryFilters } from '../../api';
 import { batchState, entryState, filterState, preferenceState, profileState } from '../state';
-import { esc, TITLE_SHORT, configuredTitleNames } from '../common';
+import { TITLE_SHORT, configuredTitleNames } from '../common';
 import { inUnbatchedView, inArchivedView, actualBatchId } from '../filters';
 
 export interface ScopeFilterOptions {
@@ -23,13 +23,10 @@ export interface ProfileOptionItem {
 }
 
 export interface FilterOptionsState {
-  toolbarMounted: boolean;
   titles: TitleOptionItem[];
   hasCustomTitle: boolean;
   profiles: ProfileOptionItem[];
-  profileChipHidden: boolean;
   tags: string[];
-  tagChipHidden: boolean;
   checkAllowed: string[] | null;
   notesAllowed: string[] | null;
   paymentCountAllowed: string[] | null;
@@ -38,13 +35,10 @@ export interface FilterOptionsState {
 type ViewFilterEntry = Partial<Entry>;
 
 export const filterOptionsState = reactive<FilterOptionsState>({
-  toolbarMounted: false,
   titles: [],
   hasCustomTitle: false,
   profiles: [],
-  profileChipHidden: true,
   tags: [],
-  tagChipHidden: true,
   checkAllowed: null,
   notesAllowed: null,
   paymentCountAllowed: null,
@@ -72,10 +66,7 @@ export function applyTagOptions(
   }
   // 选项在取列表之前刷新：当前标签不在范围里就清掉，避免留下看不见的筛选条件。
   if (cur && !scopeTags.includes(cur)) filterState.tagFilter = '';
-  const activeTag = filterState.tagFilter || '';
   filterOptionsState.tags = [...tags];
-  // 没有标签或只有一个标签时筛选没有意义，和报账人下拉一样收起。
-  filterOptionsState.tagChipHidden = !activeTag && tags.length <= 1 && filterState.groupBy !== 'tag';
 }
 
 export async function refreshTagOptions(): Promise<void> {
@@ -157,17 +148,6 @@ export function knownTitleValues(): string[] {
   ].filter(Boolean))];
 }
 
-export function titleChoiceOptions(selected = '', autoLabel = '自动识别'): string {
-  const titles = [...new Set([...knownTitleValues(), selected].filter(Boolean))];
-  return `<option value="">${esc(autoLabel)}</option>` + titles.map((title) =>
-    `<option value="${esc(title)}"${title === selected ? ' selected' : ''}>${esc((TITLE_SHORT as Record<string, string>)[title] || title)}</option>`
-  ).join('');
-}
-
-export function setProfileChipHidden(profiles: Array<Pick<Profile, 'id'>>): void {
-  filterOptionsState.profileChipHidden = profiles.length <= 1 && !filterState.profileFilter && filterState.groupBy !== 'profile';
-}
-
 export function applyProfileOptions(
   scopeOpts: ScopeFilterOptions | null = filterState.scopeOptions,
   viewEntries: ViewFilterEntry[] | null = null,
@@ -183,7 +163,6 @@ export function applyProfileOptions(
   const nextVal = allowedIds.has(current) ? current : '';
   filterState.profileFilter = nextVal;
   filterOptionsState.profiles = profiles.map((p) => ({ id: p.id, name: p.name }));
-  setProfileChipHidden(profiles);
 }
 
 export function renderProfileSelects(): void {

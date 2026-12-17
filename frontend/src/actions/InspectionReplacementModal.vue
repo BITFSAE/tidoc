@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import SelectField from '../select/SelectField.vue';
 import type { InspectionConflictAttachment } from './types';
 
 const props = defineProps<{
@@ -7,10 +8,15 @@ const props = defineProps<{
 }>();
 
 const selectedId = ref(props.attachments[props.attachments.length - 1]?.id || '');
-const selectRef = ref<HTMLSelectElement | null>(null);
+const attachmentOptions = computed(() => (
+  props.attachments.map((att) => ({
+    value: att.id,
+    label: `${att.original_name || '查验单'} · ${att.added_at || ''}`,
+  }))
+));
 
 function getReplaceId(): string {
-  return selectRef.value?.value ?? selectedId.value;
+  return selectedId.value;
 }
 
 defineExpose({ getReplaceId });
@@ -22,15 +28,13 @@ defineExpose({ getReplaceId });
   </p>
   <div class="form-row">
     <label>要替换的查验单</label>
-    <select ref="selectRef" v-model="selectedId" data-inspection-replace>
-      <option
-        v-for="att in attachments"
-        :key="att.id"
-        :value="att.id"
-      >
-        {{ `${att.original_name || '查验单'} · ${att.added_at || ''}` }}
-      </option>
-    </select>
+    <SelectField
+      v-model="selectedId"
+      :options="attachmentOptions"
+      data-inspection-replace
+      aria-label="要替换的查验单"
+      block
+    />
   </div>
   <p class="hint">
     「替换」只更换所选文件。选择「仍添加一份」会保留已有材料，并加入多份查验单的识别提醒。

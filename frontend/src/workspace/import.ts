@@ -18,7 +18,7 @@ import type {
   BatchScanResult,
   CreatedBatchEntry,
 } from '../transfer/types';
-import { State } from './state';
+import { batchState, profileState } from './state';
 import { toast, taskProgress } from './common';
 import { actualBatchId, refreshEntries } from './filters';
 import { isBatchReimbursed } from './entries';
@@ -41,7 +41,7 @@ export { batchGroupSummary };
 
 // ------------------------------------------------------------------ 批量导入
 export async function openBatchImport(): Promise<void> {
-  if (!State.currentProfileId) {
+  if (!profileState.currentProfileId) {
     toast('请先创建报账人', 'err');
     openProfileManager(true);
     return;
@@ -123,11 +123,11 @@ export function openBatchImportPreview(
   const ungrouped = scan.ungrouped || [];
   const ignored = scan.ignored || [];
   const pendingMaterialInfos = options.pendingMaterialInfos || [];
-  const activeBatches = State.batches.filter((batch) => !batch.archived && !isBatchReimbursed(batch));
+  const activeBatches = batchState.batches.filter((batch) => !batch.archived && !isBatchReimbursed(batch));
   const currentBatchId = actualBatchId();
-  const currentBatchObj = currentBatchId ? State.batches.find((batch) => batch.id === currentBatchId) : null;
+  const currentBatchObj = currentBatchId ? batchState.batches.find((batch) => batch.id === currentBatchId) : null;
   const focusedReimbursed = !!(currentBatchObj && isBatchReimbursed(currentBatchObj));
-  const initialProfileId = State.currentProfileId || State.profiles[0]?.id || '';
+  const initialProfileId = profileState.currentProfileId || profileState.profiles[0]?.id || '';
   const initialBatchId = activeBatches.some((batch) => batch.id === currentBatchId) ? currentBatchId : '';
   if (focusedReimbursed) {
     toast('当前批次已报销锁定，新导入条目已放入「未进批次」');

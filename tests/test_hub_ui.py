@@ -45,6 +45,8 @@ function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><htm
     doExport: () => {},
     openPrintDialog: () => {},
     openOcrDialog: () => {},
+    cloudRecognitionVisible: () => false,
+    verificationAutoVisible: () => false,
     batchDelete: () => {},
     batchReparse: () => {},
     Api: {
@@ -59,17 +61,30 @@ function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><htm
 
   const s = ctx.sandbox;
   const doc = s.document;
-  s.State = s.Vue.shallowReactive({
-    batches: [],
-    entries: [],
-    selected: s.Vue.shallowReactive(new Set()),
-    profiles: [],
-    batchFilter: '',
-    currentBatch: null,
-    quickView: 'all',
-    checkCategory: '',
-    reviewFilter: '',
-    ...extraState,
+  Object.assign(s, {
+    profileState: s.Vue.shallowReactive({
+      profiles: extraState.profiles || [],
+      currentProfileId: extraState.currentProfileId ?? null,
+      scheme: extraState.scheme ?? null,
+    }),
+    filterState: s.Vue.shallowReactive({
+      quickView: extraState.quickView ?? 'all',
+      checkCategory: extraState.checkCategory ?? '',
+      reviewFilter: extraState.reviewFilter ?? '',
+    }),
+    entryState: s.Vue.shallowReactive({
+      entries: extraState.entries || [],
+    }),
+    selectionState: s.Vue.shallowReactive({
+      selected: extraState.selected || s.Vue.shallowReactive(new Set()),
+    }),
+    batchState: s.Vue.shallowReactive({
+      batches: extraState.batches || [],
+      batchFilter: extraState.batchFilter ?? '',
+      currentBatch: extraState.currentBatch ?? null,
+      hubScopeBatchId: extraState.hubScopeBatchId ?? '',
+      hubScopeEntries: extraState.hubScopeEntries ?? null,
+    }),
   });
   const el = (tag = 'div', cls = '', htmlStr = '') => {
     const node = doc.createElement(tag);
@@ -164,7 +179,7 @@ links = {b1: {space_id: 'nov', space_name: '十一月'}};
   assert.match(notices.at(-1).msg, /放入已共享的批次/);
 
   // 2. Entry in shared batch pushes directly to that batch's space; locked refreshes state/entries.
-  const lockedOk = await run("HubUI.pushEntryUpdate(State.entries[2])");
+  const lockedOk = await run("HubUI.pushEntryUpdate(entryState.entries[2])");
   assert.equal(lockedOk, false);
   assert.equal(refreshed, 1);
   assert.match(notices.at(-1).msg, /审核锁定/);
@@ -247,17 +262,17 @@ links = {'shared-b': {space_id: 'nov', space_name: '十一月'}};
   assert.equal(classMutatedDirectly, false);
 
   // Switching to unbatched or local unshared batch reactively hides button.
-  s.State.batchFilter = 'unbatched';
+  s.batchState.batchFilter = 'unbatched';
   await flush();
   assert.equal(btn.classList.contains('hidden'), true);
 
-  s.State.batchFilter = 'local-b';
+  s.batchState.batchFilter = 'local-b';
   await flush();
   assert.equal(btn.classList.contains('hidden'), true);
 
   // Switching back to shared batch shows button, and clicking with selected entry opens batch review modal.
-  s.State.batchFilter = 'shared-b';
-  s.State.selected.add('e1');
+  s.batchState.batchFilter = 'shared-b';
+  s.selectionState.selected.add('e1');
   await flush();
   assert.equal(btn.classList.contains('hidden'), false);
   assert.equal(btn.disabled, false);
@@ -281,7 +296,7 @@ def test_workspace_and_settings_modals_react_to_role_changes():
     script = HUB_SANDBOX_PRELUDE + r"""
 let refreshRole = 'member';
 let spacesRole = 'member';
-const { s, flush, run } = makeSandbox({
+const { s, doc, flush, run } = makeSandbox({
   hubListSpaces: async () => ({
     spaces: [{id: 'sp1', name: '十月采购', status: 'active', entry_count: 1}],
     hub: {connected: true, server_url: 'http://local.test', user_id: 'u1', name: '李华', role: spacesRole},
@@ -318,12 +333,23 @@ const { s, flush, run } = makeSandbox({
   await run("HubUI.openBatchSharing({id: 'b1', name: '十一月'})");
   await flush();
   assert.match(dialog.body.innerHTML, /队员仅同步本人条目/);
-  assert.equal(dialog.body.querySelector('option[value=""]'), null);
+  const spaceTrigger = dialog.body.querySelector('#hubBatchSpace');
+  spaceTrigger.click();
+  await flush();
+  assert.equal(doc.querySelector('#selectMenu .select-menu-option[data-value=""]'), null);
+  spaceTrigger.click();
+  await flush();
   settings = {connected: true, server_url: 'http://local.test', user_id: 'u1', name: '李华', role: 'admin'};
   await run('HubUI.refreshState()');
   await flush();
   assert.match(dialog.body.innerHTML, /管理员可汇总全部成员条目/);
-  assert.ok(dialog.body.querySelector('option[value=""]'));
+  spaceTrigger.click();
+  await flush();
+  const newSpaceOpt = doc.querySelector('#selectMenu .select-menu-option[data-value=""]');
+  assert.ok(newSpaceOpt);
+  newSpaceOpt.click();
+  await flush();
+  assert.equal(spaceTrigger.querySelector('.select-value').textContent, '新建同名共享批次');
   dialog.close();
 
   // 3. HubSettingsModal mounts/unmounts HubAdminPanel reactively on role verify.
@@ -428,10 +454,16 @@ const { doc, flush, setValue, run } = makeSandbox({
   assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['updateSpace', 'sp1', {status: 'closed'}]));
   assert.ok(panel.querySelector('[data-space-status="sp1"][data-next="active"]'));
 
+  const invRoleTrigger = panel.querySelector('#hubAdmInvRole');
+  invRoleTrigger.click();
+  await flush();
+  doc.querySelector('#selectMenu .select-menu-option[data-value="admin"]').click();
+  await flush();
   setValue(panel.querySelector('#hubAdmInvNote'), '测试批次');
   panel.querySelector('#hubAdmCreateInv').click();
   await flush();
   assert.ok(panel.querySelector('[data-copy-invite="INV-NEW"]'));
+  assert.match(panel.innerHTML, /INV-NEW.*管理员/);
   panel.querySelector('[data-copy-invite="INV-NEW"]').click();
   await flush();
   assert.ok(copied.includes('INV-NEW'));

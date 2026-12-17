@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import SelectField from '../select/SelectField.vue';
 import { fmtMoney } from '../workspace/common';
 import {
   entryInspectionCount,
@@ -13,6 +14,11 @@ import {
 } from './helpers';
 import type { ActionEntryLike, VerificationBatchItem, VerificationBatchJob } from './types';
 
+const CONCURRENCY_OPTIONS = [1, 2, 3, 4].map((count) => ({
+  value: String(count),
+  label: `${count} 个窗口`,
+}));
+
 const props = defineProps<{
   entries: ActionEntryLike[];
   aiReady: boolean;
@@ -20,14 +26,11 @@ const props = defineProps<{
   onPlanChange: (runnableCount: number) => void;
 }>();
 
-const concurrency = ref(2);
+const concurrency = ref('2');
 const replaceExisting = ref(false);
 const running = ref(false);
 const summaryText = ref('');
 const jobItemByEntry = ref<Record<string, VerificationBatchItem>>({});
-
-const concurrencySelectRef = ref<HTMLSelectElement | null>(null);
-const replaceBoxRef = ref<HTMLInputElement | null>(null);
 
 const reverifiableEntries = computed(() => (
   props.entries.filter((entry) => isEntryCompleteForVerification(entry) && entryInspectionCount(entry) > 0)
@@ -74,18 +77,18 @@ const rows = computed(() => props.entries.map((entry) => {
 }));
 
 function getSelectedEntryIds(): string[] {
-  const replace = getReplaceExisting();
+  const replace = replaceExisting.value;
   return props.entries
     .filter((entry) => !verificationPlanNote(entry, replace))
     .map((entry) => entry.id);
 }
 
 function getConcurrency(): number {
-  return Number(concurrencySelectRef.value?.value ?? concurrency.value) || 2;
+  return Number(concurrency.value) || 2;
 }
 
 function getReplaceExisting(): boolean {
-  return !!(replaceBoxRef.value?.checked ?? replaceExisting.value);
+  return replaceExisting.value;
 }
 
 function getRunnableCount(): number {
@@ -136,24 +139,19 @@ defineExpose({
   <div class="verification-batch-head">
     <label>
       同时查验
-      <select
-        ref="concurrencySelectRef"
-        v-model.number="concurrency"
+      <SelectField
+        v-model="concurrency"
+        :options="CONCURRENCY_OPTIONS"
         data-batch-concurrency
+        aria-label="同时查验窗口数"
         :disabled="running"
-      >
-        <option :value="1">1 个窗口</option>
-        <option :value="2">2 个窗口</option>
-        <option :value="3">3 个窗口</option>
-        <option :value="4">4 个窗口</option>
-      </select>
+      />
     </label>
     <span data-batch-count>共 {{ entries.length }} 条，可立即查验 {{ runnableCount }} 条</span>
   </div>
 
   <label v-if="reverifiableCount" class="verification-batch-replace">
     <input
-      ref="replaceBoxRef"
       v-model="replaceExisting"
       type="checkbox"
       data-batch-replace

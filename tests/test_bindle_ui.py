@@ -124,7 +124,7 @@ const ctx = createTsSandbox({ assert });
 const modals = [];
 let toastMsgs = [];
 Object.assign(ctx.sandbox, {
-  State: {
+  profileState: {
     currentProfileId: 'p1',
     profileById: { p1: { id: 'p1', name: '报账甲', reviewer: '审核甲' } },
     scheme: { id: 's1', name: '方案一' },
@@ -132,6 +132,8 @@ Object.assign(ctx.sandbox, {
       { id: 's1', name: '方案一' },
       { id: 's2', name: '方案二' },
     ],
+  },
+  batchState: {
     batches: [],
     allTags: [],
   },
@@ -171,7 +173,6 @@ Object.assign(ctx.sandbox, {
   baseName: (p) => String(p || '').split('/').pop() || '',
   fmtMoney: (v) => String(v ?? ''),
   attachTypeLabel: (r) => r,
-  enhanceNativeSelects: () => {},
   cleanupDroppedPaths: async () => {},
   loadProfiles: async () => {},
   loadBatches: async () => {},
@@ -190,8 +191,27 @@ const flush = async () => {
   await ctx.sandbox.Vue.nextTick();
 };
 
+const selectTrigger = (el) => (
+  el.matches('button.select-trigger') ? el : el.querySelector('.select-trigger')
+);
+
+const selectLabel = (el) => selectTrigger(el).querySelector('[data-select-value]').textContent.trim();
+
+const chooseSelectOption = async (el, value) => {
+  const trigger = selectTrigger(el);
+  assert.ok(trigger, 'expected .select-trigger');
+  trigger.click();
+  await flush();
+  const menu = ctx.sandbox.document.getElementById('selectMenu');
+  assert.ok(menu && !menu.hidden, 'expected #selectMenu open');
+  const option = menu.querySelector(`.select-menu-option[data-value="${encodeURIComponent(value)}"]`);
+  assert.ok(option, `expected option ${value}`);
+  option.click();
+  await flush();
+};
+
 (async () => {
-  // 1) Preview: 2 schemes -> renders declarative <select data-import-scheme>, resets on error, updates on success
+  // 1) Preview: 2 schemes -> renders SelectField[data-import-scheme], resets on error, updates on success
   let shouldFail = true;
   const reopenCalls = [];
   const baseInsp = {
@@ -211,26 +231,23 @@ const flush = async () => {
 
   let previewModal = modals[modals.length - 1];
   let schemeSelect = previewModal.body.querySelector('[data-import-scheme]');
-  assert.ok(schemeSelect, 'expected declarative scheme select in preview');
-  assert.equal(schemeSelect.value, 's1');
+  assert.ok(schemeSelect, 'expected SelectField scheme chooser in preview');
+  assert.equal(previewModal.body.querySelector('select'), null, 'no native <select> in preview');
+  assert.equal(selectLabel(schemeSelect), '方案一');
   assert.ok(previewModal.body.querySelector('.bindle-import-options.has-scheme'));
 
   // Trigger failure -> select resets back to s1 and error toast is emitted
-  schemeSelect.value = 's2';
-  schemeSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  await flush();
+  await chooseSelectOption(schemeSelect, 's2');
   assert.deepEqual(reopenCalls, ['s2']);
-  assert.equal(schemeSelect.value, 's1');
+  assert.equal(selectLabel(schemeSelect), '方案一');
   assert.equal(toastMsgs.at(-1)[0], '方案检查失败');
 
   // Trigger success -> replaces preview with s2 selected
   shouldFail = false;
-  schemeSelect.value = 's2';
-  schemeSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  await flush();
+  await chooseSelectOption(schemeSelect, 's2');
   previewModal = modals[modals.length - 1];
   schemeSelect = previewModal.body.querySelector('[data-import-scheme]');
-  assert.equal(schemeSelect.value, 's2');
+  assert.equal(selectLabel(schemeSelect), '方案二');
   previewModal.close();
   await flush();
 
@@ -249,21 +266,20 @@ const flush = async () => {
   const batchModal = modals[modals.length - 1];
   const batchSchemeSel = batchModal.body.querySelector('[data-import-scheme]');
   assert.ok(batchSchemeSel);
-  assert.equal(batchSchemeSel.disabled, true, 'scheme select disabled while inspecting');
+  assert.equal(batchModal.body.querySelector('select'), null, 'no native <select> in batch dialog');
+  assert.equal(selectTrigger(batchSchemeSel).disabled, true, 'scheme select disabled while inspecting');
 
   releaseInspect();
   await flush();
-  assert.equal(batchSchemeSel.disabled, false, 'scheme select re-enabled after inspect');
+  assert.equal(selectTrigger(batchSchemeSel).disabled, false, 'scheme select re-enabled after inspect');
 
-  batchSchemeSel.value = 's2';
-  batchSchemeSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  await flush();
+  await chooseSelectOption(batchSchemeSel, 's2');
   assert.deepEqual(inspectCalls, [['/tmp/a.tidoc', 's1'], ['/tmp/a.tidoc', 's2']]);
   batchHandle.close();
   await flush();
 
   // 3) <= 1 scheme -> neither preview nor batch renders scheme chooser
-  ctx.sandbox.State.schemes = [{ id: 's1', name: '方案一' }];
+  ctx.sandbox.profileState.schemes = [{ id: 's1', name: '方案一' }];
   await ctx.sandbox.openBindleImportPreview('/tmp/pkg.tidoc', baseInsp);
   await flush();
   const singleModal = modals[modals.length - 1];
@@ -287,11 +303,13 @@ const toastMsgs = [];
 const importCalls = [];
 
 Object.assign(ctx.sandbox, {
-  State: {
+  profileState: {
     currentProfileId: 'p1',
     profileById: { p1: { id: 'p1', name: '报账甲', reviewer: '审核甲' } },
     scheme: { id: 's1', name: '默认方案' },
     schemes: [{ id: 's1', name: '默认方案' }],
+  },
+  batchState: {
     batches: [],
     allTags: [],
   },
@@ -340,7 +358,6 @@ Object.assign(ctx.sandbox, {
   baseName: (p) => String(p || '').split('/').pop() || '',
   fmtMoney: (v) => (v == null ? '—' : String(v)),
   attachTypeLabel: (r) => ({ custom_doc: '自定义单据' }[r] || r),
-  enhanceNativeSelects: () => {},
   loadProfiles: async () => {},
   loadBatches: async () => {},
   refreshEntries: async () => {},
@@ -354,6 +371,19 @@ ctx.loadTsFile(path.join(FRONTEND_SRC, 'bindle-ui.ts'));
 const flush = async () => {
   for (let i = 0; i < 20; i++) await Promise.resolve();
   await ctx.sandbox.Vue.nextTick();
+};
+
+const chooseSelectOption = async (host, value) => {
+  const trigger = host.matches('button.select-trigger') ? host : host.querySelector('.select-trigger');
+  assert.ok(trigger, 'expected .select-trigger');
+  trigger.click();
+  await flush();
+  const menu = ctx.sandbox.document.getElementById('selectMenu');
+  assert.ok(menu && !menu.hidden, 'expected #selectMenu open');
+  const option = menu.querySelector(`.select-menu-option[data-value="${encodeURIComponent(value)}"]`);
+  assert.ok(option, `expected option ${value}`);
+  option.click();
+  await flush();
 };
 
 (async () => {
@@ -474,21 +504,25 @@ const flush = async () => {
   body.querySelector('#bindleConflictsUseIncoming').click();
   await flush();
 
+  // Global batch SelectField forwards id to trigger and updates selection
+  const globalBatchTrigger = body.querySelector('#bindleBatchSelect');
+  assert.ok(globalBatchTrigger && globalBatchTrigger.classList.contains('select-trigger'));
+  await chooseSelectOption(globalBatchTrigger, 'b2');
+  assert.ok(globalBatchTrigger.querySelector('[data-select-value]').textContent.includes('历史归档'));
+
   // Set per-entry override on row 0 to new batch
   rows[0].querySelector('[data-bind-entry-adjust]').click();
   await flush();
+  assert.equal(body.querySelector('select'), null, 'no native <select> in preview');
   const rowBatchSel = rows[0].querySelector('[data-bind-entry-batch]');
-  rowBatchSel.value = 'new';
-  rowBatchSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await chooseSelectOption(rowBatchSel, 'new');
   const rowBatchName = rows[0].querySelector('[data-bind-entry-new-batch]');
   rowBatchName.value = '单独新批次';
   rowBatchName.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
 
   // Map custom material role on row 0
   const roleSel = rows[0].querySelector('[data-bind-role-source="custom_doc"]');
-  roleSel.value = 'contract';
-  roleSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  await flush();
+  await chooseSelectOption(roleSel, 'contract');
 
   // Tampered check required before continuing
   await confirmBtn.onclick();
@@ -502,9 +536,7 @@ const flush = async () => {
   await confirmBtn.onclick();
   assert.equal(toastMsgs.at(-1)[0], '请选择对应的本机报账人');
   const mappingSel = body.querySelector('[data-bind-profile-mapping="src-p1"]');
-  mappingSel.value = 'local-p1';
-  mappingSel.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  await flush();
+  await chooseSelectOption(mappingSel, 'local-p1');
 
   // First click enters review mode (#bindleReview visible)
   await confirmBtn.onclick();

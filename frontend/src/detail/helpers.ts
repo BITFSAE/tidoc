@@ -1,5 +1,5 @@
 import { RailwayUI } from '../railway-ui';
-import { State } from '../workspace/state';
+import { preferenceState } from '../workspace/state';
 import { fmtMoney } from '../workspace/common';
 import { attachmentRoleId, verificationVisible } from '../workspace/entries';
 import { inspectionCountText } from '../workspace/actions';
@@ -143,7 +143,7 @@ export function buildAttachmentGroups(
     return { groups, loose };
   }
 
-  const reqs = State.materialRequirements || {};
+  const reqs = preferenceState.materialRequirements || {};
   const legacyGroup = (key: string, label: string, types: string[], hint: string): AttachmentGroupSpec => ({
     key,
     label,

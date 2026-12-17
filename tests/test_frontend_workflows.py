@@ -31,21 +31,25 @@ let hubRenders = 0;
 globalThis.HubUI = {renderBatchBar: () => {hubRenders++;}};
 const host = document.body.appendChild(document.createElement('div'));
 const toolbar = Vue.createApp(loadComponent('workspace/FilterToolbar'));
+filterOptionsState.tags = ['待检查'];
 toolbar.mount(host);
-document.querySelector('#filterTag').add(Object.assign(document.createElement("option"), {value:"待检查"}));
+function choose(id, value) {
+  host.querySelector('#' + id).click();
+  const option = document.getElementById('selectMenu').querySelector('[data-value="' + encodeURIComponent(value) + '"]');
+  assert.ok(option, value);
+  option.click();
+}
 filterState.quickView = 'warning';
 filterState.checkCategory = 'payment';
 for (const [id, value] of [['filterTag','待检查'], ['filterNotes','yes'], ['filterPaymentCount','none']]) {
-  document.querySelector('#' + id).value = value;
-  document.querySelector('#' + id).dispatchEvent(new Event('change', { bubbles: true }));
+  choose(id, value);
   assert.equal(filterState.quickView, 'warning');
   assert.equal(filterState.checkCategory, 'payment');
 }
 assert.equal(filterState.tagFilter, '待检查');
 assert.equal(filterState.notesFilter, 'yes');
 assert.equal(filterState.paymentCountFilter, 'none');
-document.querySelector('#filterCheck').value = 'blocked';
-document.querySelector('#filterCheck').dispatchEvent(new Event('change', { bubbles: true }));
+choose('filterCheck', 'blocked');
 assert.equal(filterState.quickView, 'all');
 assert.equal(filterState.checkCategory, '');
 assert.equal(hubRenders, 1);
@@ -56,7 +60,7 @@ toolbar.unmount();
 def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     run_selection(r"""
 (async () => {
-  let dialog, installed = false, visibilityUpdates = 0;
+  let dialog, installed = false;
   modal = opts => {
     const mask = document.createElement('div');
     const box = document.createElement('div');
@@ -74,9 +78,12 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     });
   };
   setUpdateNotice = () => {};
-  renderCoreUpdateAction = () => {};
   toast = () => {};
-  applyOcrUiVisibility = () => {visibilityUpdates++;};
+  const host = document.body.appendChild(document.createElement('div'));
+  const bar = Vue.createApp(loadComponent('workspace/SelectionBar'));
+  bar.mount(host);
+  const button = host.querySelector('#batchOcrBtn');
+  assert.ok(button.classList.contains('hidden'));
   updateOcrSuggestBar = () => {};
   globalThis.Api = {
     appInfo: async () => ({version:'0.0.0'}),
@@ -97,7 +104,9 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   assert.equal(updateState.ocrStatus.available, true);
-  assert.equal(visibilityUpdates, 1);
+  await Vue.nextTick();
+  assert.equal(button.classList.contains('hidden'), false);
+  bar.unmount();
   assert.equal(dialog.mask.isConnected, true);
   assert.match(dialog.body.innerHTML, /OCR 识别组件已安装/);
 })().catch(e => {console.error(e); process.exitCode = 1;});
@@ -143,27 +152,27 @@ assert.equal(bar.classList.contains('hidden'), true);
 def test_chip_grouping_and_person_summary_toggle_independently():
     run_selection(r"""
 (async () => {
-  const buttons = ['title', 'profile', 'tag'].map(mode => {
-    const button = makeNode(); button.dataset.groupBy = mode; return button;
-  });
-  document.querySelectorAll = selector => selector === '[data-group-by]' ? buttons : [];
-  const title = document.querySelector('#filterTitle'), profile = document.querySelector('#filterProfile');
-  title.value = '某抬头'; filterState.profileFilter = 'p1'; filterState.tagFilter = '办公';
+  const host = document.body.appendChild(document.createElement('div'));
+  const toolbar = Vue.createApp(loadComponent('workspace/FilterToolbar'));
+  toolbar.mount(host);
+  const buttons = host.querySelectorAll('[data-group-by]');
+  filterState.activeTitle = '某抬头'; filterState.profileFilter = 'p1'; filterState.tagFilter = '办公';
   selectionState.selected.add('keep');
   let renders = 0;
   renderEntries = () => {renders++;};
-  toggleEntryGrouping('title');
+  buttons[0].click(); await Vue.nextTick();
   assert.equal(filterState.groupBy, 'title');
   assert.equal(buttons[0].getAttribute('aria-pressed'), 'true');
-  toggleEntryGrouping('title');
+  buttons[0].click(); await Vue.nextTick();
   assert.equal(filterState.groupBy, 'none');
   assert.equal(buttons[0].getAttribute('aria-pressed'), 'false');
-  toggleEntryGrouping('profile');
-  toggleEntryGrouping('tag');
+  buttons[1].click(); await Vue.nextTick();
+  buttons[2].click(); await Vue.nextTick();
   assert.equal(filterState.groupBy, 'tag');
   assert.equal(buttons[1].getAttribute('aria-pressed'), 'false');
   assert.equal(buttons[2].getAttribute('aria-pressed'), 'true');
-  assert.equal(title.value, '某抬头');
+  assert.equal(filterState.activeTitle, '某抬头');
+  toolbar.unmount();
   assert.equal(filterState.profileFilter, 'p1');
   assert.ok(selectionState.selected.has('keep'));
   assert.equal(renders, 4);
@@ -205,7 +214,7 @@ assert.equal([...groups.values()].flat().length, entries.length);
 
 def test_group_collapse_keeps_selection_and_survives_rerender():
     run_selection(r"""
-globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
+globalThis.AdapterUI = { settings: () => ({}) };
 entryCardOrder.length = 0; entryCardPositions.clear(); entrySelectionGroups.clear();
 filterState.groupBy = 'title';
 batchState.batchFilter = 'one';
@@ -245,8 +254,6 @@ def test_batch_navigation_limits_title_options_and_ignores_stale_responses():
   const calls = [];
   const options = () => ['', ...filterOptionsState.titles.map(item => item.value)];
   configuredTitleNames = () => ['抬头甲', '抬头乙', '未用配置'];
-  for (const id of ['filterCheck', 'filterProfile', 'filterKeyword', 'filterAmountMin',
-    'filterAmountMax', 'filterDateFrom', 'filterDateTo']) document.querySelector('#' + id).value = '';
   const a = {id: 'a', stats: {by_title: {'抬头甲': 2}}};
   const b = {id: 'b', stats: {by_title: {'抬头乙': 3}}};
   const mixed = {id: 'mixed', stats: {by_title: {'抬头甲': 1, '抬头乙': 1}}};
@@ -430,7 +437,7 @@ def test_material_and_paid_amount_changes_refresh_batches_with_card_update():
   batchState.batches = [{id: 'batch', stats: {count: 11, incomplete: 1}}];
   batchState.currentBatch = {id: 'batch', stats: {count: 11, incomplete: 1}, entry_notes: {e: '保留备注'}};
   filterState.keyword = '';
-  document.querySelector('#filterCheck').value = '';
+  filterState.checkFilter = '';
   let incomplete = 0, calls = 0;
   globalThis.Api = {listBatches: async () => {
     calls++;
@@ -557,10 +564,6 @@ assert.equal(preferenceState.themeMode, 'system');
 
 def test_filters_keep_working_archived_and_unbatched_scopes_separate():
     run_selection(r"""
-for (const id of ['filterTitle', 'filterCheck', 'filterProfile', 'filterKeyword',
-  'filterAmountMin', 'filterAmountMax', 'filterDateFrom', 'filterDateTo', 'sortSelect']) {
-  document.querySelector('#' + id).value = '';
-}
 filterState.quickView = 'all'; batchState.batchFilter = '';
 assert.equal(currentFilters().active_only, true);
 batchState.batchFilter = ARCHIVED_BATCH_ID;
@@ -874,7 +877,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   globalThis.syncHorizontalScrollers = () => {};
   globalThis.verificationVisible = () => false;
   globalThis.cloudRecognitionVisible = () => false;
-  globalThis.AdapterUI = { schemeBadgeHtml: () => '', cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
+  globalThis.AdapterUI = { schemeBadgeHtml: () => '', settings: () => ({}) };
   globalThis.modal = (opts) => {
     const mask = document.createElement('div');
     document.querySelector('#modalRoot').appendChild(mask);
@@ -1048,7 +1051,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
 def test_archived_search_match_hint_and_jump():
     run_selection(r"""
 (async () => {
-  globalThis.AdapterUI = {cardActions: () => '', settings: () => ({}), bindCardActions() {}};
+  globalThis.AdapterUI = {settings: () => ({})};
   entryState.entries = [{id:'e-1', title:'示例', total:'9.00'}];
   updateListSummary = updateOcrSuggestBar = () => {};
   function archivedBar(matches) {

@@ -1,8 +1,7 @@
 import './styles/index.css';
 import './ui-primitives';
-import './select';
 import {
-  State, refreshEntries, refreshEntryCard, setEntryGrouping, selectEntryFromCard,
+  batchState, entryState, profileState, refreshEntries, refreshEntryCard, setEntryGrouping, selectEntryFromCard,
   focusBatch, openBatchMenu, renameBatchFlow, openBatchReimbursementDialog,
   newBatchFlow, addSelectionToBatch, openCheckMenu, closeEntryMenu,
   openUpdateDialog, openBatchImportPreview, detailEntryIds, openEntryDetail, doExport,
@@ -22,7 +21,7 @@ createApp(NoticeList).mount('#toastRoot');
 // Only the local documentation harness drives these actions from outside the bundle.
 if (location.protocol === 'http:' && location.hostname === '127.0.0.1') {
   Object.assign(window, {
-    State, Api, HubUI, AdapterUI, importBindleFlow, openBindleBatch,
+    batchState, entryState, profileState, Api, HubUI, AdapterUI, importBindleFlow, openBindleBatch,
     refreshEntries, refreshEntryCard, setEntryGrouping, selectEntryFromCard,
     focusBatch, openBatchMenu, renameBatchFlow, openBatchReimbursementDialog,
     newBatchFlow, addSelectionToBatch, openCheckMenu, closeEntryMenu,

@@ -4,7 +4,7 @@ import ReviewerField from '../settings/ReviewerField.vue';
 import { AdapterUI } from '../adapter-ui';
 import { Api, type Profile } from '../api';
 import { HubUI } from '../hub-ui';
-import { State } from '../workspace/state';
+import { profileState } from '../workspace/state';
 import { toast } from '../workspace/common';
 import { loadProfiles } from '../workspace/startup';
 
@@ -49,7 +49,7 @@ async function submitAdd(): Promise<void> {
     return;
   }
   try {
-    await Api.createProfile(name, reviewer, State.profiles.length === 0, {});
+    await Api.createProfile(name, reviewer, profileState.profiles.length === 0, {});
     await loadProfiles();
     nameInput.value = '';
     reviewerInput.value = '';
@@ -64,8 +64,8 @@ defineExpose({ submitAdd });
 
 <template>
   <div class="profile-list">
-    <p v-if="!State.profiles.length" class="empty-sub">还没有报账人。</p>
-    <div v-for="p in State.profiles" :key="p.id" class="profile-row">
+    <p v-if="!profileState.profiles.length" class="empty-sub">还没有报账人。</p>
+    <div v-for="p in profileState.profiles" :key="p.id" class="profile-row">
       <div class="profile-row-main">
         <div class="profile-row-title">
           <b>{{ p.name }}</b>

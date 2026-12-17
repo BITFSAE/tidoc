@@ -5,7 +5,7 @@ import { mountVue } from '../../mount';
 import QuickProfileCreateDialog from '../../dialogs/QuickProfileCreateDialog.vue';
 import { entryState, filterState, profileState } from '../state';
 import { el, toast, MULTI_CLAIMANT_KEY, VIEW_GROUP_BY_KEY } from '../common';
-import { renderEntries, syncGroupingControls } from '../entries';
+import { renderEntries } from '../entries';
 import { modal, mkBtn, type ModalApi } from '../modal';
 import { openProfileManager } from '../profiles';
 import { renderProfileSelects } from './filterOptions';
@@ -46,7 +46,6 @@ export function reconcileGroupingForProfiles(): boolean {
     if (filterState.groupByExplicit) persistViewPreference(VIEW_GROUP_BY_KEY, 'none');
   }
   if (filterState.groupBy === previous) return false;
-  syncGroupingControls();
   if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
   return true;
 }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import { enhanceNativeSelects } from '../app';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { bindleBatchOptionLabel } from './helpers';
 import type {
   BindleBatchDestMode,
@@ -56,23 +57,43 @@ const emit = defineEmits<{
   newBatchInput: [];
 }>();
 
-const batchSelectRef = ref<HTMLSelectElement | null>(null);
+const batchSelectRef = ref<InstanceType<typeof SelectField> | null>(null);
 const newBatchInputRef = ref<HTMLInputElement | null>(null);
-const schemeSelectRef = ref<HTMLSelectElement | null>(null);
+const schemeModel = ref(props.schemeId);
+
+watch(
+  () => props.schemeId,
+  (value) => {
+    schemeModel.value = value;
+  },
+);
 
 const hasSchemeChooser = computed(() => props.schemes.length > 1);
+const schemeOptions = computed<SelectOptionItem[]>(() =>
+  props.schemes.map((scheme) => ({
+    value: scheme.id,
+    label: scheme.name,
+  })),
+);
+const batchOptions = computed<SelectOptionItem[]>(() =>
+  props.batches.map((b) => ({
+    value: b.id,
+    label: bindleBatchOptionLabel(b),
+  })),
+);
+const batchModel = computed({
+  get: () => props.batchId,
+  set: (value: string) => emit('update:batchId', value),
+});
 const selectedBatchArchived = computed(() => {
   if (!props.showArchivedWarn || props.destMode !== 'existing') return false;
   return Boolean(props.batches.find((b) => b.id === props.batchId)?.archived);
 });
 
-function onSchemeSelectChange(event: Event): void {
-  const select = event.target as HTMLSelectElement;
+function onSchemeSelectChange(nextValue: string): void {
   const previous = props.schemeId;
-  emit('changeScheme', select.value, () => {
-    if (schemeSelectRef.value) {
-      schemeSelectRef.value.value = previous;
-    }
+  emit('changeScheme', nextValue, () => {
+    schemeModel.value = previous;
   });
 }
 
@@ -87,27 +108,9 @@ watch(
     if (mode === 'none' && props.moveExisting) {
       emit('update:moveExisting', false);
     }
-    await nextTick();
-    if (
-      mode === 'existing' &&
-      batchSelectRef.value &&
-      typeof enhanceNativeSelects === 'function'
-    ) {
-      enhanceNativeSelects(batchSelectRef.value);
-    }
     if (mode === 'new') {
+      await nextTick();
       newBatchInputRef.value?.focus();
-    }
-  },
-);
-
-watch(
-  () => props.batches,
-  async () => {
-    if (props.destMode !== 'existing') return;
-    await nextTick();
-    if (batchSelectRef.value && typeof enhanceNativeSelects === 'function') {
-      enhanceNativeSelects(batchSelectRef.value);
     }
   },
 );
@@ -132,21 +135,15 @@ defineExpose({ focusBatchSelect, focusNewBatchInput });
     <div v-if="hasSchemeChooser" class="bindle-scheme-option">
       <label class="form-row">
         报账方案
-        <select
-          ref="schemeSelectRef"
+        <SelectField
+          v-model="schemeModel"
           data-import-scheme
-          :value="schemeId"
+          aria-label="报账方案"
+          :options="schemeOptions"
           :disabled="disabled || schemeDisabled"
+          block
           @change="onSchemeSelectChange"
-        >
-          <option
-            v-for="scheme in schemes"
-            :key="scheme.id"
-            :value="scheme.id"
-          >
-            {{ scheme.name }}
-          </option>
-        </select>
+        />
       </label>
     </div>
 
@@ -191,19 +188,16 @@ defineExpose({ focusBatchSelect, focusNewBatchInput });
             <span>新建批次</span>
           </label>
         </div>
-        <select
+        <SelectField
           id="bindleBatchSelect"
           ref="batchSelectRef"
-          :class="{ hidden: destMode !== 'existing' }"
+          v-model="batchModel"
+          :options="batchOptions"
+          :hidden="destMode !== 'existing'"
           aria-label="选择已有批次"
-          :value="batchId"
           :disabled="disabled"
-          @change="emit('update:batchId', ($event.target as HTMLSelectElement).value)"
-        >
-          <option v-for="b in batches" :key="b.id" :value="b.id">
-            {{ bindleBatchOptionLabel(b) }}
-          </option>
-        </select>
+          block
+        />
         <input
           :id="newBatchInputId"
           ref="newBatchInputRef"

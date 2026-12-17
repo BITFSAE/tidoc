@@ -18,9 +18,7 @@ import {
   normalizeThemeMode,
   applyTheme,
 } from '../common';
-import { SORT_DEFAULT_DIR, syncSortDirButton } from '../filters';
-import { syncGroupingControls } from '../entries';
-import { applyOcrUiVisibility } from '../startup';
+import { SORT_DEFAULT_DIR } from '../filters';
 
 export async function loadWorkflowPreferences(): Promise<void> {
   const local = localStorage.getItem(MULTI_CLAIMANT_KEY);
@@ -42,7 +40,6 @@ export async function loadWorkflowPreferences(): Promise<void> {
     preferenceState.verificationTrashSource = !!verification.trash_source_after_archive;
     preferenceState.verificationAutoCaptcha = verification.auto_captcha !== false;
     preferenceState.verificationAutoSupported = !!verification.auto_captcha_supported;
-    applyOcrUiVisibility();
     if (!preferenceState.verificationWatchDirectory && legacyVerificationWatch) {
       const migrated = await Api.setInvoiceVerificationPreferences({
         watch_directory: legacyVerificationWatch,
@@ -107,8 +104,6 @@ export async function loadViewPreferences(): Promise<void> {
   const savedDir = sortDir === 'asc' || sortDir === 'desc' ? sortDir : '';
   // 排序字段没有恢复时按默认字段的方向，避免带着别的字段的方向。
   filterState.sortDir = restoredSort ? (savedDir || SORT_DEFAULT_DIR[restoredSort] || 'desc') : 'desc';
-  syncSortDirButton();
-  syncGroupingControls();
   // 铁路分组与「乘车时间」是否可用要等列表范围确定后再由 RailwayUI 校准，启动时不提前重置。
 }
 

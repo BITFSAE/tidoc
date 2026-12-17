@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from 'vue';
 import type { Batch } from '../api';
-import { syncNativeSelects } from '../mount';
 import type { QrReport } from '../qr-ticket';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { batchSharedInfo } from '../workspace/batches';
 import { baseName } from '../workspace/common';
 import { attachTypeLabel, type MaterialFileInfo } from '../workspace/drop';
-import { State } from '../workspace/state';
+import { profileState } from '../workspace/state';
 import { openQuickProfileCreate } from '../workspace/startup';
 import PreviewFileListSection from './PreviewFileListSection.vue';
 import QrReportBanner from './QrReportBanner.vue';
@@ -36,17 +37,30 @@ const props = defineProps<{
   onRetryQrPreview: (scan: BatchScanResult, label: string, paths: string[]) => void;
 }>();
 
-const rootRef = ref<HTMLDivElement | null>(null);
-const schemeSelectRef = ref<HTMLSelectElement | null>(null);
-const claimantSelectRef = ref<HTMLSelectElement | null>(null);
+const claimantSelectRef = ref<InstanceType<typeof SelectField> | null>(null);
 const newBatchInputRef = ref<HTMLInputElement | null>(null);
 
 const groups = reactive<BatchPreviewGroup[]>(props.initialGroups);
-const schemes = computed(() => State.schemes || []);
-const profiles = computed(() => State.profiles || []);
+const schemes = computed(() => profileState.schemes || []);
+const profiles = computed(() => profileState.profiles || []);
+
+const schemeOptions = computed<SelectOptionItem[]>(() =>
+  schemes.value.map((scheme) => ({ value: scheme.id, label: scheme.name })),
+);
+const profileOptions = computed<SelectOptionItem[]>(() =>
+  profiles.value.map((p) => ({ value: p.id, label: `${p.name} · ${p.reviewer}` })),
+);
+const batchOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '未进批次' },
+  ...props.activeBatches.map((batch) => ({
+    value: batch.id,
+    label: batchOptionLabel(batch),
+  })),
+  { value: NEW_IMPORT_BATCH, label: '＋ 新建批次…' },
+]);
 
 const selectedSchemeId = ref(
-  State.scheme?.id || (State.schemes && State.schemes[0]?.id) || '',
+  profileState.scheme?.id || profileState.schemes[0]?.id || '',
 );
 const selectedProfileId = ref(props.initialProfileId);
 const selectedBatchId = ref(props.initialBatchId);
@@ -100,8 +114,8 @@ function onGroupToggle(group: BatchPreviewGroup): void {
   group.error = '';
 }
 
-function onBatchChange(): void {
-  if (selectedBatchId.value === NEW_IMPORT_BATCH) {
+function onBatchChange(value: string): void {
+  if (value === NEW_IMPORT_BATCH) {
     void nextTick(() => {
       newBatchInputRef.value?.focus();
     });
@@ -111,7 +125,6 @@ function onBatchChange(): void {
 function createProfile(): void {
   openQuickProfileCreate((profile) => {
     selectedProfileId.value = profile.id;
-    syncNativeSelects(rootRef.value);
     void nextTick(() => {
       claimantSelectRef.value?.focus();
     });
@@ -123,13 +136,12 @@ function focusNewBatchName(): void {
 }
 
 function getFormState(): BatchPreviewFormState {
-  const resolvedProfileId = claimantSelectRef.value?.value
-    || selectedProfileId.value
-    || State.currentProfileId
-    || State.profiles[0]?.id
+  const resolvedProfileId = selectedProfileId.value
+    || profileState.currentProfileId
+    || profileState.profiles[0]?.id
     || '';
   const resolvedSchemeId = schemes.value.length > 1
-    ? (schemeSelectRef.value?.value || selectedSchemeId.value || null)
+    ? (selectedSchemeId.value || null)
     : null;
   return {
     profileId: resolvedProfileId,
@@ -167,12 +179,16 @@ defineExpose({ getFormState, focusNewBatchName, applySubmitResult });
 </script>
 
 <template>
-  <div ref="rootRef">
+  <div>
     <label v-if="schemes.length > 1" class="form-row">
       报账方案
-      <select ref="schemeSelectRef" v-model="selectedSchemeId" data-import-scheme>
-        <option v-for="scheme in schemes" :key="scheme.id" :value="scheme.id">{{ scheme.name }}</option>
-      </select>
+      <SelectField
+        v-model="selectedSchemeId"
+        data-import-scheme
+        aria-label="报账方案"
+        :options="schemeOptions"
+        block
+      />
     </label>
 
     <div class="batch-import-summary">
@@ -195,11 +211,14 @@ defineExpose({ getFormState, focusNewBatchName, applySubmitResult });
       <div class="form-row claimant-row">
         <label>报账人</label>
         <div class="profile-picker-row">
-          <select ref="claimantSelectRef" v-model="selectedProfileId" data-claimant-select>
-            <option v-for="p in profiles" :key="p.id" :value="p.id">
-              {{ p.name }} · {{ p.reviewer }}
-            </option>
-          </select>
+          <SelectField
+            ref="claimantSelectRef"
+            v-model="selectedProfileId"
+            data-claimant-select
+            aria-label="报账人"
+            :options="profileOptions"
+            block
+          />
           <button type="button" class="btn small ghost profile-create-btn" @click="createProfile">
             新建报账人
           </button>
@@ -208,13 +227,14 @@ defineExpose({ getFormState, focusNewBatchName, applySubmitResult });
 
       <div class="form-row claimant-row">
         <label for="biBatchSelect">报账批次</label>
-        <select id="biBatchSelect" v-model="selectedBatchId" @change="onBatchChange">
-          <option value="">未进批次</option>
-          <option v-for="batch in activeBatches" :key="batch.id" :value="batch.id">
-            {{ batchOptionLabel(batch) }}
-          </option>
-          <option :value="NEW_IMPORT_BATCH">＋ 新建批次…</option>
-        </select>
+        <SelectField
+          id="biBatchSelect"
+          v-model="selectedBatchId"
+          aria-label="报账批次"
+          :options="batchOptions"
+          block
+          @change="onBatchChange"
+        />
         <input
           id="biNewBatchName"
           ref="newBatchInputRef"

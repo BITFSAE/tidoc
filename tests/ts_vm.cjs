@@ -301,6 +301,7 @@ function createTsSandbox(extraGlobals = {}, { prelude = '', html = '<!doctype ht
   const JSDOM = getJsdom();
   const jsdom = new JSDOM(html, { url: 'http://localhost/' });
   const domWin = jsdom.window;
+  domWin.HTMLCanvasElement.prototype.getContext = () => null;
 
   if (typeof domWin.matchMedia !== 'function') {
     domWin.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });

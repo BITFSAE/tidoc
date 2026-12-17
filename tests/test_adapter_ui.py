@@ -434,12 +434,12 @@ def test_card_title_dot_has_distinct_colours_in_both_themes():
     run_selection(r"""
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
 const entry = {id: 'sample', title: '示例', total: '1.00'};
-State.groupBy = 'none';
+filterState.groupBy = 'none';
 assert.ok(renderTestCard(entry).querySelector('.entry-title-dot'));
-State.activeTitle = '示例';
+filterState.activeTitle = '示例';
 assert.equal(renderTestCard(entry).querySelector('.entry-title-dot'), null);
-State.activeTitle = '';
-State.groupBy = 'title';
+filterState.activeTitle = '';
+filterState.groupBy = 'title';
 assert.equal(renderTestCard(entry).querySelector('.entry-title-dot'), null);
 """)
 
@@ -571,8 +571,8 @@ const ctx = createTsSandbox({
   refreshTitleOptions: async () => calls.push('refreshTitleOptions'),
   loadBatches: async () => calls.push('loadBatches'),
   refreshEntries: async () => calls.push('refreshEntries'),
-  applyOcrUiVisibility: () => {},
-  State: {},
+  profileState: {},
+  preferenceState: {},
   TITLE_CLASS: {},
   TITLE_SHORT: {},
   Api: {
@@ -775,21 +775,34 @@ const mountMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'mount.ts'));
 const PayeeEditDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/PayeeEditDialog.vue')).default;
 const EditFieldsDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/EditFieldsDialog.vue')).default;
 
+async function chooseSelectOption(host, selector, labelText) {
+  const target = host.querySelector(selector);
+  const trigger = target.classList.contains('select-trigger') ? target : target.querySelector('.select-trigger');
+  trigger.click();
+  await ctx.sandbox.Vue.nextTick();
+  const menu = ctx.sandbox.document.getElementById('selectMenu');
+  const option = [...menu.querySelectorAll('.select-menu-option')].find((o) => o.textContent.includes(labelText));
+  option.click();
+  await ctx.sandbox.Vue.nextTick();
+  return trigger;
+}
+
 (async () => {
   // 1. PayeeEditDialog hides bank_name and account_number when account_type is 'none'
   const payeeHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(payeeHost);
   const payeeMounted = mountMod.mountVue(payeeHost, PayeeEditDialog, {
     person: null,
     scheme: { definition: { effective_settings: { 'payee.personnel_number_label': '工号' } } },
   });
   const rowsBefore = [...payeeHost.querySelectorAll('.form-row')];
   const hiddenBefore = rowsBefore.map((r) => r.hidden);
-  const typeSelect = payeeHost.querySelector('select');
-  typeSelect.value = 'none';
-  typeSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  await ctx.sandbox.Vue.nextTick();
+  const accountLabel = rowsBefore[3].querySelector('label');
+  const trigger = await chooseSelectOption(payeeHost, '.select-field', '不使用账户');
   const hiddenAfter = [...payeeHost.querySelectorAll('.form-row')].map((r) => r.hidden);
   const payeeValues = payeeMounted.instance.values();
+  const nativeSelectCount = payeeHost.querySelectorAll('select').length;
+  const labelForMatchesTrigger = accountLabel.getAttribute('for') === trigger.getAttribute('id');
 
   // 2. EditFieldsDialog renders history_values declaratively and refreshes visibility on change
   const editHost = ctx.sandbox.document.createElement('div');
@@ -819,6 +832,8 @@ const EditFieldsDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/Edit
     hiddenBefore,
     hiddenAfter,
     payeeValues,
+    nativeSelectCount,
+    labelForMatchesTrigger,
     extraHiddenBefore,
     extraHiddenAfter,
     historyText,
@@ -831,6 +846,8 @@ const EditFieldsDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/Edit
     assert out['hiddenAfter'] == [False, False, False, False, True, True]
     assert 'bank_name' not in out['payeeValues'] and 'account_number' not in out['payeeValues']
     assert out['payeeValues']['account_type'] == 'none'
+    assert out['nativeSelectCount'] == 0
+    assert out['labelForMatchesTrigger'] is True
     assert out['extraHiddenBefore'] is True
     assert out['extraHiddenAfter'] is False
     assert '历史信息' in out['historyText'] and '历史值' in out['historyText']
@@ -948,13 +965,13 @@ const logic = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/logic.ts'));
 
   // 2. SchemeSettingsPage
   const schemeHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(schemeHost);
   let dirtyCount = 0;
   const schemeMounted = mountMod.mountVue(schemeHost, SchemeSettingsPage, {
     initialScheme: scheme,
     initialSchemes: [scheme],
     initialHasSchemeFields: false,
     initialStopped: [],
-    hostEl: schemeHost,
     onRefreshState: async () => [scheme],
     onSyncFooter: (c) => { dirtyCount = c; },
     onScrollTop: () => {},
@@ -974,16 +991,18 @@ const logic = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/logic.ts'));
 
   // 3. BatchFillDialog
   const fillHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(fillHost);
   const fillMounted = mountMod.mountVue(fillHost, BatchFillDialog, {
     fields: [
       { id: 'f1', label: '字段一', type: 'text' },
       { id: 'f2', label: '字段二', type: 'integer' },
     ],
-    hostEl: fillHost,
   });
-  const fillSelect = fillHost.querySelector('[data-batch-field]');
-  fillSelect.value = 'f2';
-  fillSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  const fillTrigger = fillHost.querySelector('[data-batch-field] .select-trigger');
+  fillTrigger.click();
+  await ctx.sandbox.Vue.nextTick();
+  const fillMenu = ctx.sandbox.document.getElementById('selectMenu');
+  [...fillMenu.querySelectorAll('.select-menu-option')].find((o) => o.textContent.includes('字段二')).click();
   await ctx.sandbox.Vue.nextTick();
   const fillInput = fillHost.querySelector('[data-batch-control] input');
   fillInput.value = '42';
@@ -1025,3 +1044,302 @@ const logic = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/logic.ts'));
     assert update_scheme[3]['settings'] == {'print.numbering': False}
     update_batch = next(c for c in out['apiCalls'] if c[0] == 'updateBatchOutputSettings')
     assert update_batch[2] == {'print.numbering': False}
+
+
+def test_adapter_and_schema_use_select_field_and_domain_state():
+    import json
+
+    # 1. Source-level guard: adapter & schema modules do not reference State, syncNativeSelects, or single-select <select>
+    for rel_dir in ('adapter', 'schema'):
+        for path in (FRONTEND_SRC / rel_dir).rglob('*'):
+            if path.suffix not in ('.ts', '.vue'):
+                continue
+            src = path.read_text('utf-8')
+            assert 'syncNativeSelects' not in src, str(path)
+            assert 'enhanceNativeSelects' not in src, str(path)
+            assert not re.search(r'\bState\b', src), str(path)
+            if path.suffix == '.vue':
+                if path.name == 'SchemaFieldRow.vue':
+                    assert src.count('<select') == 1 and 'multiple' in src
+                else:
+                    assert '<select' not in src, str(path)
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const calls = [];
+const profileState = {};
+const preferenceState = {};
+const makeScheme = (id, name, isDefault = false) => ({
+  id,
+  name,
+  package_id: 'org.test',
+  package_version: '1.0.0',
+  revision_id: 'r1',
+  is_default: isDefault,
+  default_payee_id: '',
+  profile_payee_mappings: {},
+  settings_baseline: { 'print.amount_basis': 'invoice' },
+  requirements: { payment_screenshot: false },
+  requirements_baseline: { payment_screenshot: false },
+  definition: {
+    manifest: { name, description: '说明' },
+    scheme: {
+      titles: [{ id: 't1', name: '大学', short_name: '大学' }],
+      settings: { 'print.amount_basis': { editable: true }, 'print.payee_mode': { editable: true } },
+      default_outputs: ['pdf1'],
+    },
+    effective_settings: { 'print.amount_basis': 'invoice', 'print.payee_mode': 'by_claimant', 'entry.default_paid_to_invoice': true, 'entry.default_title_id': 't1' },
+    materials: [{ id: 'invoice', label: '发票', min_count: 1 }],
+    outputs: [
+      { id: 'doc1', label: '报销单', type: 'docx', payee_mode: 'single', default_selected: true },
+      { id: 'pdf1', label: '材料 PDF', type: 'pdf_bundle', payee_mode: 'none', default_selected: true },
+    ],
+    rules: [],
+    fields: [{ id: 'ext_f', label: '扩展字段', type: 'text', scope: 'entry' }],
+  },
+  settings_descriptions: {
+    'print.amount_basis': { type: 'select', enum: ['invoice', 'paid'], value: 'invoice', default: 'invoice' },
+  },
+});
+
+const s1 = makeScheme('s1', '方案一', true);
+const s2 = makeScheme('s2', '方案二', false);
+const ctx = createTsSandbox({
+  profileState,
+  preferenceState,
+  TITLE_CLASS: {},
+  TITLE_SHORT: {},
+  confirmDialog: async () => true,
+  toast: (msg, kind) => calls.push(['toast', msg, kind]),
+  taskProgress: () => ({ update() {}, fraction() {}, cancelable() {}, close() {} }),
+  Api: {
+    listSchemes: async () => [s1, s2],
+    materialRequirements: async () => ({ payment_screenshot: false }),
+    paymentAiSettings: async () => ({ enabled: true, available: true }),
+    schemeDetails: async (id) => (id === 's2' ? s2 : s1),
+    getFormDescription: async () => ({ fields: [] }),
+    listPayees: async () => [{ id: 'p1', name: '张三', account_number: '622200001234' }],
+    listProfiles: async () => [{ id: 'c1', name: '李四', reviewer: '王五' }],
+    setSchemePayee: async (sid, pid) => calls.push(['setSchemePayee', sid, pid]),
+    setPayeeMapping: async (sid, cid, pid) => calls.push(['setPayeeMapping', sid, cid, pid]),
+    setBatchPayee: async (bid, sid, pid) => calls.push(['setBatchPayee', bid, sid, pid]),
+    previewExport: async (ids, outputs, options) => {
+      calls.push(['previewExport', ids, outputs, options]);
+      return { plan_id: 'plan-x', ok: true, diagnostics: [], groups: [] };
+    },
+    cancelExport: async () => {},
+    runExport: async () => ({ status: 'completed', job_id: 'job-x' }),
+    getExportProgress: async () => null,
+  },
+});
+
+const mountMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'mount.ts'));
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'schema-form.ts'));
+const SchemaForm = ctx.run('SchemaForm');
+const schemeStateMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/schemeState.ts'));
+const PrintDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/PrintDialog.vue')).default;
+const SchemeSettingsPage = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/SchemeSettingsPage.vue')).default;
+const ImportPackageDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/ImportPackageDialog.vue')).default;
+const RebindDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/RebindDialog.vue')).default;
+const PayeesDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/PayeesDialog.vue')).default;
+const BatchFieldsDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/BatchFieldsDialog.vue')).default;
+
+async function pickOption(host, triggerOrFieldSelector, optionText) {
+  const el = host.querySelector(triggerOrFieldSelector);
+  if (!el) throw Error(triggerOrFieldSelector + host.textContent);
+  const trigger = el.classList.contains('select-trigger') ? el : el.querySelector('.select-trigger');
+  trigger.click();
+  await ctx.sandbox.Vue.nextTick();
+  const menu = ctx.sandbox.document.getElementById('selectMenu');
+  const opt = [...menu.querySelectorAll('.select-menu-option')].find((n) => n.textContent.includes(optionText));
+  opt.click();
+  await ctx.sandbox.Vue.nextTick();
+  return trigger;
+}
+
+(async () => {
+  // 1. schemeState.refresh populates profileState & preferenceState
+  await schemeStateMod.refresh();
+
+  // 2. SchemaForm select field uses SelectField, puts id on trigger, and focuses trigger on error link click
+  const form = SchemaForm.create({
+    fields: [{ id: 'basis', label: '依据', type: 'select', options: [{ value: 'a', label: '甲' }, { value: 'b', label: '乙' }] }],
+    values: { basis: '' },
+  });
+  ctx.sandbox.document.body.append(form.root);
+  const schemaLabel = form.root.querySelector('label');
+  const schemaTrigger = await pickOption(form.root, '.select-field', '乙');
+  const schemaValuesAfterPick = form.values();
+  form.errors({ message: '错误', diagnostics: [{ target: 'basis', message: '必选' }] });
+  form.root.querySelector('.schema-errors a').click();
+  await ctx.sandbox.Vue.nextTick();
+  await ctx.sandbox.Vue.nextTick();
+  const schemaTriggerFocused = ctx.sandbox.document.activeElement === schemaTrigger;
+
+  const advanced = SchemaForm.create({
+    fields: [{ id: 'mode', label: '模式', type: 'select', presentation: 'advanced',
+      options: [{ value: 'auto', label: '自动' }] }],
+    values: { mode: '' },
+  });
+  ctx.sandbox.document.body.append(advanced.root);
+  advanced.errors({ diagnostics: [{ target: 'mode', message: '选择模式' }] });
+  const mode = advanced.root.querySelector('details .select-trigger');
+  const assert = require('node:assert/strict');
+  assert.equal(mode.getAttribute('aria-invalid'), 'true');
+  assert.ok(mode.getAttribute('aria-describedby').split(' ').every(id => ctx.sandbox.document.getElementById(id)));
+  advanced.root.querySelector('details').open = true;
+  await pickOption(advanced.root, 'details .select-trigger', '自动');
+  assert.equal(advanced.values().mode, 'auto');
+  assert.notEqual(mode.getAttribute('aria-invalid'), 'true');
+  assert.equal(advanced.root.querySelector('.field-error').textContent, '');
+  advanced.destroy();
+
+  // 3. PrintDialog + PrintAdjustSection
+  const printHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(printHost);
+  const printMounted = mountMod.mountVue(printHost, PrintDialog, {
+    ids: ['e1'],
+    entries: [{ id: 'e1', invoice_type: 'railway', scheme_id: 's1', scheme_revision_id: 'r1', batches: [], adapter: { scheme_name: '方案一', definition: s1.definition }, attachments: [] }],
+    initialPeople: [{ id: 'p1', name: '张三', account_number: '622200001234' }],
+    component: { available: true, ipc_versions: [2], renderers: ['docx', 'pdf_bundle'], pdf_features: ['page_layout'] },
+    liveSchemes: new Map([['s1', s1]]),
+    hostEl: printHost,
+    getModal: () => ({ mask: printHost, body: printHost, close() {} }),
+    onSyncFooter: () => {},
+    onOpenPayees: () => {},
+    onEditFields: () => {},
+    onOpenJobs: async () => {},
+  });
+  await pickOption(printHost, '[data-export-payee]', '张三');
+  await pickOption(printHost, '[aria-label="材料 PDF的页面拼版"]', 'A4 横版 · 每页 2 张');
+  await printMounted.instance.handleRun();
+
+  // 4. SchemeSettingsPage + SchemeSettingRow
+  const schemeHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(schemeHost);
+  let dirty = 0;
+  mountMod.mountVue(schemeHost, SchemeSettingsPage, {
+    initialScheme: s1,
+    initialSchemes: [s1, s2],
+    initialHasSchemeFields: false,
+    initialStopped: [],
+    onRefreshState: async () => [s1, s2],
+    onSyncFooter: (n) => { dirty = n; },
+    onScrollTop: () => {},
+    onImportPackage: async () => null,
+    onOpenPayees: () => {},
+    onOpenCopy: () => {},
+    onOpenExport: () => {},
+    onOpenHistory: () => {},
+    onOpenEditFields: () => {},
+  });
+  const adapterTrigger = schemeHost.querySelector('#adapterScheme');
+  await pickOption(schemeHost, '[aria-label="金额口径"]', '实付金额');
+  const dirtyAfterSettingPick = dirty;
+  await pickOption(schemeHost, '#adapterScheme', '方案二');
+  await new Promise(setImmediate);
+  const switchedTitle = schemeHost.querySelector('#adapterScheme [data-select-value]').textContent;
+
+  // 5. ImportPackageDialog
+  const importHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(importHost);
+  const submitStates = [];
+  const importMounted = mountMod.mountVue(importHost, ImportPackageDialog, {
+    preview: {
+      preview_id: 'prev-1',
+      manifest: { name: '新包', package_id: 'org.test', package_version: '2.0.0' },
+      diagnostics: [],
+      conflicts: { s1: [{ id: 'c1', kind: 'local_override', message: '冲突一' }] },
+    },
+    schemes: [s1],
+    onSyncSubmit: (u) => submitStates.push(u),
+  });
+  await pickOption(importHost, '[data-install-mode]', '更新已有方案');
+  const unresolvedBefore = importMounted.instance.isUnresolved();
+  await pickOption(importHost, '[aria-label="冲突一"]', '采用新方案');
+  const unresolvedAfter = importMounted.instance.isUnresolved();
+
+  // 6. RebindDialog
+  const rebindHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(rebindHost);
+  mountMod.mountVue(rebindHost, RebindDialog, {
+    ids: ['e1'],
+    entries: [{ id: 'e1', scheme_id: 's1', scheme_revision_id: 'r1', adapter: { definition: s1.definition }, material_roles: [] }],
+    schemes: [s1, s2],
+    onSyncButtons: () => {},
+  });
+  await new Promise(setImmediate);
+  await pickOption(rebindHost, '[data-rebind-scheme]', '方案二');
+  await new Promise(setImmediate);
+  await pickOption(rebindHost, '[data-rebind-source="ext_f"]', '扩展字段');
+
+  // 7. PayeesDialog & BatchFieldsDialog
+  const payeesHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(payeesHost);
+  const mixed = makeScheme('s1', '方案一');
+  delete mixed.definition.scheme.settings['print.payee_mode'];
+  delete mixed.definition.effective_settings['print.payee_mode'];
+  mixed.definition.outputs.push({ id: 'doc2', type: 'docx', payee_mode: 'by_claimant' });
+  mountMod.mountVue(payeesHost, PayeesDialog, {
+    schemeId: 's1',
+    initialPeople: [{ id: 'p1', name: '张三', account_number: '622200001234' }],
+    initialScheme: mixed,
+    initialClaimants: [{ id: 'c1', name: '李四', reviewer: '王五' }],
+    onEditPayee: () => {},
+  });
+  await pickOption(payeesHost, '[aria-label="默认收款对象"]', '张三');
+  await pickOption(payeesHost, '[aria-label="李四"]', '张三');
+
+  const bfHost = ctx.sandbox.document.createElement('div');
+  ctx.sandbox.document.body.append(bfHost);
+  mountMod.mountVue(bfHost, BatchFieldsDialog, {
+    batch: { id: 'b1', name: '批次一' },
+    sections: [{ id: 's1', revision: 'r1', scheme: s1, hasBatchFields: false, hasSinglePayee: true, selectedPayeeId: '' }],
+    people: [{ id: 'p1', name: '张三', account_number: '622200001234' }],
+    outputSettingsSpec: null,
+    onEditFields: () => {},
+  });
+  await pickOption(bfHost, '[aria-label="本批次收款对象"]', '张三');
+  await new Promise(setImmediate);
+
+  const hosts = [form.root, printHost, schemeHost, importHost, rebindHost, payeesHost, bfHost];
+  const anyNativeSelect = hosts.some((h) => h.querySelector('select') !== null);
+
+  console.log(JSON.stringify({
+    profileSchemeId: profileState.scheme?.id,
+    preferencePaid: preferenceState.defaultPaidToInvoice,
+    preferenceTitle: preferenceState.defaultEntryTitle,
+    preferenceAi: preferenceState.paymentAiEnabled,
+    schemaLabelForMatches: schemaLabel.getAttribute('for') === schemaTrigger.getAttribute('id'),
+    schemaValuesAfterPick,
+    schemaTriggerFocused,
+    adapterTriggerIsButton: adapterTrigger?.tagName === 'BUTTON' && adapterTrigger.classList.contains('select-trigger'),
+    dirtyAfterSettingPick,
+    switchedTitle,
+    unresolvedBefore,
+    unresolvedAfter,
+    anyNativeSelect,
+    calls,
+  }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['profileSchemeId'] == 's1'
+    assert out['preferencePaid'] is True
+    assert out['preferenceTitle'] == '大学'
+    assert out['preferenceAi'] is True
+    assert out['schemaLabelForMatches'] is True
+    assert out['schemaValuesAfterPick'] == {'basis': 'b'}
+    assert out['schemaTriggerFocused'] is True
+    assert out['adapterTriggerIsButton'] is True
+    assert out['dirtyAfterSettingPick'] == 1
+    assert out['switchedTitle'] == '方案二'
+    assert out['unresolvedBefore'] is True and out['unresolvedAfter'] is False
+    assert out['anyNativeSelect'] is False
+    preview_call = next(c for c in out['calls'] if c[0] == 'previewExport')
+    assert preview_call[3]['payee_id'] == 'p1'
+    assert ['setSchemePayee', 's1', 'p1'] in out['calls']
+    assert ['setPayeeMapping', 's1', 'c1', 'p1'] in out['calls']
+    assert ['setBatchPayee', 'b1', 's1', 'p1'] in out['calls']

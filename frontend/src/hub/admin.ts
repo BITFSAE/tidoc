@@ -1,13 +1,13 @@
 import { reactive } from 'vue';
 import { Api } from '../api';
 import {
-  State,
   loadProfiles,
   mkBtn,
   refreshEntries,
   taskProgress,
   toast,
 } from '../app';
+import { profileState } from '../workspace/state';
 import HubDeleteUserModal from './HubDeleteUserModal.vue';
 import HubEditUserModal from './HubEditUserModal.vue';
 import HubExportAccountsModal from './HubExportAccountsModal.vue';
@@ -355,7 +355,9 @@ export function openDeleteUserDialog(
 
 export async function openSettings(): Promise<void> {
   await refreshState();
-  const profiles = (State.profiles || []) as Array<{ name?: string; reviewer?: string; is_default?: boolean }>;
+  const profiles = (typeof profileState !== 'undefined' && profileState.profiles
+    ? profileState.profiles
+    : []) as Array<{ name?: string; reviewer?: string; is_default?: boolean }>;
   const defaultProfile = profiles.find((p) => p.is_default) || profiles[0] || {};
   let m: ModalHandle;
   let vmRef: { refreshAdminIfMounted: () => Promise<void> } | null = null;

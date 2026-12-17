@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import DiagnosticsList from './DiagnosticsList.vue';
 import { errorMessage } from './logic';
-import { syncNativeSelects } from '../mount';
 import type { EntryRecord, RebindPlan, RebindPlanEntry, SchemeDefinition, SchemeRecord } from './types';
 
 interface MappingSource {
@@ -17,7 +18,6 @@ const props = defineProps<{
   ids: string[];
   entries: EntryRecord[];
   schemes: SchemeRecord[];
-  hostEl: HTMLElement;
   onSyncButtons: (state: { previewDisabled: boolean; submitDisabled: boolean }) => void;
 }>();
 
@@ -28,10 +28,19 @@ const plan = ref<RebindPlan | null>(null);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
 
+let active = true;
 let formVersion = 0;
 let mappingRequest = 0;
 let mappingLoading = false;
 let previewBusy = false;
+
+onUnmounted(() => {
+  active = false;
+});
+
+const schemeOptions = computed<SelectOptionItem[]>(() =>
+  props.schemes.map((s) => ({ value: s.id, label: s.name })),
+);
 
 const statusTextMap: Record<string, string> = {
   complete: '齐备',
@@ -75,6 +84,16 @@ function candidatesFor(source: MappingSource): Array<{ id: string; label?: strin
   return (def.materials || []).filter((r) => r.id !== 'invoice' && r.reclassifiable !== false);
 }
 
+function candidateOptions(source: MappingSource): SelectOptionItem[] {
+  return [
+    { value: '', label: '按稳定标识保留；不兼容时保留为历史信息' },
+    ...candidatesFor(source).map((item) => ({
+      value: item.id,
+      label: item.label || item.id,
+    })),
+  ];
+}
+
 function syncButtons(): void {
   props.onSyncButtons({
     previewDisabled: mappingLoading || previewBusy,
@@ -100,7 +119,6 @@ async function redrawMappings(): Promise<void> {
     formVersion++;
     targetScheme.value = target;
     for (const key of Object.keys(mappingValues)) delete mappingValues[key];
-    syncNativeSelects(props.hostEl);
   } catch (e) {
     setError(e);
   } finally {
@@ -152,7 +170,7 @@ async function runPreview(): Promise<void> {
       null,
       collectMappings(),
     );
-    if (version !== formVersion || !props.hostEl.isConnected) return;
+    if (version !== formVersion || !active) return;
     plan.value = candidate;
   } catch (e) {
     setError(e);
@@ -179,11 +197,13 @@ defineExpose({
   <p class="hint">预览规则变化。发票原始信息及材料保留。</p>
   <label class="form-row">
     目标方案
-    <span style="display: contents">
-      <select v-model="selectedSchemeId" data-rebind-scheme>
-        <option v-for="s in schemes" :key="s.id" :value="s.id">{{ s.name }}</option>
-      </select>
-    </span>
+    <SelectField
+      v-model="selectedSchemeId"
+      :options="schemeOptions"
+      data-rebind-scheme
+      aria-label="目标方案"
+      block
+    />
   </label>
   <details class="schema-advanced">
     <summary>字段和材料对应关系</summary>
@@ -191,22 +211,16 @@ defineExpose({
       <template v-if="targetScheme">
         <label v-for="source in sources" :key="`${source.kind}:${source.id}`" class="form-row">
           {{ source.label }}
-          <span style="display: contents">
-            <select
-              :data-rebind-kind="source.kind"
-              :data-rebind-source="source.id"
-              :value="mappingValues[`${source.kind}:${source.id}`] || ''"
-              @change="
-                mappingValues[`${source.kind}:${source.id}`] = ($event.target as HTMLSelectElement).value;
-                invalidate();
-              "
-            >
-              <option value="">按稳定标识保留；不兼容时保留为历史信息</option>
-              <option v-for="item in candidatesFor(source)" :key="item.id" :value="item.id">
-                {{ item.label }}
-              </option>
-            </select>
-          </span>
+          <SelectField
+            :data-rebind-kind="source.kind"
+            :data-rebind-source="source.id"
+            :model-value="mappingValues[`${source.kind}:${source.id}`] || ''"
+            :options="candidateOptions(source)"
+            :aria-label="source.label"
+            block
+            @update:model-value="mappingValues[`${source.kind}:${source.id}`] = $event"
+            @change="invalidate()"
+          />
         </label>
       </template>
     </div>

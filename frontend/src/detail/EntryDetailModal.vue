@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { Api } from '../api';
 import { RailwayUI } from '../railway-ui';
 import RailwayDetailSummary from '../railway/RailwayDetailSummary.vue';
-import { State } from '../workspace/state';
+import { profileState } from '../workspace/state';
 import { CHECK_LABEL, toast } from '../workspace/common';
 import CheckLines from '../entries/CheckLines.vue';
 import { syncEntryAfterChange } from '../workspace/entries';
@@ -52,7 +52,7 @@ async function review(texts: string[], reviewed: boolean) {
   if (props.reimbLocked || reviewing.value) return;
   reviewing.value = true;
   try {
-    const detail = await Api.reviewCheckLines(props.entry.id, texts, reviewed, State.currentProfileId);
+    const detail = await Api.reviewCheckLines(props.entry.id, texts, reviewed, profileState.currentProfileId);
     reviewEntry.value = detail;
     await syncEntryAfterChange(props.entry.id, { affectsStatus: true }, detail);
   } catch (error) {
@@ -62,8 +62,8 @@ async function review(texts: string[], reviewed: boolean) {
   }
 }
 
-const availableProfiles = computed(() => props.profiles ?? State.profiles);
-const resolveProfileId = (id?: string | null) => id || State.currentProfileId || availableProfiles.value[0]?.id || '';
+const availableProfiles = computed(() => props.profiles ?? profileState.profiles);
+const resolveProfileId = (id?: string | null) => id || profileState.currentProfileId || availableProfiles.value[0]?.id || '';
 const selectedProfileId = ref(resolveProfileId(props.entry.profile_id));
 
 watch(() => props.entry.profile_id, (next) => {
@@ -93,7 +93,7 @@ function onProfileChange(profileId: string): void {
   if (props.reimbLocked) return;
   void runDetailSave(async () => {
     try {
-      await Api.updateEntryProfile(props.entry.id, profileId, State.currentProfileId);
+      await Api.updateEntryProfile(props.entry.id, profileId, profileState.currentProfileId);
       await props.onReopen({ relist: true });
     } catch (err) {
       selectedProfileId.value = resolveProfileId(props.entry.profile_id);
@@ -104,14 +104,14 @@ function onProfileChange(profileId: string): void {
 
 function onLockedCommit(field: string, nextValue: string): Promise<boolean> {
   return runDetailSave(async () => {
-    await Api.correctLocked(props.entry.id, field, nextValue, State.currentProfileId);
+    await Api.correctLocked(props.entry.id, field, nextValue, profileState.currentProfileId);
     await props.onReopen({ relist: true });
   }, '已修改并记下');
 }
 
 function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
   return runDetailSave(async () => {
-    await Api.updateField(props.entry.id, field, nextValue, State.currentProfileId);
+    await Api.updateField(props.entry.id, field, nextValue, profileState.currentProfileId);
     await syncEntryAfterChange(props.entry.id, {
       searchable: field === 'actual_item_name' || field === 'notes',
       notes: field === 'notes',

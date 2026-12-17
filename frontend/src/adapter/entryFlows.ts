@@ -110,7 +110,6 @@ async function payeesPage(
     initialPeople,
     initialScheme,
     initialClaimants,
-    hostEl: body,
     onEditPayee: (person: PayeeRecord | null, sid: string, onSaved: () => Promise<void>) =>
       editPayee(person, sid, onSaved),
   });
@@ -202,7 +201,6 @@ export async function rebind(ids: string[]): Promise<void> {
     ids,
     entries,
     schemes: getSchemes(),
-    hostEl: body,
     onSyncButtons: ({
       previewDisabled,
       submitDisabled,
@@ -370,7 +368,7 @@ export async function batchFill(ids: string[]): Promise<void> {
     getSelectedFieldId: () => string;
     getValue: () => unknown;
     errors: (e: unknown) => void;
-  }>(body, BatchFillDialog, { fields, hostEl: body });
+  }>(body, BatchFillDialog, { fields });
   let m: ModalApi;
   m = modal({
     title: '批量填写报账信息',

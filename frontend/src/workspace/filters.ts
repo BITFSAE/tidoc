@@ -51,15 +51,6 @@ export function sortDirLabel(sort = filterState.sortField, dir: SortDirection = 
   return (SORT_DIR_LABEL[sort] || { desc: '从新到旧', asc: '从旧到新' })[dir];
 }
 
-export function syncSortDirButton(): void {
-  const btn = $('#sortDirBtn');
-  if (!btn) return;
-  const label = sortDirLabel();
-  btn.dataset.dir = filterState.sortDir;
-  btn.title = `${label}（点击切换）`;
-  btn.setAttribute('aria-label', label);
-}
-
 // 发票日期快捷范围，按本机日历计算，返回 [起, 止]（YYYY-MM-DD）。
 export function dateRangeOf(range?: DateRangePreset, today: Date = new Date()): [string, string] {
   const ymd = (d: Date): string => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

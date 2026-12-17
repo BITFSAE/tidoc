@@ -13,10 +13,11 @@ def test_inspection_dialog_explicit_replace_keep_and_cancel():
   modal = options => {config = options; return {close() {options.onClose();}};};
   const replace = askInspectionReplacement(detail);
   assert.equal(focused, '取消');
-  const select = config.body.querySelector('[data-inspection-replace]');
-  assert.equal(select.value, 'two');
-  select.value = 'one';
-  select.dispatchEvent(new Event('change', { bubbles: true }));
+  document.body.appendChild(config.body);
+  config.body.querySelector('[data-inspection-replace] .select-trigger').click();
+  const menu = document.getElementById('selectMenu');
+  assert.equal(menu.querySelector('[aria-selected="true"]').dataset.value, 'two');
+  menu.querySelector('[data-value="one"]').click();
   config.footer.find(btn => btn.text === '替换所选查验单').onclick();
   assert.deepEqual(await replace, {inspection_action: 'replace', inspection_existing_ids: ['one','two'], inspection_replace_id: 'one'});
   const keep = askInspectionReplacement(detail);

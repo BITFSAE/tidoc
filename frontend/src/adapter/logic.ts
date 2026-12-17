@@ -11,12 +11,10 @@ import type {
   SchemaDiagnostic,
   SchemaErrorLike,
   SchemaField,
-  SchemaFormInstance,
   SchemeDefinition,
   SettingCatalogSpec,
   TitleProfile,
 } from './types';
-import { SchemaForm } from '../schema-form';
 
 // 抬头没有指定颜色（neutral，方案里无处设置）时按顺序分配不同的颜色，供卡片底色区分；
 // 方案明确指定的颜色保持不变，且不会被分给其他抬头。
@@ -302,22 +300,6 @@ export function normalizeOutputSettingsValues(
       .filter(([, value]) => value !== null)
       .map(([key, value]) => [key, catalog[key].type === 'boolean' ? value === 'true' : value]),
   );
-}
-
-export function outputSettingsForm(
-  definition: Pick<SchemeDefinition, 'scheme' | 'effective_settings'>,
-  catalog: Record<string, SettingCatalogSpec>,
-  keys: string[],
-  values: Record<string, unknown> = {},
-): SchemaFormInstance {
-  const { description } = buildOutputSettingsSpec(definition, catalog, keys, values);
-  const form = SchemaForm.create(description);
-  return {
-    ...form,
-    values() {
-      return normalizeOutputSettingsValues(form.values(), catalog);
-    },
-  };
 }
 
 // ---- 打印导出决策逻辑 -----------------------------------------------------

@@ -207,7 +207,7 @@ export interface ActiveBindleBatchHandle {
 }
 
 export interface CollectedBindleImport {
-  tampered: HTMLInputElement | null;
+  tampered: boolean;
   options: BindleImportOptions;
 }
 

@@ -2,7 +2,7 @@ import { reactive } from 'vue';
 import { Api } from '../api';
 import { profileState, updateState } from './state';
 import { $, toast, DOCS_SITE_URL, MOD_KEY, USAGE_GUIDE_SEEN_KEY, baseName } from './common';
-import { refreshOcrStatus, setUpdateNotice, renderCoreUpdateAction } from './startup';
+import { refreshOcrStatus, setUpdateNotice } from './startup';
 import { modal, openOnce, mkBtn } from './modal';
 import { UPDATE_COMPONENTS } from './settings';
 import UpdateDialog, { type UpdateDialogState } from '../settings/UpdateDialog.vue';
@@ -69,8 +69,6 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
   // 上次检查的结果先显示出来，联网检查在后台进行；检查失败时保留这份结果并说明原因。
   const show = async (status: UpdateStatus, message = '', checking = false) => {
     state.shownStatus = status;
-    const availableItems = (status.updates || []).filter((item) => item.available);
-    const coreUpdate = availableItems.find((item) => item.component === 'core') || null;
     await morphModalHeightVue(m, () => {
       state.mode = 'status';
       state.status = status;
@@ -81,7 +79,6 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
       state.operationMessage = message;
     });
     if (!m.mask.isConnected) return;
-    renderCoreUpdateAction(coreUpdate);
     // 显示的是上次的结果时，操作要等这次检查完成，避免按旧版本信息下载或安装。
     if (checking) setBusy('正在检查可用版本…');
   };

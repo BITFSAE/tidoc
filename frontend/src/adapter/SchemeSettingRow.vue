@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SelectField from '../select/SelectField.vue';
+
 export interface SettingRowModel {
   key: string;
   label: string;
@@ -49,19 +51,16 @@ const emit = defineEmits<{
       <span>{{ item.help }}</span>
     </div>
     <div class="settings-row-control">
-      <span v-if="item.kind === 'select'" style="display: contents">
-        <select
-          :value="String(item.rawValue ?? '')"
-          class="settings-select"
-          :aria-label="item.label"
-          :disabled="item.locked"
-          @change="emit('update:rawValue', ($event.target as HTMLSelectElement).value)"
-        >
-          <option v-for="opt in item.options" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </option>
-        </select>
-      </span>
+      <SelectField
+        v-if="item.kind === 'select'"
+        :model-value="String(item.rawValue ?? '')"
+        :options="item.options || []"
+        class="settings-select"
+        :aria-label="item.label"
+        :disabled="item.locked"
+        block
+        @update:model-value="emit('update:rawValue', $event)"
+      />
       <label v-else-if="item.kind === 'boolean'" class="switch-line">
         <input
           type="checkbox"

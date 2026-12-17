@@ -2,8 +2,9 @@
 import { computed, nextTick, ref } from 'vue';
 import { Api } from '../api';
 import { confirmDialog, toast } from '../app';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { accountTypeLabels, errorMessage, payeeModes } from './logic';
-import { syncNativeSelects } from '../mount';
 import type { PayeeRecord, ProfileRecord, SchemeRecord } from './types';
 
 const props = defineProps<{
@@ -11,7 +12,6 @@ const props = defineProps<{
   initialPeople: PayeeRecord[];
   initialScheme: SchemeRecord;
   initialClaimants: ProfileRecord[];
-  hostEl: HTMLElement;
   onEditPayee: (person: PayeeRecord | null, schemeId: string, onSaved: () => Promise<void>) => void;
 }>();
 
@@ -27,6 +27,13 @@ const personnelLabel = computed(
 const modes = computed(() => payeeModes(scheme.value.definition));
 const byClaimant = computed(() => modes.value.has('by_claimant'));
 const single = computed(() => !byClaimant.value || modes.value.has('single'));
+const payeeOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '未选择' },
+  ...people.value.map((p) => ({
+    value: p.id,
+    label: `${p.name}${tail(p) ? ' · ' + tail(p) : ''}`,
+  })),
+]);
 
 function tail(person: PayeeRecord): string {
   if (person.account_number) return `尾号 ${person.account_number.slice(-4)}`;
@@ -59,7 +66,6 @@ async function reload(): Promise<void> {
   people.value = nextPeople;
   scheme.value = nextScheme;
   claimants.value = nextClaimants;
-  syncNativeSelects(props.hostEl);
 }
 
 async function removePerson(person: PayeeRecord): Promise<void> {
@@ -86,6 +92,11 @@ async function saveDefaultPayee(value: string): Promise<void> {
   } catch (e) {
     setError(e);
   }
+}
+
+function setClaimantPayee(claimantId: string, value: string): void {
+  if (!scheme.value.profile_payee_mappings) scheme.value.profile_payee_mappings = {};
+  scheme.value.profile_payee_mappings[claimantId] = value || null;
 }
 
 async function saveClaimantPayee(claimantId: string, value: string): Promise<void> {
@@ -139,19 +150,15 @@ defineExpose({ reload });
         <span v-if="byClaimant">统一收款的输出使用；分别收款的输出不用它</span>
       </div>
       <div class="settings-row-control">
-        <span style="display: contents">
-          <select
-            class="settings-select"
-            aria-label="默认收款对象"
-            :value="scheme.default_payee_id || ''"
-            @change="saveDefaultPayee(($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">未选择</option>
-            <option v-for="p in people" :key="p.id" :value="p.id">
-              {{ p.name }}{{ tail(p) ? ' · ' + tail(p) : '' }}
-            </option>
-          </select>
-        </span>
+        <SelectField
+          class="settings-select"
+          aria-label="默认收款对象"
+          :model-value="scheme.default_payee_id || ''"
+          :options="payeeOptions"
+          block
+          @update:model-value="scheme.default_payee_id = $event || null"
+          @change="saveDefaultPayee($event)"
+        />
       </div>
     </div>
     <template v-if="byClaimant">
@@ -161,19 +168,15 @@ defineExpose({ reload });
           <span>每位报账人都要指定</span>
         </div>
         <div class="settings-row-control">
-          <span style="display: contents">
-            <select
-              class="settings-select"
-              :aria-label="claimant.name"
-              :value="scheme.profile_payee_mappings?.[claimant.id] || ''"
-              @change="saveClaimantPayee(claimant.id, ($event.target as HTMLSelectElement).value)"
-            >
-              <option value="">未选择</option>
-              <option v-for="p in people" :key="p.id" :value="p.id">
-                {{ p.name }}{{ tail(p) ? ' · ' + tail(p) : '' }}
-              </option>
-            </select>
-          </span>
+          <SelectField
+            class="settings-select"
+            :aria-label="claimant.name"
+            :model-value="scheme.profile_payee_mappings?.[claimant.id] || ''"
+            :options="payeeOptions"
+            block
+            @update:model-value="setClaimantPayee(claimant.id, $event)"
+            @change="saveClaimantPayee(claimant.id, $event)"
+          />
         </div>
       </div>
     </template>

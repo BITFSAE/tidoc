@@ -1,7 +1,6 @@
 import { reactive } from 'vue';
 import { Api } from '../api';
 import {
-  State,
   focusBatch,
   isEntryReimbursed,
   loadBatches,
@@ -11,6 +10,7 @@ import {
   toast,
   uiIcon,
 } from '../app';
+import { batchState, entryState, profileState } from '../workspace/state';
 import { openBindleImportPreview, type BindleImportOptions } from '../bindle-ui';
 import HubConflictPullModal from './HubConflictPullModal.vue';
 import HubSpaceEntriesModal from './HubSpaceEntriesModal.vue';
@@ -113,7 +113,7 @@ export function detailBanner(
   const canRevert = !reimbLocked && canRevertReview(entry);
   const canPush = !reimbLocked && hubStore.state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
   const canReview = !reimbLocked && isAdmin() && hub.review_state !== 'withdrawn';
-  const profiles = (State.profiles || []) as Array<{ id: string; name: string }>;
+  const profiles = (typeof profileState !== 'undefined' ? profileState.profiles || [] : []) as Array<{ id: string; name: string }>;
   const localName = entry.profile_name || profiles.find((p) => p.id === entry.profile_id)?.name || '';
   const badgeTip = hub.review_state === 'locked'
     ? '已审核通过并锁定，队员不可修改；管理员可恢复待审核'
@@ -178,13 +178,13 @@ export async function openPullPreview(
   space: Pick<HubSpace, 'id' | 'name'> & Partial<HubSpace>,
   { onDone, batchId = '' }: { onDone?: OnDoneCallback; batchId?: string } = {},
 ): Promise<void> {
-  if (!State.currentProfileId) {
+  if (!profileState.currentProfileId) {
     toast('请先创建报账人', 'err');
     return;
   }
   const progress = taskProgress(`正在读取共享区「${space.name}」…`);
   try {
-    const schemeId = (State.scheme as { id?: string } | undefined)?.id;
+    const schemeId = (profileState.scheme as { id?: string } | undefined)?.id;
     const preview = await Api.hubPreviewPull(space.id, schemeId);
     progress.close();
     const withdrawn = preview.withdrawn_local || [];
@@ -197,7 +197,7 @@ export async function openPullPreview(
       const ackBtn = mkBtn('确认知晓并更新状态', 'primary', async () => {
         ackBtn.disabled = true;
         try {
-          const r = await Api.hubApplyPull(space.id, State.currentProfileId, {
+          const r = await Api.hubApplyPull(space.id, profileState.currentProfileId, {
             selected_entry_indexes: [],
           });
           wm.close();
@@ -233,7 +233,7 @@ export async function openPullPreview(
       busyText: '正在同步…',
       reopenWithScheme: (scheme: string) => Api.hubPreviewPull(space.id, scheme),
       applyImport: (_tampered: boolean, opts: BindleImportOptions) =>
-        Api.hubApplyPull(space.id, State.currentProfileId, opts),
+        Api.hubApplyPull(space.id, profileState.currentProfileId, opts),
       onImported: (r: unknown) => {
         void onDone?.(r);
       },
@@ -289,7 +289,7 @@ export async function openWorkspace(): Promise<void> {
       onOpenBatch: async (space: HubSpace, linkedBatchId: string) => {
         modalHandle.close();
         if (linkedBatchId) {
-          if (State.batchFilter !== linkedBatchId) await focusBatch(linkedBatchId);
+          if (batchState.batchFilter !== linkedBatchId) await focusBatch(linkedBatchId);
         } else {
           await openBatchSharing(null, { space });
         }
@@ -416,8 +416,8 @@ export async function confirmAndWithdrawBeforeBatchLeave(
 ): Promise<boolean> {
   const ids = [...new Set((entryIds || []).filter(Boolean))];
   if (!ids.length) return true;
-  const stateEntries = (typeof State !== 'undefined' && Array.isArray(State.entries)
-    ? State.entries
+  const stateEntries = (typeof entryState !== 'undefined' && Array.isArray(entryState.entries)
+    ? entryState.entries
     : []) as TidocEntry[];
   const entryMap = new Map(stateEntries.map((e) => [e.id, e]));
   const loaded = await Promise.all(
@@ -476,7 +476,7 @@ export async function confirmAndWithdrawBeforeBatchLeave(
   }
 
   const hasLockedAdmin = isAdmin() && leavingShared.some(({ entry }) => entry?.hub?.review_state === 'locked');
-  const batches = (State.batches || []) as TidocBatch[];
+  const batches = (typeof batchState !== 'undefined' ? batchState.batches || [] : []) as TidocBatch[];
   const targetBatch = batches.find((batch) => batch.id === nextBatchId);
   const targetShared = !!(targetBatch && batchInfo(targetBatch));
   const actionLabel = options.actionLabel || (targetBatch ? `移到「${targetBatch.name}」` : '移出当前批次');

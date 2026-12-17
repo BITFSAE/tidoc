@@ -1,9 +1,8 @@
 import { replaceSelection, removeFromSelection } from './selection';
 import { Api, type ApiError, type EntryFieldValue } from '../api';
 import type { ModalApi } from '../adapter/types';
-import type { PaymentAiProgressHandle } from '../payment/types';
 import { profileState, entryState, selectionState, batchState, preferenceState } from './state';
-import { el, toast, taskProgress, fmtMoney } from './common';
+import { el, toast, fmtMoney } from './common';
 import { actualBatchId, refreshEntries } from './filters';
 import {
   isEntryReimbursed,
@@ -18,7 +17,7 @@ import { addSelectionToBatch, tagSelectionFlow } from './batches';
 import { modal, confirmDialog, mkBtn } from './modal';
 import { openSettings } from './settings';
 import { openEntryDetail } from './detail';
-import { materialInfosForPaths, addMaterialInfosToEntry } from './drop';
+import { pickAndAddAttachmentsToEntry } from './drop';
 import { doExport, openPrintDialog } from './export';
 import { openOcrDialog } from './ocr';
 import { HubUI } from '../hub-ui';
@@ -190,39 +189,7 @@ export async function quickAddAttachment(entryId: string, type: string): Promise
     toast('已报销锁定，如需补充材料请先撤回已报销', 'err');
     return;
   }
-  let progress: ReturnType<typeof taskProgress> | null = null;
-  try {
-    const res = await Api.pickFiles(type === 'payment_screenshot' || type === 'physical_image');
-    const paths = res.paths || [];
-    if (!paths.length) return;
-    progress = taskProgress(type === 'payment_screenshot'
-      ? (preferenceState.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
-      : '正在校验并添加材料…');
-    if (type === 'payment_screenshot') {
-      const activeProgress = progress;
-      const aiProgress: PaymentAiProgressHandle = {
-        update: (next) => activeProgress.update(next),
-        fraction: (done, total) => activeProgress.fraction(done, total),
-        cancelable: (onCancel) => activeProgress.cancelable(onCancel ?? undefined),
-        close: () => activeProgress.close(),
-      };
-      const infos = (await materialInfosForPaths(paths, aiProgress)).map((info) => ({ ...info, type }));
-      activeProgress.update('正在添加截图并处理实付金额…');
-      const result = await addMaterialInfosToEntry(entryId, infos);
-      await syncEntryAfterChange(entryId, { affectsStatus: true });
-      toast(result.message || '材料已添加', 'ok');
-    } else {
-      let added = 0;
-      for (const p of paths) if (await addAttachmentWithInspectionConfirmation(entryId, p, type)) added++;
-      if (!added) return;
-      await syncEntryAfterChange(entryId, { affectsStatus: true });
-      toast('材料已添加', 'ok');
-    }
-  } catch (err) {
-    toast(asErrorMessage(err), 'err');
-  } finally {
-    progress?.close();
-  }
+  await pickAndAddAttachmentsToEntry(entryId, type, () => syncEntryAfterChange(entryId, { affectsStatus: true }));
 }
 
 export async function onlineVerificationFlow(entryId: string): Promise<void> {
@@ -532,7 +499,6 @@ export function askUseInvoiceTotal(total: string | number, alreadyDefault: boole
     };
     const body = el('div', 'hint') as HTMLElement;
     const mounted = mountVue(body, UseInvoiceTotalModal);
-    if (!mounted) body.textContent = '付款截图已添加。';
     m = modal({
       title: '实付金额',
       body,

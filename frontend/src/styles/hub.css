@@ -83,7 +83,7 @@
 .hub-member-table td:first-child { min-width: 100px; }
 .hub-member-table td:last-child { white-space: nowrap; }
 .hub-member-table small { display: block; color: var(--ink-soft); margin-top: 3px; }
-.hub-member-table select { width: 100%; min-width: 200px; max-width: 480px; }
+.hub-member-table .select-field { width: 100%; min-width: 200px; max-width: 480px; }
 .hub-member-code { user-select: text; font-size: 18px; overflow-wrap: anywhere; }
 .hub-admin-list { display: flex; flex-direction: column; gap: 6px; }
 .hub-admin-row {
@@ -94,7 +94,7 @@
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
 }
 .hub-member-filters input[type="search"] { flex: 1 1 180px; min-width: 140px; }
-.hub-member-filters select { flex: 0 0 auto; min-width: 96px; }
+.hub-member-filters .select-field { flex: 0 0 auto; min-width: 96px; }
 .hub-member-row { align-items: flex-start; padding: 7px 10px; }
 .hub-member-row.is-disabled { opacity: .82; }
 .hub-member-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 auto; }
@@ -113,7 +113,7 @@
 @media (max-width: 760px) {
   .hub-member-filters { gap: 6px; }
   .hub-member-filters input[type="search"] { flex: 1 1 100%; }
-  .hub-member-filters select { flex: 1 1 0; }
+  .hub-member-filters .select-field { flex: 1 1 0; }
 }
 .hub-settings-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
 .hub-review-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

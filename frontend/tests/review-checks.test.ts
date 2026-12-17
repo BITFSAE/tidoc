@@ -4,7 +4,14 @@ import { reactive } from 'vue';
 import App from '@/App.vue';
 import CheckLines from '@/entries/CheckLines.vue';
 import SelectionBar from '@/workspace/SelectionBar.vue';
-import { State } from '@/workspace/state';
+import TopBar from '@/workspace/TopBar.vue';
+import {
+  entryState,
+  filterState,
+  preferenceState,
+  selectionState,
+  updateState,
+} from '@/workspace/state';
 import {
   flush,
   makeBatch,
@@ -19,12 +26,22 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
   beforeEach(() => {
     resetDom();
     resetWorkspaceState();
+    updateState.updateStatus = null;
+    updateState.coreUpdateRuntime = null;
+    updateState.ocrStatus = null;
+    preferenceState.verificationAutoCaptcha = true;
+    preferenceState.verificationAutoSupported = false;
     resetBridge();
   });
 
   afterEach(() => {
     resetDom();
     resetWorkspaceState();
+    updateState.updateStatus = null;
+    updateState.coreUpdateRuntime = null;
+    updateState.ocrStatus = null;
+    preferenceState.verificationAutoCaptcha = true;
+    preferenceState.verificationAutoSupported = false;
   });
 
   it('CheckLines 支持单条核对、撤销核对与全部标为已核对，且已报销条目为只读', async () => {
@@ -114,10 +131,10 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
       }),
     });
 
-    State.quickView = 'warning';
-    State.checkCategoryCounts = { '': 3, amount: 2, buyer: 1, reviewed: 1 };
-    State.entries = initialEntries;
-    State.invoiceRecognitionNotice = { version: '2026.03', dismissed: false };
+    filterState.quickView = 'warning';
+    filterState.checkCategoryCounts = { '': 3, amount: 2, buyer: 1, reviewed: 1 };
+    entryState.entries = initialEntries;
+    entryState.invoiceRecognitionNotice = { version: '2026.03', dismissed: false };
 
     const { host } = mountComponent(App, {}, document.getElementById('app') as HTMLElement);
 
@@ -129,11 +146,11 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
     // 点击“金额”提醒类别触发视图切换与重新查询
     (host.querySelector('[data-check-category="amount"]') as HTMLButtonElement).click();
     await flush(5);
-    assert.equal(State.checkCategory, 'amount');
+    assert.equal(filterState.checkCategory, 'amount');
     assert.equal(bridge.callsFor('list_entries').length, 1);
 
     // 核对完当前类别最后一条后，即使数量为 0 也应保留当前已选类别按钮
-    State.checkCategoryCounts = { '': 1, amount: 0, buyer: 1, reviewed: 2 };
+    filterState.checkCategoryCounts = { '': 1, amount: 0, buyer: 1, reviewed: 2 };
     await flush();
     const amountBtn = host.querySelector('[data-check-category="amount"]') as HTMLButtonElement;
     assert.ok(amountBtn);
@@ -154,32 +171,91 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
     );
   });
 
-  it('SelectionBar 随 State.selected 与识别提醒视图响应式更新', async () => {
-    State.entries = [makeEntry({ id: 'e1' }), makeEntry({ id: 'e2' })];
+  it('SelectionBar 随 selectionState、识别提醒视图与云识别/查验状态响应式更新', async () => {
+    entryState.entries = [makeEntry({ id: 'e1' }), makeEntry({ id: 'e2' })];
 
     const { host } = mountComponent(SelectionBar);
 
     assert.equal(host.querySelector('#selCount')?.textContent, '选择条目');
     assert.equal((host.querySelector('#batchExportBtn') as HTMLButtonElement).disabled, true);
     assert.equal((host.querySelector('#batchReviewBtn') as HTMLElement).classList.contains('hidden'), true);
+    assert.equal((host.querySelector('#batchOcrBtn') as HTMLElement).classList.contains('hidden'), true);
+    assert.equal((host.querySelector('#batchVerificationBtn') as HTMLElement).classList.contains('hidden'), true);
 
-    State.selected.add('e1');
-    State.selected.add('e-outside');
+    selectionState.selected.add('e1');
+    selectionState.selected.add('e-outside');
     await flush();
     assert.equal(host.querySelector('#selCount')?.textContent, '已选 2（筛选外 1）');
     assert.equal((host.querySelector('#batchExportBtn') as HTMLButtonElement).disabled, false);
 
-    State.selected.add('e2');
+    selectionState.selected.add('e2');
     await flush();
     assert.equal(host.querySelector('#selectAllBtn span')?.textContent, '取消全选');
 
-    State.quickView = 'warning';
-    State.checkCategory = '';
+    filterState.quickView = 'warning';
+    filterState.checkCategory = '';
     await flush();
     assert.equal((host.querySelector('#batchReviewBtn') as HTMLElement).classList.contains('hidden'), false);
 
-    State.checkCategory = 'reviewed';
+    filterState.checkCategory = 'reviewed';
     await flush();
     assert.equal((host.querySelector('#batchReviewBtn') as HTMLElement).classList.contains('hidden'), true);
+
+    updateState.ocrStatus = { available: true, credentials_configured: false };
+    await flush();
+    assert.equal((host.querySelector('#batchOcrBtn') as HTMLElement).classList.contains('hidden'), false);
+
+    updateState.ocrStatus = { available: false, credentials_configured: false };
+    preferenceState.paymentAiAvailable = true;
+    await flush();
+    assert.equal((host.querySelector('#batchOcrBtn') as HTMLElement).classList.contains('hidden'), false);
+
+    preferenceState.verificationAutoCaptcha = true;
+    preferenceState.verificationAutoSupported = true;
+    await flush();
+    assert.equal((host.querySelector('#batchVerificationBtn') as HTMLElement).classList.contains('hidden'), false);
+
+    preferenceState.verificationAutoCaptcha = false;
+    await flush();
+    assert.equal((host.querySelector('#batchVerificationBtn') as HTMLElement).classList.contains('hidden'), true);
+  });
+
+  it('TopBar 随 updateState 响应式更新设置徽标与核心更新按钮', async () => {
+    const { host } = mountComponent(TopBar);
+
+    const updateBtn = host.querySelector('#updateActionBtn') as HTMLButtonElement;
+    const settingsBtn = host.querySelector('#settingsBtn') as HTMLButtonElement;
+    assert.equal(updateBtn.classList.contains('hidden'), true);
+    assert.equal(settingsBtn.classList.contains('has-update'), false);
+    assert.equal(settingsBtn.title, '设置');
+
+    updateState.updateStatus = {
+      updates: [
+        { component: 'core', available: true, latest_version: '2.1.0' },
+        { component: 'print', available: true, latest_version: '1.2.0' },
+      ],
+    };
+    await flush();
+    assert.equal(updateBtn.classList.contains('hidden'), false);
+    assert.equal(updateBtn.getAttribute('aria-label'), '下载 v2.1.0 更新');
+    assert.equal(settingsBtn.classList.contains('has-update'), true);
+    assert.equal(settingsBtn.title, '设置 · 1 项组件更新');
+
+    updateState.coreUpdateRuntime = {
+      state: 'downloading',
+      stage: 'download',
+      version: '2.1.0',
+      downloaded_bytes: 50,
+      total_bytes: 100,
+      progress: 0.5,
+    };
+    await flush();
+    assert.equal(updateBtn.classList.contains('downloading'), true);
+    assert.equal(updateBtn.querySelector('[data-update-percent]')?.textContent, '50%');
+
+    updateState.coreUpdateRuntime = { state: 'ready', stage: 'ready', version: '2.1.0' };
+    await flush();
+    assert.equal(updateBtn.classList.contains('ready'), true);
+    assert.equal(updateBtn.getAttribute('aria-label'), '重启并更新到 v2.1.0');
   });
 });

@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
-import { State, applyOcrUiVisibility, toast } from '../app';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
+import { toast } from '../workspace/common';
+import { preferenceState } from '../workspace/state';
 import {
   PAYMENT_AI_PRESETS,
   buildCostText,
@@ -61,7 +64,12 @@ watch(
   },
 );
 
-const presetEntries = Object.entries(PAYMENT_AI_PRESETS);
+const providerOptions: readonly SelectOptionItem[] = Object.entries(PAYMENT_AI_PRESETS).map(
+  ([value, preset]) => ({
+    value,
+    label: preset.label || '其他兼容服务',
+  }),
+);
 const isCustom = computed(() => cfg.value.provider === 'custom');
 const keyLinkHidden = computed(() => !PAYMENT_AI_PRESETS[cfg.value.provider]?.keyUrl);
 const keyStatusText = computed(() => (
@@ -120,9 +128,8 @@ async function save(
     cfg.value = next;
     saved = true;
     apiKeyInput.value = '';
-    State.paymentAiEnabled = Boolean(next.enabled && next.available);
-    State.paymentAiAvailable = Boolean(next.available);
-    applyOcrUiVisibility();
+    preferenceState.paymentAiEnabled = Boolean(next.enabled && next.available);
+    preferenceState.paymentAiAvailable = Boolean(next.available);
     const note = wasEnabled && !next.enabled && !('enabled' in changes) ? '，自动识别已关闭' : '';
     if (done) toast(done + note, 'ok');
   } catch (error) {
@@ -136,8 +143,7 @@ async function save(
   }
 }
 
-function onProviderChange(event: Event): void {
-  const selected = (event.target as HTMLSelectElement).value;
+function onProviderChange(selected: string): void {
   form.provider = selected;
   const preset = selected === 'custom'
     ? { base_url: cfg.value.custom_base_url || '', model: cfg.value.custom_model || '' }
@@ -222,19 +228,16 @@ function onAdvancedToggle(event: Event): void {
       <span>每个服务商的 Key 分开保存，切换后自动换用</span>
     </label>
     <div class="settings-row-control">
-      <select
+      <SelectField
         id="paymentAiProvider"
+        v-model="form.provider"
         class="settings-select"
         data-ai-provider
-        :value="form.provider"
+        :options="providerOptions"
+        aria-label="服务商"
+        block
         @change="onProviderChange"
-      >
-        <option
-          v-for="[value, preset] in presetEntries"
-          :key="value"
-          :value="value"
-        >{{ preset.label || '其他兼容服务' }}</option>
-      </select>
+      />
     </div>
   </div>
   <div class="settings-row">

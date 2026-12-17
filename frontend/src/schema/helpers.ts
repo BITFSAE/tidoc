@@ -55,11 +55,17 @@ export function validateNumericValue(field: SchemaField, rawValue: unknown): str
   return '';
 }
 
+export type SchemaControlElement =
+  | HTMLInputElement
+  | HTMLSelectElement
+  | HTMLTextAreaElement
+  | HTMLButtonElement;
+
 export function collectFieldValues(
   fields: SchemaField[],
   state: Record<string, unknown>,
   hiddenMap: Record<string, boolean>,
-  controls?: Map<string, HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>,
+  controls?: Map<string, SchemaControlElement>,
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const field of fields) {
@@ -82,8 +88,16 @@ export function collectFieldValues(
         const val = state[field.id];
         result[field.id] = Array.isArray(val) ? [...val] : [];
       }
+    } else if (field.type === 'select') {
+      const val = state[field.id];
+      result[field.id] = val === '' || val == null ? null : String(val);
     } else {
-      const val = control ? control.value : state[field.id];
+      const val =
+        control instanceof HTMLInputElement ||
+        control instanceof HTMLSelectElement ||
+        control instanceof HTMLTextAreaElement
+          ? control.value
+          : state[field.id];
       result[field.id] = val === '' || val == null ? null : String(val);
     }
   }

@@ -1,14 +1,24 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
+import { updateState } from './state';
 import { DOCS_SITE_URL, toast, toggleTheme } from './common';
-import { handleTopbarUpdateAction } from './startup';
+import { coreUpdateActionView, handleTopbarUpdateAction, settingsUpdateCount } from './startup';
 import { openNewEntry } from './create';
 import { openBatchImport } from './import';
 import { doImport } from './export';
 import { openSettings } from './settings';
 
 const repository = 'https://github.com/totok22/tidoc';
+const hubConnected = computed(() => (
+  typeof HubUI !== 'undefined' && typeof HubUI.isConnected === 'function' && HubUI.isConnected()
+));
+const updateAction = computed(() => coreUpdateActionView(updateState.coreUpdateRuntime, updateState.updateStatus));
+const componentUpdateCount = computed(() => settingsUpdateCount(updateState.updateStatus));
+const settingsTitle = computed(() => (
+  componentUpdateCount.value ? `设置 · ${componentUpdateCount.value} 项组件更新` : '设置'
+));
 function openLink(url: string) {
   Api.openExternalUrl(url).catch((error: Error) => toast(error.message, 'err'));
 }
@@ -41,7 +51,7 @@ function openLink(url: string) {
       </span>
     </div>
     <div class="topbar-actions">
-      <button id="hubBtn" @click="HubUI.openWorkspace()" class="btn ghost icon-text" :class="{ hidden: !HubUI.isConnected() }" title="加入或查看共享批次">
+      <button id="hubBtn" @click="HubUI.openWorkspace()" class="btn ghost icon-text" :class="{ hidden: !hubConnected }" title="加入或查看共享批次">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="M12 12v5m0-5-2 2m2-2 2 2"/></svg>
         <span>共享批次</span>
       </button>
@@ -56,12 +66,31 @@ function openLink(url: string) {
       <button id="docsBtn" @click="openLink(DOCS_SITE_URL)" class="btn ghost icon-only" title="打开使用文档（tidoc.bitfsae.com）" aria-label="打开使用文档">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
       </button>
-      <button id="updateActionBtn" @click="handleTopbarUpdateAction()" class="btn ghost update-action hidden" title="下载更新" aria-label="下载更新">
+      <button
+        id="updateActionBtn"
+        @click="handleTopbarUpdateAction()"
+        class="btn ghost update-action"
+        :class="{
+          hidden: !updateAction.visible,
+          downloading: updateAction.state === 'downloading',
+          ready: updateAction.state === 'ready',
+          failed: updateAction.state === 'failed',
+          installing: updateAction.state === 'installing',
+        }"
+        :title="updateAction.label"
+        :aria-label="updateAction.label"
+      >
         <svg class="update-action-download" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
         <svg class="update-action-restart" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
-        <span data-update-percent></span>
+        <span data-update-percent>{{ updateAction.percentText }}</span>
       </button>
-      <button id="settingsBtn" @click="openSettings()" class="btn ghost icon-only" title="设置">
+      <button
+        id="settingsBtn"
+        @click="openSettings()"
+        class="btn ghost icon-only"
+        :class="{ 'has-update': componentUpdateCount > 0 }"
+        :title="settingsTitle"
+      >
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         <span class="update-notice-dot" aria-hidden="true"></span>
       </button>

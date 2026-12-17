@@ -1,6 +1,6 @@
-import type { CloseMenuOptions } from '../primitives';
-import { createMenuRenderer } from './renderer';
-import type { SelectMenuSession, SelectOptionItem } from './types';
+import { h, render } from 'vue';
+import SelectMenu from './SelectMenu.vue';
+import type { CloseMenuOptions, MenuPhase, SelectMenuSession, SelectOptionItem } from './types';
 
 export const SELECT_MENU_Z = 400;
 const WIDTH_CAP = 420;
@@ -10,6 +10,16 @@ const GAP = 6;
 
 const clampValue = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 
+interface MenuViewState {
+  open: boolean;
+  phase: MenuPhase;
+  ariaLabel: string;
+  options: readonly SelectOptionItem[];
+  selectedValue: string;
+  activeIndex: number;
+  dropUp: boolean;
+}
+
 let activeSession: SelectMenuSession | null = null;
 let activeOptions: readonly SelectOptionItem[] = [];
 let activeIndex = -1;
@@ -17,16 +27,61 @@ let prefix = '';
 let prefixTimer = 0;
 let openFrameId = 0;
 let measureCanvas: HTMLCanvasElement | null = null;
+let menuHost: HTMLDivElement | null = null;
+let menuNode: HTMLDivElement | null = null;
 
-const menuRenderer = createMenuRenderer({
-  onSelectIndex: (index) => commit(index),
-  onHoverIndex: (index) => {
-    if (activeSession) highlight(index);
-  },
-});
+const menuState: MenuViewState = {
+  open: false,
+  phase: '',
+  ariaLabel: '选项',
+  options: [],
+  selectedValue: '',
+  activeIndex: -1,
+  dropUp: false,
+};
+
+function renderMenu(): HTMLDivElement {
+  if (!menuHost || !menuNode?.isConnected) {
+    if (menuHost) render(null, menuHost);
+    menuHost = document.createElement('div');
+    menuNode = null;
+  }
+  render(
+    h(SelectMenu, {
+      ...menuState,
+      onSelectIndex: (index: number) => commit(index),
+      onHoverIndex: (index: number) => {
+        if (activeSession) highlight(index);
+      },
+      onMenuNode: (node: HTMLDivElement | null) => {
+        menuNode = node;
+      },
+    }),
+    menuHost,
+  );
+  if (!menuNode) {
+    render(null, menuHost);
+    menuHost = null;
+    throw new Error('SelectMenu failed to mount');
+  }
+  return menuNode;
+}
 
 function menuEl(): HTMLDivElement {
-  return menuRenderer.ensureNode();
+  if (menuNode && menuNode.isConnected) return menuNode;
+  return renderMenu();
+}
+
+function updateMenu(patch: Partial<MenuViewState>): HTMLDivElement {
+  let changed = !menuNode?.isConnected;
+  for (const key of Object.keys(patch) as (keyof MenuViewState)[]) {
+    if (patch[key] !== menuState[key]) {
+      (menuState as Record<keyof MenuViewState, unknown>)[key] = patch[key];
+      changed = true;
+    }
+  }
+  if (!changed && menuNode) return menuNode;
+  return renderMenu();
 }
 
 function textWidth(text: string): number {
@@ -124,7 +179,7 @@ export function openMenuSession(session: SelectMenuSession, fromIndex?: number):
   activeOptions = options;
   activeIndex = initialIndex;
 
-  const node = menuRenderer.update({
+  const node = updateMenu({
     open: true,
     phase: 'entering',
     dropUp: false,
@@ -136,7 +191,7 @@ export function openMenuSession(session: SelectMenuSession, fromIndex?: number):
 
   const dropUp = positionMenu(session, options, node);
   if (dropUp) {
-    menuRenderer.update({ dropUp: true });
+    updateMenu({ dropUp: true });
   }
 
   const items = [...node.querySelectorAll<HTMLElement>('.select-menu-option')];
@@ -154,7 +209,7 @@ export function openMenuSession(session: SelectMenuSession, fromIndex?: number):
   openFrameId = requestAnimationFrame(() => {
     openFrameId = 0;
     if (activeSession === session && !node.hidden) {
-      menuRenderer.update({ phase: 'open' });
+      updateMenu({ phase: 'open' });
     }
   });
 
@@ -184,7 +239,7 @@ export function closeMenu({ restoreFocus = false }: CloseMenuOptions = {}): void
   activeOptions = [];
   activeIndex = -1;
 
-  menuRenderer.update({
+  updateMenu({
     open: false,
     phase: '',
     dropUp: false,
@@ -213,7 +268,7 @@ export function highlight(index: number, { scroll = false }: { scroll?: boolean 
   if (activeOptions[next]?.disabled) return;
   if (activeIndex !== next) {
     activeIndex = next;
-    menuRenderer.update({ activeIndex: next });
+    updateMenu({ activeIndex: next });
   }
   if (scroll && typeof items[next].scrollIntoView === 'function') {
     items[next].scrollIntoView({ block: 'nearest' });
@@ -300,7 +355,7 @@ export function handleTriggerKeydown(event: KeyboardEvent, session: SelectMenuSe
       break;
   }
 
-  // 原生 select 的「输入首字母跳转」不能退化
+  // 输入首字母跳转
   if (open && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault();
     window.clearTimeout(prefixTimer);
@@ -338,14 +393,14 @@ export function refreshOpenSession(session: SelectMenuSession): void {
   }
   activeOptions = options;
   activeIndex = nextIndex;
-  const node = menuRenderer.update({
+  const node = updateMenu({
     options,
     selectedValue,
     ariaLabel: session.getAriaLabel() || '选项',
     activeIndex: nextIndex,
   });
   const dropUp = positionMenu(session, options, node);
-  menuRenderer.update({ dropUp });
+  updateMenu({ dropUp });
   const items = [...node.querySelectorAll<HTMLElement>('.select-menu-option')];
   session.onMenuStateChange({
     expanded: true,
@@ -354,22 +409,15 @@ export function refreshOpenSession(session: SelectMenuSession): void {
   });
 }
 
-export function repositionOpenMenu(): void {
-  if (!activeSession) return;
-  if (!activeSession.isActive()) {
-    closeMenu();
-    return;
-  }
-  const node = menuEl();
-  const dropUp = positionMenu(activeSession, activeOptions, node);
-  menuRenderer.update({ dropUp });
-}
-
 export function closeIfSessionActive(session: SelectMenuSession, options?: CloseMenuOptions): void {
   if (activeSession === session) closeMenu(options);
 }
 
 export function disposeMenuIfIdle(): void {
   if (activeSession && !activeSession.isActive()) closeMenu();
-  if (!activeSession) menuRenderer.dispose();
+  if (!activeSession && menuHost) {
+    render(null, menuHost);
+    menuHost = null;
+    menuNode = null;
+  }
 }

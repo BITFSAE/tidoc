@@ -46,7 +46,6 @@
   color: var(--ink-soft); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap;
 }
 .settings-row-controls { display: flex; flex: 0 0 auto; gap: 7px; }
-.settings-select { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-raised); font-size: 13px; }
 /* 设置页桌面级拨动开关：沿用原生 checkbox，Windows / macOS 观感统一，状态本身可读。 */
 .switch-line { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink); white-space: nowrap; cursor: pointer; }
 .switch-line input[type="checkbox"] {

@@ -32,12 +32,24 @@ const ctx = createTsSandbox({
   confirm: () => true,
   esc: (value) => String(value),
   uiIcon: () => '<svg></svg>',
-  State: {
-    batches: [{id: 'batch', name: '采购'}],
+  profileState: {
     profiles: [],
+    currentProfileId: null,
+    scheme: null,
+  },
+  filterState: {
+    reviewFilter: '',
+    quickView: 'all',
+  },
+  entryState: {
+    entries: [],
+  },
+  batchState: {
+    batches: [{id: 'batch', name: '采购'}],
     batchFilter: 'batch',
     currentBatch: null,
-    entries: [],
+    hubScopeBatchId: '',
+    hubScopeEntries: null,
   },
   toast: (message) => notices.push(message),
   taskProgress: () => ({close() {}}),
@@ -129,6 +141,19 @@ const setValue = (node, value) => {
   node.dispatchEvent(new context.Event('input', { bubbles: true }));
   node.dispatchEvent(new context.Event('change', { bubbles: true }));
 };
+const selectValue = async (node, value) => {
+  const trigger = node?.classList?.contains('select-trigger')
+    ? node
+    : node?.querySelector?.('.select-trigger');
+  assert.ok(trigger, 'SelectField trigger should exist');
+  trigger.click();
+  await flush();
+  const options = [...doc.querySelectorAll('#selectMenu .select-menu-option')];
+  const target = options.find((opt) => decodeURIComponent(opt.dataset.value || '') === value);
+  assert.ok(target, `SelectField option "${value}" should exist`);
+  target.click();
+  await flush();
+};
 const setChecked = (node, checked) => {
   if (!!node.checked !== !!checked) node.click();
 };
@@ -181,9 +206,9 @@ assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /待�
 
 def test_batch_leave_retry_keeps_completed_withdrawals_and_reports_partial_failure():
     run_hub(r"""
-context.State.entries = ['a', 'b'].map(id => ({id, seller: id, batches: [{id: 'source'}],
+context.entryState.entries = ['a', 'b'].map(id => ({id, seller: id, batches: [{id: 'source'}],
   hub: {remote_entry_id: 'remote-' + id, space_id: 'old', server_url: 'http://local.test', review_state: 'submitted'}}));
-context.State.batches.push({id: 'target', name: '下一批'});
+context.batchState.batches.push({id: 'target', name: '下一批'});
 links = {target: {space_id: 'next', server_url: 'http://local.test', user_id: 'member'}};
 await run('HubUI.refreshState()');
 let fail = true;
@@ -252,9 +277,9 @@ def test_moving_to_shared_destination_syncs_only_after_move_and_honors_opt_out()
   toast = () => {};
   loadBatches = async () => {};
   refreshEntries = async () => {};
-  State.batchFilter = 'local';
+  batchState.batchFilter = 'local';
   focusBatch = async () => {};
-  State.batches = [{id:'local', name:'本地待办'}, {id:'shared', name:'团队待办', shared_batch:{space_id:'s'}}];
+  batchState.batches = [{id:'local', name:'本地待办'}, {id:'shared', name:'团队待办', shared_batch:{space_id:'s'}}];
   HubUI = {
     batchInfo: b => b?.shared_batch,
     canSyncBatch: b => b?.id === 'shared',
@@ -329,7 +354,7 @@ assert.equal(notices.length, 0);
 def test_personal_login_uses_existing_account_and_honors_receive_choice():
     run_hub(r"""
 settings = {connected: false, default_url: 'http://local.test'};
-context.State.profiles = [{name: '示例成员'}];
+context.profileState.profiles = [{name: '示例成员'}];
 context.Api.hubLogin = async (...args) => {
   calls.push(['login', ...args]);
   settings = {connected: true, server_url: args[0], user_id: 'fixed-member', name: args[1],
@@ -369,8 +394,7 @@ assert.match(dialog.body.innerHTML, /查看、补材料和接收审核意见/);
 await dialog.footer[1].onclick();
 assert.equal(calls.filter(item => item[0] === 'initialize').length, 1);
 assert.match(notices[0], /同名账号/);
-setValue(dialog.body.querySelector('[data-member-profile="profile"]'), 'existing');
-await flush();
+await selectValue(dialog.body.querySelector('[data-member-profile="profile"]'), 'existing');
 await dialog.footer[1].onclick();
 const apply = calls.find(item => item[0] === 'initialize' && item[1]);
 assert.equal(apply[2].profile, 'existing');
@@ -445,13 +469,13 @@ globalThis.HubUI = {
 };
 showContextMenu = node => {menu = node;};
 closeEntryMenu = () => {};
-State.selected = new Set(['unrelated']);
-State.entries = [{id:'filtered-visible'}];
+selectionState.selected = new Set(['unrelated']);
+entryState.entries = [{id:'filtered-visible'}];
 (async () => {
   openBatchMenu(0, 0, {id:'clicked', name:'采购'});
   await [...menu.children].find(node => node.innerHTML.includes('共享此批次')).onclick();
   assert.equal(sharedBatch, 'clicked');
-  assert.deepEqual([...State.selected], ['unrelated']);
+  assert.deepEqual([...selectionState.selected], ['unrelated']);
   shared = {space_id:'nov'};
   openBatchMenu(0, 0, {id:'clicked', name:'采购'});
   await [...menu.children].find(node => node.innerHTML.includes('立即同步')).onclick();
@@ -589,8 +613,7 @@ await dialog.footer[1].onclick();
 assert.equal(calls.some(c => c[0] === 'rosterApply'), false);
 assert.match(notices.at(-1), /请先处理/);
 
-setValue(dialog.body.querySelector('[data-roster-user="u1"]'), 'bind:p1');
-await flush();
+await selectValue(dialog.body.querySelector('[data-roster-user="u1"]'), 'bind:p1');
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['rosterApply', {u1: 'bind:p1', u2: 'create'}, 'pv-1']));
 assert.equal(dialog.closed, true);
@@ -611,8 +634,12 @@ context.Api.hubInitializeMembers = async (apply, choices) => {
 };
 await run('HubUI.openMemberSetup()');
 assert.match(dialog.body.innerHTML, /hub-conflict-hint/);
-assert.match(dialog.body.innerHTML, /value="unbind"/);
-setValue(dialog.body.querySelector('[data-member-profile="p1"]'), 'unbind');
+const setupTrigger = dialog.body.querySelector('[data-member-profile="p1"] .select-trigger');
+setupTrigger.click();
+await flush();
+const unbindOpt = doc.querySelector('#selectMenu .select-menu-option[data-value="unbind"]');
+assert.ok(unbindOpt);
+unbindOpt.click();
 await flush();
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['initMembers', {p1: 'unbind'}]));
@@ -625,8 +652,7 @@ context.Api.hubUpdateUser = async (uid, fields) => {
 run(`HubUI.openEditUserDialog({id: 'u2', name: '赵敏', reviewer: '队长', role: 'member'})`);
 const roleSel = dialog.body.querySelector('#hubEditUserRole');
 const warnEl = dialog.body.querySelector('#hubRoleChangeWarn');
-setValue(roleSel, 'admin');
-await flush();
+await selectValue(roleSel, 'admin');
 assert.equal(warnEl.classList.contains('hidden'), true);
 setValue(dialog.body.querySelector('#hubEditUserName'), '赵敏改');
 setValue(dialog.body.querySelector('#hubEditUserReviewer'), '新队长');
@@ -638,8 +664,7 @@ assert.match(notices.at(-1), /已保存「赵敏改」/);
 run(`HubUI.openEditUserDialog({id: 'u3', name: '张无忌', reviewer: '', role: 'admin'})`);
 const demoteSel = dialog.body.querySelector('#hubEditUserRole');
 const demoteWarn = dialog.body.querySelector('#hubRoleChangeWarn');
-setValue(demoteSel, 'member');
-await flush();
+await selectValue(demoteSel, 'member');
 assert.equal(demoteWarn.classList.contains('hidden'), false);
 setValue(dialog.body.querySelector('#hubEditUserName'), '张无忌');
 await flush();
@@ -688,7 +713,7 @@ assert.match(barEl.innerHTML, /已审核 4/);
 let activeFilter = '';
 context.setHubReviewFilter = (val) => {
   calls.push(['setHubFilter', val]);
-  context.State.reviewFilter = activeFilter = val;
+  context.filterState.reviewFilter = activeFilter = val;
 };
 const filterSelectEl = el('select');
 Object.defineProperty(filterSelectEl, 'value', {
@@ -714,9 +739,9 @@ assert.match(barEl.innerHTML, /data-hub-updated(?:="")?\s+aria-pressed="true"[^>
 barEl.querySelector('[data-hub-updated]').click();
 assert.deepEqual(calls.at(-1), ['setHubFilter', '']);
 
-// When State.hubScopeEntries is populated for the active batch, sync bar counts follow the filtered scope.
-context.State.hubScopeBatchId = 'batch';
-context.State.hubScopeEntries = [
+// When batchState.hubScopeEntries is populated for the active batch, sync bar counts follow the filtered scope.
+context.batchState.hubScopeBatchId = 'batch';
+context.batchState.hubScopeEntries = [
   {id: 's1', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', review_state: 'submitted'}},
   {id: 's2', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', space_id: 'nov', review_state: 'needs_fix'}},
   {id: 's3', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', space_id: 'other-space', review_state: 'needs_fix'}},
@@ -729,8 +754,8 @@ assert.match(barEl.innerHTML, /待审核 1/);
 assert.match(barEl.innerHTML, /已审核 1/);
 assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>\s*待修改 1\s*</);
 assert.doesNotMatch(barEl.innerHTML, /data-hub-updated/);
-context.State.hubScopeBatchId = '';
-context.State.hubScopeEntries = null;
+context.batchState.hubScopeBatchId = '';
+context.batchState.hubScopeEntries = null;
 
 // openReviewDialog handles review_unconfirmed with same submissionId and avoids double refresh.
 let reviewAttempts = 0;
@@ -747,16 +772,21 @@ context.Api.hubReviewEntry = async (_eid, _st, _note, _push, subId) => {
 };
 context.__onDoneCalls = 0;
 await run(`HubUI.openReviewDialog({id:'e1', hub:{remote_entry_id:'r1', server_url:'http://local.test', review_state:'updated', review_note:''}}, {onDone: async () => { globalThis.__onDoneCalls++; }})`);
-assert.match(dialog.body.innerHTML, /审核通过并锁定/);
+const reviewTrigger = dialog.body.querySelector('#hubReviewState');
+reviewTrigger.click();
+await flush();
+assert.match(doc.querySelector('#selectMenu').innerHTML, /审核通过并锁定/);
+reviewTrigger.click();
+await flush();
 // Selecting needs_fix without reason is blocked before hitting API.
-setValue(dialog.body.querySelector('#hubReviewState'), 'needs_fix');
+await selectValue(dialog.body.querySelector('#hubReviewState'), 'needs_fix');
 setValue(dialog.body.querySelector('#hubReviewNote'), '   ');
 await flush();
 await dialog.footer[1].onclick();
 assert.equal(reviewAttempts, 0);
 assert.match(notices.at(-1), /退回原因/);
 // Selecting locked submits and handles review_unconfirmed with same submissionId.
-setValue(dialog.body.querySelector('#hubReviewState'), 'locked');
+await selectValue(dialog.body.querySelector('#hubReviewState'), 'locked');
 setValue(dialog.body.querySelector('#hubReviewNote'), '');
 await flush();
 const statusEl = dialog.body.querySelector('#hubReviewStatusMsg');
@@ -796,28 +826,28 @@ globalThis.HubUI = {
   isConnected: () => true,
   renderBatchBar() {},
 };
-State.batchFilter = 'batch-1';
-State.groupBy = 'profile';
-State.sortDir = 'asc';
-State.selected = new Set(['e1']);
-State.profileFilter = 'prof-1';
-State.keyword = '餐费';
-State.amountMin = '100';
-State.checkFilter = 'warning';
-State.tagFilter = '电控';
-State.notesFilter = 'yes';
-State.paymentCountFilter = 'none';
-State.quickView = 'incomplete';
+batchState.batchFilter = 'batch-1';
+filterState.groupBy = 'profile';
+filterState.sortDir = 'asc';
+selectionState.selected = new Set(['e1']);
+filterState.profileFilter = 'prof-1';
+filterState.keyword = '餐费';
+filterState.amountMin = '100';
+filterState.checkFilter = 'warning';
+filterState.tagFilter = '电控';
+filterState.notesFilter = 'yes';
+filterState.paymentCountFilter = 'none';
+filterState.quickView = 'incomplete';
 
 // Ordinary review filter keeps all other filters (combinable).
 setHubReviewFilter('updated');
-assert.equal(State.reviewFilter, 'updated');
+assert.equal(filterState.reviewFilter, 'updated');
 let filters = currentFilters();
 assert.equal(filters.hub_review_state, 'updated');
 assert.equal(filters.profile_id, 'prof-1');
 assert.equal(filters.keyword, '餐费');
 assert.equal(filters.batch_id, 'batch-1');
-assert.equal(State.quickView, 'incomplete');
+assert.equal(filterState.quickView, 'incomplete');
 assert.equal(hasAnyFilter(), true);
 
 // Clearing review filter restores all review states while preserving other active filters and batch.
@@ -835,18 +865,18 @@ assert.deepEqual(filters.tags, ['电控']);
 assert.equal(filters.has_notes, 'yes');
 assert.equal(filters.payment_count, 'none');
 assert.equal(filters.passenger_name, '张三');
-assert.equal(State.quickView, 'incomplete');
-assert.equal(State.groupBy, 'profile');
-assert.equal(State.sortDir, 'asc');
-assert.deepEqual([...State.selected], ['e1']);
+assert.equal(filterState.quickView, 'incomplete');
+assert.equal(filterState.groupBy, 'profile');
+assert.equal(filterState.sortDir, 'asc');
+assert.deepEqual([...selectionState.selected], ['e1']);
 assert.equal(railwayCleared, 0);
 
 // Direct locked filter & clearAllFilters reset (clearAllFilters DOES clear batchFilter).
 setHubReviewFilter('locked');
 assert.equal(currentFilters().hub_review_state, 'locked');
 clearAllFilters();
-assert.equal(State.reviewFilter, '');
-assert.equal(State.batchFilter, '');
+assert.equal(filterState.reviewFilter, '');
+assert.equal(batchState.batchFilter, '');
 assert.equal(currentFilters().hub_review_state, undefined);
 """)
 
@@ -873,11 +903,11 @@ links = {batch: {space_id: 'nov', space_name: '十一月'}};
 await run('HubUI.refreshState()');
 assert.equal(!run('HubUI.batchReviewAvailable()'), false);
 // 「未进批次」看板没有可审核的共享条目，隐藏按钮。
-context.State.batchFilter = 'unbatched';
+context.batchState.batchFilter = 'unbatched';
 await run('HubUI.refreshState()');
 assert.equal(!run('HubUI.batchReviewAvailable()'), true);
 // 回到共享批次继续核对单条快捷审核条件。
-context.State.batchFilter = 'batch';
+context.batchState.batchFilter = 'batch';
 await run('HubUI.refreshState()');
 assert.equal(!run('HubUI.batchReviewAvailable()'), false);
 const lockedEntry = {id: 'e2', seller: '商店B', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', review_state: 'locked'}};
@@ -959,8 +989,8 @@ const entries = [
   {id: 'e5', seller: '商家5', invoice_no: '005', hub: {remote_entry_id: 'r5', server_url: 'http://local.test', review_state: 'withdrawn'}},
   {id: 'e6', seller: '商家6', invoice_no: '006', hub: null},
 ];
-// e3 is outside current filtered State.entries to verify hidden-selected resolution.
-context.State.entries = entries.filter(e => e.id !== 'e3');
+// e3 is outside current filtered entryState.entries to verify hidden-selected resolution.
+context.entryState.entries = entries.filter(e => e.id !== 'e3');
 context.Api.getEntry = async (id) => entries.find(e => e.id === id) || null;
 
 // 1. Batch approve: partial success + conflict + review_unconfirmed, single refresh, retry only non-ok with reused submissionId.
@@ -1048,7 +1078,7 @@ assert.equal(seen[0].st, 'submitted');
 const bigEntries = ['b1','b2','b3','b4','b5'].map((id) => ({
   id, seller: id, hub: {remote_entry_id: 'r-' + id, server_url: 'http://local.test', review_state: 'submitted'},
 }));
-context.State.entries = bigEntries;
+context.entryState.entries = bigEntries;
 const resolvers = [];
 const dispatched = [];
 context.Api.hubReviewEntry = (eid) => {
@@ -1167,9 +1197,9 @@ links = {
 };
 await run('HubUI.refreshState()');
 
-// Member scope counts ignore other members' entries in State.hubScopeEntries.
-context.State.hubScopeBatchId = 'batch';
-context.State.hubScopeEntries = [
+// Member scope counts ignore other members' entries in batchState.hubScopeEntries.
+context.batchState.hubScopeBatchId = 'batch';
+context.batchState.hubScopeEntries = [
   {id: 'm_mine', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', owner_user_id: 'm1', review_state: 'needs_fix'}},
   {id: 'm_other', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', space_id: 'nov', owner_user_id: 'm2', review_state: 'needs_fix'}},
   {id: 'm_legacy', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', space_id: 'nov', owner_user_id: '', review_state: 'updated'}},
@@ -1247,7 +1277,7 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
     return {close() { opts.onClose?.(); }};
   };
   loadBatches = async () => {};
-  State.batches = [
+  batchState.batches = [
     {id: 'local', name: '本地待办', stats: {count: 2}},
     {id: 'shared', name: '团队待办', shared_batch: {space_id: 's1', space_name: '团队待办', state: 'manual'}},
   ];
@@ -1260,7 +1290,7 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
     canSyncBatch: () => true,
     cardBadge: () => null,
     matchesCurrentHub: () => false,
-    entrySharedBatch: () => ({batch: State.batches[1], shared: State.batches[1].shared_batch}),
+    entrySharedBatch: () => ({batch: batchState.batches[1], shared: batchState.batches[1].shared_batch}),
   };
   globalThis.Api = {
     batchesOfEntry: async () => [{id: 'local'}],
@@ -1283,8 +1313,8 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
     /<b>团队待办<\/b>.*<span class="batch-shared-mark"[^>]*><svg data-icon="cloud"><\/svg><\/span>/,
   );
 
-  // Card batch badge distinguishes shared batches with a cloud icon via State.batches lookup.
-  State.batchFilter = '';
+  // Card batch badge distinguishes shared batches with a cloud icon via batchState.batches lookup.
+  batchState.batchFilter = '';
   const sharedCard = renderTestCard({
     id: 'e_shared',
     total: 100,
@@ -1297,7 +1327,7 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
   // Entry context menu uses cloudUpload for sharing upload so it stays distinct from cloud OCR.
   let menuNode;
   showContextMenu = (menu) => { menuNode = menu; };
-  State.ocrStatus = {available: true};
+  updateState.ocrStatus = {available: true};
   openEntryMenu(0, 0, {id: 'e_shared', batches: [{id: 'shared', name: '团队待办'}]});
   const menuHtml = [...menuNode.children].map((c) => c.innerHTML).join('');
   assert.match(menuHtml, /<svg data-icon="cloud"><\/svg><span>云识别<\/span>/);

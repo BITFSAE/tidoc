@@ -6,7 +6,7 @@ import type { SchemeRecord, TitleProfile } from '../adapter/types';
 import type { RailwayFilterOptions } from '../railway/types';
 import type { OcrComponentStatus, UpdateStatus } from '../settings/types';
 import type { ModalApi } from './modal';
-import { proxyRefs, shallowReactive, toRefs } from 'vue';
+import { shallowReactive } from 'vue';
 
 export const profileState = shallowReactive({
   scheme: null as SchemeRecord | null,
@@ -94,15 +94,4 @@ export const updateState = shallowReactive({
   updateStatus: null as UpdateStatus | null,
   coreUpdateRuntime: null as UpdateRuntime | null,
   ocrStatus: null as OcrComponentStatus | null,      // 阿里云 OCR：组件安装 + 密钥配置状态（本地检查，不联网）
-});
-
-// 供跨模块调用和文档截图使用。通过引用读写各模块的同一份状态。
-export const State = proxyRefs({
-  ...toRefs(profileState),
-  ...toRefs(filterState),
-  ...toRefs(entryState),
-  ...toRefs(selectionState),
-  ...toRefs(batchState),
-  ...toRefs(preferenceState),
-  ...toRefs(updateState),
 });

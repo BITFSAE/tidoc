@@ -104,9 +104,9 @@ def test_styles_avoid_shorthand_transition_all_and_define_core_tokens():
     assert ':where(input[type="checkbox"])' in css
 
 
-def test_index_loads_ui_primitives_before_select_and_app():
+def test_index_loads_ui_primitives_before_app():
     html = (WEB / "index.html").read_text("utf-8")
     assert "dist/tidoc.css" in html
     assert "dist/tidoc.js" in html
     main_ts = (FRONTEND_SRC / "main.ts").read_text("utf-8")
-    assert main_ts.index("./styles/index.css") < main_ts.index("./ui-primitives") < main_ts.index("./select") < main_ts.index("./app")
+    assert main_ts.index("./styles/index.css") < main_ts.index("./ui-primitives") < main_ts.index("./app")

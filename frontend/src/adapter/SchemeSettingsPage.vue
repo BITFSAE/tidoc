@@ -2,7 +2,8 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
 import { confirmDialog, refreshTitleOptions, renderEntries, toast } from '../app';
-import { syncNativeSelects } from '../mount';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { errorMessage, sameValue, titleList, usesPayee } from './logic';
 import {
   buildContentSections,
@@ -26,7 +27,6 @@ const props = defineProps<{
   initialSchemes: SchemeRecord[];
   initialHasSchemeFields: boolean;
   initialStopped: SchemeRecord[];
-  hostEl: HTMLElement;
   onRefreshState: () => Promise<SchemeRecord[]>;
   onSyncFooter: (dirtyCount: number) => void;
   onScrollTop: () => void;
@@ -136,6 +136,12 @@ const advancedKeys = computed(() => {
   return visibleSettingKeys.value.filter((key) => policies[key]?.presentation === 'advanced');
 });
 const contentSections = computed(() => buildContentSections(scheme.value));
+const schemeOptions = computed<SelectOptionItem[]>(() =>
+  schemes.value.map((s) => ({
+    value: s.id,
+    label: `${s.name}${s.is_default ? ' · 默认' : ''}`,
+  })),
+);
 
 async function loadScheme(schemeId?: string): Promise<void> {
   const targetId = schemeId || scheme.value.id;
@@ -147,7 +153,6 @@ async function loadScheme(schemeId?: string): Promise<void> {
   hasSchemeFields.value = Boolean(fieldsDesc?.fields?.length);
   stopped.value = allSchemes.filter((s) => s.disabled);
   initEditableState(nextScheme);
-  syncNativeSelects(props.hostEl);
 }
 
 async function confirmLeave(): Promise<boolean> {
@@ -162,12 +167,9 @@ async function confirmLeave(): Promise<boolean> {
   });
 }
 
-async function onPickerChange(event: Event): Promise<void> {
-  const select = event.target as HTMLSelectElement;
-  const nextId = select.value;
+async function onPickerChange(nextId: string): Promise<void> {
   if (!(await confirmLeave())) {
     pickerValue.value = scheme.value.id;
-    select.value = scheme.value.id;
     return;
   }
   try {
@@ -289,13 +291,14 @@ defineExpose({
       <div class="scheme-summary-top">
         <div class="scheme-picker">
           <label for="adapterScheme">当前方案</label>
-          <span style="display: contents">
-            <select id="adapterScheme" :value="pickerValue" @change="onPickerChange">
-              <option v-for="s in schemes" :key="s.id" :value="s.id">
-                {{ s.name }}{{ s.is_default ? ' · 默认' : '' }}
-              </option>
-            </select>
-          </span>
+          <SelectField
+            id="adapterScheme"
+            :model-value="pickerValue"
+            :options="schemeOptions"
+            aria-label="当前方案"
+            block
+            @change="onPickerChange"
+          />
         </div>
         <button type="button" class="btn small ghost" @click="handleImport">导入方案…</button>
       </div>

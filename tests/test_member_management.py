@@ -568,7 +568,8 @@ const ctx = createTsSandbox({
   esc: (v) => String(v ?? ''),
   uiIcon: () => '<svg></svg>',
   $: () => null,
-  State: { batches: [], profiles: [] },
+  batchState: { batches: [] },
+  profileState: { profiles: [] },
   toast: (msg, kind) => notices.push({msg, kind}),
   confirm: () => true,
   taskProgress: () => ({close() {}}),
@@ -658,24 +659,26 @@ const flush = async () => {
   ctx.sandbox.navigator.clipboard.writeText = async (text) => { copied.push(text); };
 
   // 3. Search & role/status filters run locally with zero extra network calls.
+  function choose(trigger, value) {
+    trigger.click();
+    const option = doc.querySelector(`#selectMenu [data-value="${value}"]`);
+    assert.ok(option);
+    option.click();
+  }
   const roleFilterEl = panel.querySelector('#hubMemberRoleFilter');
-  roleFilterEl.value = 'admin';
-  roleFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  choose(roleFilterEl, 'admin');
   await flush();
   assert.equal(listEl.querySelectorAll('[data-user-row]').length, 1);
   assert.match(listEl.innerHTML, /主管理员/);
-  roleFilterEl.value = 'all';
-  roleFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  choose(roleFilterEl, 'all');
   await flush();
 
   const statusFilterEl = panel.querySelector('#hubMemberStatusFilter');
-  statusFilterEl.value = 'disabled';
-  statusFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  choose(statusFilterEl, 'disabled');
   await flush();
   assert.equal(listEl.querySelectorAll('[data-user-row]').length, 1);
   assert.match(listEl.innerHTML, /空号甲/);
-  statusFilterEl.value = 'all';
-  statusFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  choose(statusFilterEl, 'all');
   await flush();
 
   const searchEl = panel.querySelector('#hubMemberSearch');

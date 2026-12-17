@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { inputTypeFor } from './helpers';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
+import { inputTypeFor, type SchemaControlElement } from './helpers';
 import type { SchemaField } from './types';
 
 const props = defineProps<{
@@ -15,10 +17,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: unknown];
   blur: [];
-  registerControl: [el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null];
+  registerControl: [el: SchemaControlElement | null];
 }>();
 
-const controlRef = ref<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null>(null);
+const controlRef = ref<
+  SchemaControlElement | InstanceType<typeof SelectField> | null
+>(null);
 const helpId = computed(() => `${props.inputId}-help`);
 const errorId = computed(() => `${props.inputId}-error`);
 const describedBy = computed(() => `${helpId.value} ${errorId.value}`);
@@ -29,6 +33,22 @@ const selectedList = computed(() =>
 );
 const stringValue = computed(() => (props.modelValue == null ? '' : String(props.modelValue)));
 const isDecimalOrMoney = computed(() => ['decimal', 'money'].includes(props.field.type));
+const selectOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '请选择' },
+  ...(props.field.options || []).map((choice) => ({
+    value: choice.value,
+    label: choice.label,
+  })),
+]);
+
+function resolvedControl(): SchemaControlElement | null {
+  const current = controlRef.value;
+  if (!current) return null;
+  if ('trigger' in current) {
+    return current.trigger;
+  }
+  return current;
+}
 
 function syncIndeterminate(): void {
   if (props.field.type === 'boolean' && controlRef.value instanceof HTMLInputElement) {
@@ -52,7 +72,7 @@ function onMultiselectChange(event: Event): void {
 
 onMounted(() => {
   syncIndeterminate();
-  emit('registerControl', controlRef.value);
+  emit('registerControl', resolvedControl());
 });
 
 onBeforeUnmount(() => {
@@ -65,23 +85,19 @@ watch(() => props.modelValue, syncIndeterminate, { flush: 'post' });
 <template>
   <div class="form-row" :hidden="hidden">
     <label :for="inputId">{{ labelText }}</label>
-    <span v-if="field.type === 'select'" style="display: contents">
-      <select
-        :id="inputId"
-        ref="controlRef"
-        :value="stringValue"
-        :disabled="disabled"
-        :aria-describedby="describedBy"
-        :aria-invalid="ariaInvalid"
-        @change="emit('update:modelValue', ($event.target as HTMLSelectElement).value)"
-        @blur="emit('blur')"
-      >
-        <option value="">请选择</option>
-        <option v-for="choice in field.options || []" :key="choice.value" :value="choice.value">
-          {{ choice.label }}
-        </option>
-      </select>
-    </span>
+    <SelectField
+      v-if="field.type === 'select'"
+      :id="inputId"
+      ref="controlRef"
+      :model-value="stringValue"
+      :options="selectOptions"
+      :disabled="disabled"
+      :aria-label="field.label"
+      :aria-describedby="describedBy"
+      :aria-invalid="ariaInvalid"
+      block
+      @update:model-value="emit('update:modelValue', $event)"
+    />
     <select
       v-else-if="field.type === 'multiselect'"
       :id="inputId"

@@ -4,7 +4,7 @@ import { Api } from '../api';
 import HubAdminInvitesSection from './HubAdminInvitesSection.vue';
 import HubAdminMembersSection from './HubAdminMembersSection.vue';
 import HubAdminSpacesSection from './HubAdminSpacesSection.vue';
-import { captureHubSession, enhanceSelectsIn, isHubSessionCurrent } from './state';
+import { captureHubSession, isHubSessionCurrent } from './state';
 import type {
   ApiError,
   HubAdminUiPrefs,
@@ -79,7 +79,6 @@ async function load(): Promise<void> {
     supportsSharedLoginCodes.value = usrRes.supports_shared_login_codes !== false;
     loading.value = false;
     await nextTick();
-    enhanceSelectsIn(rootRef.value);
     if (scrollHost && prevScrollTop > 0) {
       scrollHost.scrollTop = prevScrollTop;
     }

@@ -494,9 +494,7 @@ def test_start_passes_only_a_known_save_choice_to_the_session(api, monkeypatch):
 
 def test_batch_button_follows_switch_key_and_platform():
     run_selection(r"""
-const button = makeNode();
-document.querySelectorAll = (selector) => selector === '[data-verification-auto-ui]' ? [button] : [];
-const hidden = () => { applyOcrUiVisibility(); return button.classList.contains('hidden'); };
+const hidden = () => !verificationAutoVisible();
 preferenceState.verificationAutoCaptcha = true; preferenceState.verificationAutoSupported = true; preferenceState.paymentAiAvailable = true;
 assert.equal(hidden(), false);
 preferenceState.paymentAiAvailable = false;

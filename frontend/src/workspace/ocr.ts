@@ -153,16 +153,14 @@ export async function openOcrDialog(ids: string[]): Promise<void> {
 
   runBtn = mkBtn('开始识别', 'primary', async () => {
     if (!runBtn) return;
-    runBtn.disabled = true;
-    runBtn.textContent = '识别中…';
     const selection = mounted.instance.getSelection();
     const targets = selection.targets;
     if (!targets.length && !selection.runPayment) {
       toast('请选择可识别的材料', 'err');
-      runBtn.disabled = false;
-      runBtn.textContent = '开始识别';
       return;
     }
+    runBtn.disabled = true;
+    runBtn.textContent = '识别中…';
 
     const progress = taskProgress(targets.length ? `阿里云 OCR 识别发票 0/${targets.length} 张…` : '付款截图 AI 识别：准备中…');
     const rows: OcrSummaryRow[] = [];
@@ -216,11 +214,7 @@ export function showOcrSummary(
   paymentJob: PaymentAiJobState | null = null,
 ): void {
   const entryLabels: Record<string, string> = {};
-  for (const row of rows || []) {
-    const entry = entryState.entries.find((it) => it.id === row.entry_id);
-    if (entry) entryLabels[row.entry_id] = entry.invoice_no ? `发票 ${entry.invoice_no}` : (entry.seller || '未识别销售方');
-  }
-  for (const item of skipped || []) {
+  for (const item of [...(rows || []), ...(skipped || [])]) {
     if (entryLabels[item.entry_id]) continue;
     const entry = entryState.entries.find((it) => it.id === item.entry_id);
     if (entry) entryLabels[item.entry_id] = entry.invoice_no ? `发票 ${entry.invoice_no}` : (entry.seller || '未识别销售方');

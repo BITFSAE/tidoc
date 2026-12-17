@@ -1,6 +1,7 @@
 import { paymentAiMoney } from './payment/types';
 import { Api } from './api';
-import { State, taskProgress, toast } from './app';
+import { preferenceState } from './workspace/state';
+import { taskProgress, toast } from './workspace/common';
 import type {
   PaymentAiConfig,
   PaymentAiJobState,
@@ -59,7 +60,7 @@ export const PaymentAiUI = (() => {
 
   // Run recognition before saving so the backend only adopts results and never waits on the network.
   async function prepare(paths: string[], progress: PaymentAiProgressHandle | null = null): Promise<string | null> {
-    if (!State.paymentAiEnabled || !paths?.length) return null;
+    if (!preferenceState.paymentAiEnabled || !paths?.length) return null;
     return (await run({ paths }, progress)).id;
   }
 
@@ -67,7 +68,7 @@ export const PaymentAiUI = (() => {
     infos: T[],
     progress: PaymentAiProgressHandle | null = null,
   ): Promise<T[]> {
-    if (!State.paymentAiEnabled) return infos;
+    if (!preferenceState.paymentAiEnabled) return infos;
     const paths = infos.filter((row) => row.type === 'payment_screenshot').map((row) => row.path);
     if (!paths.length) return infos;
     const job = await run({ paths }, progress);

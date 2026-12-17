@@ -49,25 +49,25 @@ def test_connecting_and_unknown_size_do_not_show_a_fake_zero_percent():
   });
   app.mount(host);
 
-  State.coreUpdateRuntime = connecting;
+  updateState.coreUpdateRuntime = connecting;
   await Vue.nextTick();
   let bar = host.querySelector('[data-core-update-progress] [role="progressbar"]');
   assert.equal(bar.getAttribute('aria-valuenow'), null);
   assert.match(host.querySelector('[data-core-update-progress]').textContent, /正在连接下载服务器/);
 
-  State.coreUpdateRuntime = unknown;
+  updateState.coreUpdateRuntime = unknown;
   await Vue.nextTick();
   bar = host.querySelector('[data-core-update-progress] [role="progressbar"]');
   assert.equal(bar.getAttribute('aria-valuenow'), null);
   assert.match(host.querySelector('[data-core-update-progress]').textContent, /已下载/);
 
-  State.coreUpdateRuntime = known;
+  updateState.coreUpdateRuntime = known;
   await Vue.nextTick();
   bar = host.querySelector('[data-core-update-progress] [role="progressbar"]');
   assert.equal(bar.getAttribute('aria-valuenow'), '40');
 
   for (const stage of ['verify', 'extract']) {
-    State.coreUpdateRuntime = {...connecting, stage};
+    updateState.coreUpdateRuntime = {...connecting, stage};
     await Vue.nextTick();
     bar = host.querySelector('[data-core-update-progress] [role="progressbar"]');
     assert.equal(bar.getAttribute('aria-valuenow'), null);
@@ -81,12 +81,12 @@ def test_connecting_and_unknown_size_do_not_show_a_fake_zero_percent():
 def test_dialog_and_topbar_follow_the_same_runtime_and_restart_is_explicit():
     run_selection(r"""
 (async () => {
-  const topbar = document.createElement('button');
-  topbar.id = 'updateActionBtn';
-  const topbarPct = document.createElement('span');
-  topbarPct.setAttribute('data-update-percent', '');
-  topbar.appendChild(topbarPct);
-  document.body.appendChild(topbar);
+  globalThis.HubUI = {isConnected: () => false};
+  const topbarHost = document.body.appendChild(document.createElement('div'));
+  const topbarApp = Vue.createApp(loadComponent('workspace/TopBar'));
+  topbarApp.mount(topbarHost);
+  const topbar = topbarHost.querySelector('#updateActionBtn');
+  const settingsBtn = topbarHost.querySelector('#settingsBtn');
 
   const UpdateDialog = loadComponent('settings/UpdateDialog');
   const host = document.querySelector('#modalRoot').appendChild(document.createElement('div'));
@@ -103,7 +103,7 @@ def test_dialog_and_topbar_follow_the_same_runtime_and_restart_is_explicit():
     busy: false,
     renderSeq: 0,
   });
-  State.updateStatus = dialogState.status;
+  updateState.updateStatus = dialogState.status;
   let installs = 0, finishInstall;
   globalThis.Api = {installCoreUpdate: () => {installs++; return new Promise(resolve => {finishInstall = resolve;});}};
 
@@ -119,6 +119,22 @@ def test_dialog_and_topbar_follow_the_same_runtime_and_restart_is_explicit():
     onInstallComponent: () => {},
   });
   app.mount(host);
+  await Vue.nextTick();
+
+  assert.equal(topbar.classList.contains('hidden'), false);
+  assert.equal(topbar.getAttribute('aria-label'), '下载 v9.9.9 更新');
+  assert.equal(settingsBtn.classList.contains('has-update'), false);
+  assert.equal(settingsBtn.title, '设置');
+
+  updateState.updateStatus = {
+    updates: [
+      ...dialogState.status.updates,
+      {component: 'print', available: true, latest_version: '2.0.0'},
+    ],
+  };
+  await Vue.nextTick();
+  assert.equal(settingsBtn.classList.contains('has-update'), true);
+  assert.equal(settingsBtn.title, '设置 · 1 项组件更新');
 
   const row = () => host.querySelector('[data-core-update]');
   const badge = () => row().querySelector('[data-core-update-state]');
@@ -129,20 +145,21 @@ def test_dialog_and_topbar_follow_the_same_runtime_and_restart_is_explicit():
     ['download', 0, 0, '连接'], ['download', 40, 0.4, '40%'],
     ['verify', 100, 1, '校验'], ['extract', 100, 1, '准备'],
   ]) {
-    State.coreUpdateRuntime = {state: 'downloading', stage, downloaded_bytes: done,
+    updateState.coreUpdateRuntime = {state: 'downloading', stage, downloaded_bytes: done,
       total_bytes: 100, progress: pct, speed_bps: 20, download_mode: 'segmented',
       version: '9.9.9', install_supported: true};
-    renderCoreUpdateAction();
     await Vue.nextTick();
     assert.match(badge().textContent, new RegExp(expected));
     assert.equal(topbar.querySelector('[data-update-percent]').textContent, expected);
+    assert.equal(topbar.classList.contains('downloading'), true);
     assert.equal(actionBtn().disabled, true);
     assert.ok(progress().querySelector('[role="progressbar"]'));
     if (stage !== 'download') assert.doesNotMatch(topbar.getAttribute('aria-label'), /秒|加速下载/);
   }
-  State.coreUpdateRuntime = {...State.coreUpdateRuntime, state: 'ready', stage: 'ready'};
-  renderCoreUpdateAction();
+  updateState.coreUpdateRuntime = {...updateState.coreUpdateRuntime, state: 'ready', stage: 'ready'};
   await Vue.nextTick();
+  assert.equal(topbar.classList.contains('ready'), true);
+  assert.equal(topbar.getAttribute('aria-label'), '重启并更新到 v9.9.9');
   assert.match(actionBtn().textContent, /重启更新/);
   assert.equal(actionBtn().disabled, false);
   assert.equal(progress().textContent.trim(), '');
@@ -152,19 +169,22 @@ def test_dialog_and_topbar_follow_the_same_runtime_and_restart_is_explicit():
   await Vue.nextTick();
   assert.equal(installs, 1);
   assert.equal(actionBtn().disabled, true);
+  assert.equal(topbar.classList.contains('installing'), true);
   assert.match(progress().textContent, /正在退出并更新/);
 
-  finishInstall({...State.coreUpdateRuntime});
+  finishInstall({...updateState.coreUpdateRuntime});
   await Promise.resolve();
   await Vue.nextTick();
 
-  State.coreUpdateRuntime = {state: 'failed', error: '<下载中断>'};
-  renderCoreUpdateAction();
+  updateState.coreUpdateRuntime = {state: 'failed', error: '<下载中断>'};
   await Vue.nextTick();
+  assert.equal(topbar.classList.contains('failed'), true);
+  assert.equal(topbar.getAttribute('aria-label'), '下载失败，点击重试');
   assert.match(actionBtn().textContent, /重试下载/);
   const warn = progress().querySelector('.hint.warn');
   assert.equal(warn.textContent.trim(), '<下载中断>');
   assert.equal(warn.querySelectorAll('*').length, 0);
+  topbarApp.unmount();
   app.unmount();
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
@@ -176,7 +196,6 @@ def test_update_polling_waits_for_each_response_and_stops_when_ready():
   const timers = [], responses = [], notices = [];
   globalThis.setTimeout = callback => {timers.push(callback); return timers.length;};
   globalThis.Api = {coreUpdateStatus: () => new Promise(resolve => responses.push(resolve))};
-  renderCoreUpdateAction = () => {};
   toast = message => notices.push(message);
   startCoreUpdatePolling();
   startCoreUpdatePolling();
@@ -194,5 +213,6 @@ def test_update_polling_waits_for_each_response_and_stops_when_ready():
   assert.equal(timers.length, 2);
   assert.equal(coreUpdatePollTimer, null);
   assert.equal(notices.length, 1);
+  assert.equal(updateState.coreUpdateRuntime.state, 'ready');
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)

@@ -11,7 +11,6 @@ import {
   SHOW_CREATED_AT_KEY,
 } from './common';
 import {
-  applyOcrUiVisibility,
 } from './startup';
 import { modal, openOnce, mkBtn } from './modal';
 import { openProfileManager } from './profiles';
@@ -149,7 +148,6 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
         ]);
         if (!m.mask.isConnected) return;
         updateState.ocrStatus = ocr;
-        applyOcrUiVisibility();
         updateOcrSuggestBar();
         dialogState.printStatus = print as PrintComponentStatus;
         dialogState.ocrStatus = ocr as OcrComponentStatus;

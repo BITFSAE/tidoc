@@ -2,7 +2,6 @@ import { reactive } from 'vue';
 import { RAILWAY_FILTER_IDS, type RailwayBarFieldId } from './types';
 
 export interface RailwayBarState {
-  mounted: boolean;
   invoiceType: string;
   values: Record<RailwayBarFieldId, string>;
   passengerOptions: string[];
@@ -39,7 +38,6 @@ export interface RailwayDisplayState {
 }
 
 export const railwayBarState = reactive<RailwayBarState>({
-  mounted: false,
   invoiceType: '',
   values: {
     filterPassenger: '',

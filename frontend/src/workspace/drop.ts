@@ -13,6 +13,7 @@ import AddAttachmentDialog from '../dialogs/AddAttachmentDialog.vue';
 import { $, $$, el, toast, taskProgress, fmtMoney, baseName } from './common';
 import { refreshEntries } from './filters';
 import { isEntryReimbursed, reopenEntryDetail, type WorkspaceEntry } from './entries';
+import { asErrorMessage } from '../actions/helpers';
 import {
   addAttachmentWithInspectionConfirmation,
   settlePaymentAmountAfterAdd,
@@ -96,10 +97,6 @@ export interface OpenAttachDroppedFilesOptions {
 interface SelectedAttachMaterial extends MaterialFileInfo {
   entryId: string;
   role_id: string | null;
-}
-
-function asErrorMessage(err: unknown, fallback = ''): string {
-  return (err as { message?: string } | null | undefined)?.message || fallback;
 }
 
 export function classifyAttachmentByName(
@@ -480,27 +477,14 @@ export function setupGlobalDrop(): void {
         toast('批量导入窗口仅支持添加 .tidoc 绑定包', 'err');
         return;
       }
-      const invoiceInfos = infos.filter(isInvoiceImportInfo);
-      const materialInfos = infos.filter(isLooseMaterialInfo);
-      if (invoiceInfos.length) {
-        progress.update('正在扫描发票并整理导入分组…');
-        const scan = await Api.scanFiles(invoiceInfos.map((info) => info.path));
-        openBatchImportPreview(scan, qrSourceLabel(`${invoiceInfos.length} 个拖入文件`, qr, invoiceInfos.length), {
-          pendingMaterialInfos: materialInfos,
-          cleanupPaths: paths,
-          qrReport: qr.report,
-        });
-        return;
-      }
-      if (materialInfos.length) {
-        progress.update(preferenceState.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
-        await handleLooseMaterialInfos(materialInfos, paths);
-        reportQrOutcome(qr);
-        return;
-      }
-      await cleanupDroppedPaths(paths);
-      if (qr.report?.failed?.length) reportQrOutcome(qr);
-      else toast('请拖入发票 PDF、XML 或方案要求的材料', 'err');
+      await processClassifiedDropPaths(
+        infos,
+        paths,
+        (count) => `${count} 个拖入文件`,
+        '请拖入发票 PDF、XML 或方案要求的材料',
+        qr,
+        progress,
+      );
     } catch (e) {
       if (!cleanupDeferred) await cleanupDroppedPaths(paths);
       toast(asErrorMessage(e, '处理拖入文件失败'), 'err');
@@ -588,25 +572,14 @@ export function setupClipboardUpload(): void {
         toast(result.message || `已添加 ${result.added_paths?.length ?? infos.length} 份材料到当前条目`, 'ok');
         return;
       }
-      const invoiceInfos = infos.filter(isInvoiceImportInfo);
-      const materialInfos = infos.filter(isLooseMaterialInfo);
-      if (invoiceInfos.length) {
-        progress.update('正在扫描发票并整理导入分组…');
-        const scan = await Api.scanFiles(invoiceInfos.map((info) => info.path));
-        openBatchImportPreview(scan, qrSourceLabel(`剪切板 ${invoiceInfos.length} 个文件`, qr, invoiceInfos.length), {
-          pendingMaterialInfos: materialInfos,
-          cleanupPaths: paths,
-          qrReport: qr?.report,
-        });
-      } else if (materialInfos.length) {
-        progress.update(preferenceState.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
-        await handleLooseMaterialInfos(materialInfos, paths);
-        reportQrOutcome(qr);
-      } else {
-        await cleanupDroppedPaths(paths);
-        if (qr?.report?.failed?.length) reportQrOutcome(qr);
-        else toast('剪切板里没有可导入的发票或材料', 'err');
-      }
+      await processClassifiedDropPaths(
+        infos,
+        paths,
+        (count) => `剪切板 ${count} 个文件`,
+        '剪切板里没有可导入的发票或材料',
+        qr,
+        progress,
+      );
     } catch (e) {
       if (!cleanupDeferred) await cleanupDroppedPaths(paths);
       toast(asErrorMessage(e, '读取剪切板失败'), 'err');
@@ -763,6 +736,70 @@ export function attachTypeLabel(t: string): string {
   return ATTACHMENT_TYPE_OPTS.find(([value]) => value === t)?.[1] || t;
 }
 
+async function processClassifiedDropPaths(
+  infos: MaterialFileInfo[],
+  paths: string[],
+  sourceLabel: (count: number) => string,
+  emptyMessage: string,
+  qr: ExpandQrResult | null,
+  progress: DropProgressHandle,
+): Promise<void> {
+  const invoiceInfos = infos.filter(isInvoiceImportInfo);
+  const materialInfos = infos.filter(isLooseMaterialInfo);
+  if (invoiceInfos.length) {
+    progress.update('正在扫描发票并整理导入分组…');
+    const scan = await Api.scanFiles(invoiceInfos.map((info) => info.path));
+    openBatchImportPreview(scan, qrSourceLabel(sourceLabel(invoiceInfos.length), qr, invoiceInfos.length), {
+      pendingMaterialInfos: materialInfos,
+      cleanupPaths: paths,
+      qrReport: qr?.report,
+    });
+    return;
+  }
+  if (materialInfos.length) {
+    progress.update(preferenceState.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
+    await handleLooseMaterialInfos(materialInfos, paths);
+    reportQrOutcome(qr);
+    return;
+  }
+  await cleanupDroppedPaths(paths);
+  if (qr?.report?.failed?.length) reportQrOutcome(qr);
+  else toast(emptyMessage, 'err');
+}
+
+export async function pickAndAddAttachmentsToEntry(
+  entryId: string,
+  type: string,
+  onAdded: () => Promise<void> | void,
+): Promise<void> {
+  let progress: ReturnType<typeof taskProgress> | null = null;
+  try {
+    const res = await Api.pickFiles(type === 'payment_screenshot' || type === 'physical_image');
+    const paths = res.paths || [];
+    if (!paths.length) return;
+    progress = taskProgress(type === 'payment_screenshot'
+      ? (preferenceState.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
+      : '正在校验并添加材料…');
+    if (type === 'payment_screenshot') {
+      const infos = (await materialInfosForPaths(paths, progress)).map((info) => ({ ...info, type }));
+      progress.update('正在添加截图并处理实付金额…');
+      const result = await addMaterialInfosToEntry(entryId, infos);
+      await onAdded();
+      toast(result.message || '材料已添加', 'ok');
+    } else {
+      let added = 0;
+      for (const p of paths) if (await addAttachmentWithInspectionConfirmation(entryId, p, type)) added++;
+      if (!added) return;
+      await onAdded();
+      toast('材料已添加', 'ok');
+    }
+  } catch (err) {
+    toast(asErrorMessage(err), 'err');
+  } finally {
+    progress?.close();
+  }
+}
+
 export async function addAttachmentFlow(
   entryId: string,
   parentModal: ModalApi,
@@ -779,32 +816,14 @@ export async function addAttachmentFlow(
     onClose: unmount,
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
-      mkBtn('选择文件并添加', 'primary', async () => {
-        let progress: ReturnType<typeof taskProgress> | null = null;
-        try {
-          const type = instance.getType();
-          const res = await Api.pickFiles(type === 'payment_screenshot' || type === 'physical_image');
-          const paths = res.paths || [];
-          if (!paths.length) return;
-          progress = taskProgress(type === 'payment_screenshot'
-            ? (preferenceState.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
-            : '正在校验并添加材料…');
-          if (type === 'payment_screenshot') {
-            const infos = (await materialInfosForPaths(paths, progress)).map((info) => ({ ...info, type }));
-            progress.update('正在添加截图并处理实付金额…');
-            const result = await addMaterialInfosToEntry(entryId, infos);
-            m.close(); await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
-            toast(result.message || '材料已添加', 'ok');
-          } else {
-            let added = 0;
-            for (const p of paths) if (await addAttachmentWithInspectionConfirmation(entryId, p, type)) added++;
-            if (!added) return;
-            m.close(); await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
-            toast('材料已添加', 'ok');
-          }
-        } catch (err) { toast(asErrorMessage(err), 'err'); }
-        finally { progress?.close(); }
-      }),
+      mkBtn('选择文件并添加', 'primary', () => pickAndAddAttachmentsToEntry(
+        entryId,
+        instance.getType(),
+        async () => {
+          m.close();
+          await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
+        },
+      )),
     ],
   });
 }

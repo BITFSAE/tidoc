@@ -1,13 +1,12 @@
 import { Api } from '../api';
 import {
-  applyOcrUiVisibility,
   el,
   mkBtn,
   modal,
-  State,
   TITLE_CLASS,
   TITLE_SHORT,
 } from '../app';
+import { preferenceState, profileState } from '../workspace/state';
 import { mountVue } from '../mount';
 import OperationDialog from './OperationDialog.vue';
 import {
@@ -104,22 +103,21 @@ export async function operation<T>(message: string, action: (id: string) => Prom
 export async function refresh(): Promise<void> {
   schemes = await Api.listSchemes();
   current = schemes.find((s) => s.is_default) || schemes[0] || null;
-  State.schemes = schemes;
-  State.scheme = current;
-  State.titleProfiles = current?.definition?.scheme?.titles || [];
+  profileState.schemes = schemes;
+  profileState.scheme = current;
+  profileState.titleProfiles = current?.definition?.scheme?.titles || [];
   for (const key of Object.keys(TITLE_CLASS)) delete TITLE_CLASS[key];
   for (const key of Object.keys(TITLE_SHORT)) delete TITLE_SHORT[key];
-  const colors = titleColors(State.titleProfiles);
-  State.titleProfiles.forEach((title, index) => {
+  const colors = titleColors(profileState.titleProfiles);
+  profileState.titleProfiles.forEach((title, index) => {
     TITLE_CLASS[title.name] = `title-${colors[index]}`;
     TITLE_SHORT[title.name] = title.short_name || title.name;
   });
-  State.defaultPaidToInvoice = Boolean(settings()['entry.default_paid_to_invoice']);
-  State.defaultEntryTitle =
-    State.titleProfiles.find((t) => t.id === settings()['entry.default_title_id'])?.name || '';
-  State.materialRequirements = await Api.materialRequirements();
+  preferenceState.defaultPaidToInvoice = Boolean(settings()['entry.default_paid_to_invoice']);
+  preferenceState.defaultEntryTitle =
+    profileState.titleProfiles.find((t) => t.id === settings()['entry.default_title_id'])?.name || '';
+  preferenceState.materialRequirements = await Api.materialRequirements();
   const paymentAi = await Api.paymentAiSettings();
-  State.paymentAiEnabled = Boolean(paymentAi.enabled && paymentAi.available);
-  State.paymentAiAvailable = Boolean(paymentAi.available);
-  applyOcrUiVisibility();
+  preferenceState.paymentAiEnabled = Boolean(paymentAi.enabled && paymentAi.available);
+  preferenceState.paymentAiAvailable = Boolean(paymentAi.available);
 }

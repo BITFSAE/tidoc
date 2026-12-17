@@ -206,7 +206,6 @@ export async function importPackage(
     }>(body, ImportPackageDialog, {
       preview: resolvedPreview,
       schemes: getSchemes(),
-      hostEl: body,
       onSyncSubmit: syncSubmitState,
     });
     m = modal({
@@ -269,7 +268,6 @@ async function openSchemePage(pending: ModalApi): Promise<void> {
     initialSchemes: getSchemes(),
     initialHasSchemeFields: Boolean(fieldsDesc?.fields?.length),
     initialStopped: allSchemes.filter((s) => s.disabled),
-    hostEl: body,
     onRefreshState: async () => {
       await refresh();
       return getSchemes();

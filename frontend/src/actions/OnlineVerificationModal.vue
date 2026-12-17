@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import SelectField from '../select/SelectField.vue';
 import { inspectionCountText } from './helpers';
 import type { VerificationInfoResponse, VerificationSaveChoice } from './types';
 
@@ -10,6 +11,13 @@ const props = defineProps<{
 }>();
 
 const existing = computed(() => props.info.existing_inspections || []);
+const saveChoiceOptions = computed(() => [
+  ...existing.value.map((att) => ({
+    value: `replace:${att.id}`,
+    label: existing.value.length > 1 ? `替换「${att.name}」` : '替换这份查验单',
+  })),
+  { value: 'keep', label: '另加一份，保留已有的' },
+]);
 const archiveLocationHint = computed(() => (
   props.watchDirectory
     ? '设置中的归档目录，或下载、桌面、文档'
@@ -29,12 +37,6 @@ const statusState = ref('');
 const statusTitle = ref('');
 const statusDetail = ref('');
 
-const invoiceNoRef = ref<HTMLInputElement | null>(null);
-const invoiceDateRef = ref<HTMLInputElement | null>(null);
-const verificationValueRef = ref<HTMLInputElement | null>(null);
-const saveSelectRef = ref<HTMLSelectElement | null>(null);
-const autoToggleRef = ref<HTMLInputElement | null>(null);
-
 const statusClass = computed(() => (
   statusVisible.value
     ? `verification-status ${statusState.value || ''}`
@@ -43,23 +45,22 @@ const statusClass = computed(() => (
 
 function getFields(): Record<string, string> {
   return {
-    invoice_no: (invoiceNoRef.value?.value ?? invoiceNo.value).trim(),
-    invoice_date: (invoiceDateRef.value?.value ?? invoiceDate.value).trim(),
-    verification_value: (verificationValueRef.value?.value ?? verificationValue.value).trim(),
+    invoice_no: invoiceNo.value.trim(),
+    invoice_date: invoiceDate.value.trim(),
+    verification_value: verificationValue.value.trim(),
   };
 }
 
 function getSaveChoice(): VerificationSaveChoice | null {
   if (!existing.value.length) return null;
-  const raw = saveSelectRef.value?.value ?? saveChoiceValue.value;
+  const raw = saveChoiceValue.value;
   return raw === 'keep'
     ? { mode: 'keep' }
     : { mode: 'replace', replace_id: raw.slice('replace:'.length) };
 }
 
 function isAuto(): boolean {
-  if (!props.info.auto_available) return false;
-  return !!(autoToggleRef.value?.checked ?? autoCaptcha.value);
+  return Boolean(props.info.auto_available && autoCaptcha.value);
 }
 
 function setLocked(nextLocked: boolean): void {
@@ -87,7 +88,6 @@ defineExpose({
     <label>
       <span>发票号码</span>
       <input
-        ref="invoiceNoRef"
         v-model="invoiceNo"
         data-verification-field="invoice_no"
         :readonly="locked"
@@ -96,7 +96,6 @@ defineExpose({
     <label>
       <span>开票日期 <small>YYYYMMDD</small></span>
       <input
-        ref="invoiceDateRef"
         v-model="invoiceDate"
         data-verification-field="invoice_date"
         inputmode="numeric"
@@ -106,7 +105,6 @@ defineExpose({
     <label>
       <span>{{ info.verification_value_label || '价税合计' }}</span>
       <input
-        ref="verificationValueRef"
         v-model="verificationValue"
         data-verification-field="verification_value"
         inputmode="decimal"
@@ -126,28 +124,21 @@ defineExpose({
     </ul>
     <label>
       <span>重新查验后</span>
-      <select
-        ref="saveSelectRef"
+      <SelectField
         v-model="saveChoiceValue"
+        :options="saveChoiceOptions"
         data-verification-save
+        aria-label="重新查验后"
         :disabled="locked"
-      >
-        <option
-          v-for="att in existing"
-          :key="att.id"
-          :value="`replace:${att.id}`"
-        >
-          {{ existing.length > 1 ? `替换「${att.name}」` : '替换这份查验单' }}
-        </option>
-        <option value="keep">另加一份，保留已有的</option>
-      </select>
+        block
+        style="flex: 1; min-width: 0;"
+      />
     </label>
     <small>同一天内重新查验，新查验单会是第 2 次或以后，条目的「识别提醒」会写明次数。没查验成功时保留已有的查验单</small>
   </div>
 
   <label v-if="info.auto_available" class="verification-auto">
     <input
-      ref="autoToggleRef"
       v-model="autoCaptcha"
       type="checkbox"
       data-verification-auto

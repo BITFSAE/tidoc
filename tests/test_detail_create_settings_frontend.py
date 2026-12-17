@@ -6,11 +6,11 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
     run_selection(r"""
 (async () => {
   const EntryDetailModal = loadComponent('detail/EntryDetailModal');
-  State.profiles = [
+  profileState.profiles = [
     { id: 'p1', name: '张三', reviewer: '李四', is_default: true, created_at: '' },
     { id: 'p2', name: '王五', reviewer: '赵六', is_default: false, created_at: '' },
   ];
-  State.currentProfileId = 'p1';
+  profileState.currentProfileId = 'p1';
 
   const profileUpdates = [];
   const reopens = [];
@@ -29,7 +29,7 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
   };
   globalThis.openQuickProfileCreate = async (onCreated) => {
     const created = { id: 'p3', name: '新成员', reviewer: '审核甲', is_default: false, created_at: '' };
-    State.profiles = [...State.profiles, created];
+    profileState.profiles = [...profileState.profiles, created];
     await onCreated(created);
   };
 
@@ -100,24 +100,44 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
   });
   app.mount(host);
 
-  const select = host.querySelector('#deProfile');
-  assert.ok(select);
-  assert.deepEqual([...select.options].map((o) => o.textContent.trim()), ['张三 · 李四', '王五 · 赵六']);
-  assert.equal(select.value, 'p1');
+  const trigger = host.querySelector('#deProfile');
+  assert.ok(trigger && trigger.classList.contains('select-trigger'));
+  assert.equal(host.querySelector('select'), null);
+
+  async function openSelectMenu(btn) {
+    btn.click();
+    await Vue.nextTick();
+    const menu = document.getElementById('selectMenu');
+    assert.ok(menu && !menu.hidden);
+    return menu;
+  }
+  async function chooseOption(btn, value) {
+    const menu = await openSelectMenu(btn);
+    const opt = menu.querySelector(`[data-value="${encodeURIComponent(value)}"]`);
+    assert.ok(opt, `missing option ${value}`);
+    opt.click();
+    await Vue.nextTick();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  let menu = await openSelectMenu(trigger);
+  assert.deepEqual(
+    [...menu.querySelectorAll('.select-menu-option .select-menu-label')].map((o) => o.textContent.trim()),
+    ['张三 · 李四', '王五 · 赵六'],
+  );
+  assert.equal(trigger.querySelector('[data-select-value]').textContent.trim(), '张三 · 李四');
+  trigger.click();
+  await Vue.nextTick();
 
   // 失败时回滚选择值
   failNextUpdate = true;
-  select.value = 'p2';
-  select.dispatchEvent(new Event('change', { bubbles: true }));
-  await Vue.nextTick();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(select.value, 'p1');
+  await chooseOption(trigger, 'p2');
+  assert.equal(trigger.querySelector('[data-select-value]').textContent.trim(), '张三 · 李四');
   assert.equal(toasts.at(-1)[1], 'err');
 
   // 正常切换报账人
-  select.value = 'p2';
-  select.dispatchEvent(new Event('change', { bubbles: true }));
-  await new Promise((r) => setTimeout(r, 0));
+  await chooseOption(trigger, 'p2');
+  assert.equal(trigger.querySelector('[data-select-value]').textContent.trim(), '王五 · 赵六');
   assert.deepEqual(profileUpdates, [['e1', 'p2', 'p1']]);
   assert.deepEqual(reopens, [{ relist: true }]);
 
@@ -127,8 +147,14 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
   createBtn.click();
   await new Promise((r) => setTimeout(r, 0));
   await Vue.nextTick();
-  assert.deepEqual([...select.options].map((o) => o.value), ['p1', 'p2', 'p3']);
-  assert.equal(select.value, 'p3');
+  menu = await openSelectMenu(trigger);
+  assert.deepEqual(
+    [...menu.querySelectorAll('.select-menu-option')].map((o) => decodeURIComponent(o.dataset.value)),
+    ['p1', 'p2', 'p3'],
+  );
+  trigger.click();
+  await Vue.nextTick();
+  assert.equal(trigger.querySelector('[data-select-value]').textContent.trim(), '新成员 · 审核甲');
   assert.deepEqual(profileUpdates.at(-1), ['e1', 'p3', 'p1']);
   app.unmount();
   host.remove();
@@ -150,8 +176,8 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
     onOnlineVerification: () => {},
   });
   lockedApp.mount(lockedHost);
-  const lockedSelect = lockedHost.querySelector('.railway-owner #deProfile');
-  assert.ok(lockedSelect && lockedSelect.disabled);
+  const lockedTrigger = lockedHost.querySelector('.railway-owner #deProfile');
+  assert.ok(lockedTrigger && lockedTrigger.disabled);
   assert.equal(lockedHost.querySelector('.railway-owner .profile-create-btn'), null);
   assert.match(lockedHost.querySelector('.reimb-detail-lock-notice').textContent, /9 月批次/);
   lockedApp.unmount();
@@ -273,8 +299,10 @@ def test_detail_fields_items_attachments_and_payment_ai_interactions():
   itemsApp.unmount();
   itemsHost.remove();
 
-  // 4. DetailAttachments & DetailAttachmentRow：分组、拖拽区图标与删除回调
+  // 4. DetailAttachments & DetailAttachmentRow：分组、SelectField 材料类型/角色切换与删除回调
   const deletedAtts = [];
+  const updatedAtts = [];
+  const reclassifiedAtts = [];
   const reopenCalls = [];
   const toastMsgs = [];
   toast = (m, k) => toastMsgs.push([m, k]);
@@ -285,11 +313,17 @@ def test_detail_fields_items_attachments_and_payment_ai_interactions():
       deletedAtts.push(id);
       return { deleted: id, paid_amount_reset: { reset: true, value: '50.00' } };
     },
-    updateAttachment: async () => ({}),
+    updateAttachment: async (id, patch) => {
+      updatedAtts.push([id, patch]);
+      return {};
+    },
     openAttachment: async () => ({}),
     revealAttachment: async () => ({}),
     pickFiles: async () => ({ paths: [] }),
-    reclassifyAttachment: async () => ({}),
+    reclassifyAttachment: async (id, roleId, jobId) => {
+      reclassifiedAtts.push([id, roleId, jobId]);
+      return {};
+    },
   };
   const attHost = document.body.appendChild(document.createElement('div'));
   const attApp = Vue.createApp(DetailAttachments, {
@@ -317,10 +351,28 @@ def test_detail_fields_items_attachments_and_payment_ai_interactions():
   attApp.mount(attHost);
   assert.ok(attHost.querySelector('#materialDrop'));
   assert.ok(attHost.querySelector('.att-group-loose'));
+  assert.equal(attHost.querySelector('select'), null);
+
+  const typeTrigger = attHost.querySelector('[data-att-type="att1"] .select-trigger');
+  assert.equal(typeTrigger.querySelector('[data-select-value]').textContent.trim(), '付款截图');
+  typeTrigger.click();
+  await Vue.nextTick();
+  document.getElementById('selectMenu').querySelector('[data-value="physical_image"]').click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(updatedAtts, [['att1', { type: 'physical_image', payment_ai_job_id: undefined }]]);
+
+  const roleTrigger = attHost.querySelector('[data-att-role="att2"] .select-trigger');
+  assert.equal(roleTrigger.querySelector('[data-select-value]').textContent.trim(), '调整材料角色');
+  roleTrigger.click();
+  await Vue.nextTick();
+  document.getElementById('selectMenu').querySelector(`[data-value="${encodeURIComponent('custom:contract')}"]`).click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(reclassifiedAtts, [['att2', 'custom:contract', null]]);
+
   attHost.querySelector('[data-del-att="att1"]').click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(deletedAtts, ['att1']);
-  assert.equal(reopenCalls.length, 1);
+  assert.equal(reopenCalls.length, 3);
   assert.ok(toastMsgs.some(([msg]) => msg.includes('¥50.00')));
   attApp.unmount();
   attHost.remove();
@@ -416,9 +468,9 @@ def test_detail_modal_flushes_pending_saves_and_navigates_with_arrow_keys():
     batch_name: '',
   });
 
-  State.profiles = [{ id: 'p1', name: '甲', reviewer: '乙', is_default: true, created_at: '' }];
-  State.currentProfileId = 'p1';
-  State.entries = [makeDetailEntry('entry-0'), makeDetailEntry('entry-1')];
+  profileState.profiles = [{ id: 'p1', name: '甲', reviewer: '乙', is_default: true, created_at: '' }];
+  profileState.currentProfileId = 'p1';
+  entryState.entries = [makeDetailEntry('entry-0'), makeDetailEntry('entry-1')];
   entryCards = () => [];
   syncEntryAfterChange = async () => {};
   toast = () => {};
@@ -457,8 +509,8 @@ def test_detail_modal_flushes_pending_saves_and_navigates_with_arrow_keys():
   assert.ok(nextBtn && !nextBtn.disabled);
   nextBtn.click();
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(State.activeDetailEntryId, 'entry-1');
-  State.activeDetailModal?.close();
+  assert.equal(entryState.activeDetailEntryId, 'entry-1');
+  entryState.activeDetailModal?.close();
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 """)
 
@@ -467,11 +519,11 @@ def test_new_entry_modal_native_claimant_options_tiles_and_preview():
     run_selection(r"""
 (async () => {
   const NewEntryModal = loadComponent('workspace/create/NewEntryModal');
-  State.profiles = [
+  profileState.profiles = [
     { id: 'p1', name: '甲', reviewer: '审甲', is_default: true, created_at: '' },
     { id: 'p2', name: '乙', reviewer: '审乙', is_default: false, created_at: '' },
   ];
-  State.currentProfileId = 'p1';
+  profileState.currentProfileId = 'p1';
 
   const pickQueue = [['/tmp/invoice.pdf'], ['/tmp/pay1.png', '/tmp/pay2.png']];
   const parseCalls = [];
@@ -496,7 +548,7 @@ def test_new_entry_modal_native_claimant_options_tiles_and_preview():
   };
   globalThis.openQuickProfileCreate = async (onCreated) => {
     const created = { id: 'p3', name: '丙', reviewer: '审丙', is_default: false, created_at: '' };
-    State.profiles = [...State.profiles, created];
+    profileState.profiles = [...profileState.profiles, created];
     await onCreated(created);
   };
 
@@ -556,15 +608,33 @@ def test_new_entry_modal_native_claimant_options_tiles_and_preview():
   });
   app.mount(host);
 
-  const select = host.querySelector('[data-claimant-select]');
-  assert.deepEqual([...select.options].map((o) => o.textContent.trim()), ['甲 · 审甲', '乙 · 审乙']);
-  assert.equal(select.value, 'p1');
+  assert.equal(host.querySelector('select'), null);
+  const claimantTrigger = host.querySelector('[data-claimant-select] .select-trigger');
+  assert.ok(claimantTrigger);
+  claimantTrigger.click();
+  await Vue.nextTick();
+  let menu = document.getElementById('selectMenu');
+  assert.deepEqual(
+    [...menu.querySelectorAll('.select-menu-option .select-menu-label')].map((o) => o.textContent.trim()),
+    ['甲 · 审甲', '乙 · 审乙'],
+  );
+  assert.equal(claimantTrigger.querySelector('[data-select-value]').textContent.trim(), '甲 · 审甲');
+  claimantTrigger.click();
+  await Vue.nextTick();
 
   // 新建报账人后刷新下拉选项并自动选中
   host.querySelector('.profile-create-btn').click();
   await new Promise((r) => setTimeout(r, 0));
   await Vue.nextTick();
-  assert.deepEqual([...select.options].map((o) => o.value), ['p1', 'p2', 'p3']);
+  claimantTrigger.click();
+  await Vue.nextTick();
+  menu = document.getElementById('selectMenu');
+  assert.deepEqual(
+    [...menu.querySelectorAll('.select-menu-option')].map((o) => decodeURIComponent(o.dataset.value)),
+    ['p1', 'p2', 'p3'],
+  );
+  claimantTrigger.click();
+  await Vue.nextTick();
   assert.equal(modalVm.getValues().profileId, 'p3');
 
   // 选发票 PDF 并触发预览与抬头自动匹配
@@ -574,6 +644,7 @@ def test_new_entry_modal_native_claimant_options_tiles_and_preview():
   assert.equal(parseCalls.length, 1);
   assert.deepEqual(parseCalls[0], [null, '/tmp/invoice.pdf', 's1']);
   assert.equal(modalVm.getValues().title, '北京理工大学');
+  assert.equal(host.querySelector('#neTitle [data-select-value]').textContent.trim(), '北理工');
   assert.match(host.querySelector('#nePreview').textContent, /8888/);
   assert.match(host.querySelector('#nePreview').textContent, /需核对税号/);
 
@@ -582,10 +653,12 @@ def test_new_entry_modal_native_claimant_options_tiles_and_preview():
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(modalVm.getValues().picks.payments.length, 2);
 
-  const schemeSelect = host.querySelector('[data-import-scheme]');
-  schemeSelect.value = 's2';
-  schemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  const schemeTrigger = host.querySelector('[data-import-scheme] .select-trigger');
+  schemeTrigger.click();
+  await Vue.nextTick();
+  document.getElementById('selectMenu').querySelector('[data-value="s2"]').click();
   await new Promise((r) => setTimeout(r, 0));
+  await Vue.nextTick();
   assert.deepEqual(modalVm.getValues().picks.payments, []);
   assert.equal(host.querySelectorAll('[data-material-tile]').length, 0);
 
@@ -599,20 +672,31 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
     run_selection(r"""
 (async () => {
   const SettingsDialog = loadComponent('settings/SettingsDialog');
-  State.profiles = [{ id: 'p1', name: '张三', reviewer: '李四', is_default: true, created_at: '' }];
-  State.updateStatus = { updates: [{ component: 'core', available: true }] };
+  profileState.profiles = [{ id: 'p1', name: '张三', reviewer: '李四', is_default: true, created_at: '' }];
+  updateState.updateStatus = { updates: [{ component: 'core', available: true }] };
   refreshOcrStatus = () => {};
-  applyOcrUiVisibility = () => {};
   renderEntries = () => {};
+  refreshEntries = () => {};
   toast = () => {};
   globalThis.confirmDialog = async () => true;
 
   let failToggle = false;
   const externalUrls = [];
+  const savedPaymentAi = [];
   globalThis.Api = {
     setAppPreference: async (k, v) => {
       if (failToggle) { failToggle = false; throw new Error('保存失败'); }
       return { key: k, value: v };
+    },
+    savePaymentAiSettings: async (vals) => {
+      savedPaymentAi.push(vals);
+      return {
+        ...vals,
+        default_prompt: '',
+        key_configured: false,
+        enabled: false,
+        available: false,
+      };
     },
     saveOcrCredentials: async () => ({ configured: true, access_key_id_masked: 'LTAI***' }),
     clearOcrCredentials: async () => ({ configured: false }),
@@ -635,7 +719,7 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
     hubSummary: '未连接',
     hubConnected: false,
     multiMode: false,
-    titleOptions: [],
+    titleOptions: ['北京理工大学'],
     defaultTitle: '',
     defaultDensity: 'comfortable',
     themeMode: 'system',
@@ -664,7 +748,30 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
   });
   app.mount(host);
 
+  assert.equal(host.querySelector('select'), null);
   assert.match(host.querySelector('#setComponentsUpdate').textContent, /有可用更新/);
+
+  // 偏好和 AI 服务商 SelectField 下拉切换
+  const chooseById = async (id, value) => {
+    const trigger = host.querySelector('#' + id);
+    assert.ok(trigger && trigger.classList.contains('select-trigger'));
+    trigger.click();
+    await Vue.nextTick();
+    document.getElementById('selectMenu').querySelector(`[data-value="${encodeURIComponent(value)}"]`).click();
+    await Vue.nextTick();
+    await new Promise((r) => setTimeout(r, 0));
+  };
+  await chooseById('setDefaultTitle', '北京理工大学');
+  assert.equal(state.defaultTitle, '北京理工大学');
+  assert.equal(filterState.activeTitle, '北京理工大学');
+  await chooseById('setDefaultDensity', 'compact');
+  assert.equal(state.defaultDensity, 'compact');
+  assert.equal(preferenceState.density, 'compact');
+  await chooseById('setThemeMode', 'dark');
+  assert.equal(state.themeMode, 'dark');
+  assert.equal(preferenceState.themeMode, 'dark');
+  await chooseById('paymentAiProvider', 'qwen');
+  assert.equal(savedPaymentAi.at(-1).provider, 'qwen');
 
   // 开关成功与失败回滚
   const multiSwitch = host.querySelector('#setMultiClaimant');
@@ -672,7 +779,7 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
   multiSwitch.dispatchEvent(new Event('change', { bubbles: true }));
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(state.multiMode, true);
-  assert.equal(State.multiClaimantMode, true);
+  assert.equal(profileState.multiClaimantMode, true);
 
   failToggle = true;
   multiSwitch.checked = false;

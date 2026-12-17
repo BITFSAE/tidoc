@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { HubUI } from '../hub-ui';
 import { RailwayUI } from '../railway-ui';
 import { deriveRailwayDisplayState, railwayBarState } from '../railway/state';
@@ -7,19 +9,37 @@ import RailwayFiltersBar from '../railway/RailwayFiltersBar.vue';
 import { filterState, selectionState } from './state';
 import { VIEW_SORT_KEY, VIEW_SORT_DIR_KEY } from './common';
 import { filterOptionsState, invoiceCloudOcrVisible, persistViewPreference } from './startup';
-import { dateRangeOf, refreshEntries, SORT_DEFAULT_DIR, sortDirLabel, syncSortDirButton } from './filters';
+import { dateRangeOf, refreshEntries, SORT_DEFAULT_DIR, sortDirLabel } from './filters';
 import { focusEntryCard, hasAnyFilter, toggleEntryGrouping, syncFilterControlStates, setQuickView } from './entries';
 import { clearAllFilters } from './events';
+
+const INVOICE_TYPE_OPTIONS: readonly SelectOptionItem[] = [
+  { value: '', label: '全部' },
+  { value: 'general', label: '普通发票' },
+  { value: 'railway', label: '铁路客票' },
+];
+
+const HUB_REVIEW_OPTIONS: readonly SelectOptionItem[] = [
+  { value: '', label: '全部' },
+  { value: 'submitted', label: '待审核' },
+  { value: 'needs_fix', label: '待修改' },
+  { value: 'updated', label: '待复核' },
+  { value: 'locked', label: '已审核' },
+  { value: 'withdrawn', label: '已撤回' },
+];
+
+const BASE_SORT_OPTIONS: readonly SelectOptionItem[] = [
+  { value: 'updated', label: '最近更新' },
+  { value: 'created', label: '创建时间' },
+  { value: 'date', label: '发票日期' },
+  { value: 'amount', label: '金额' },
+  { value: 'seller', label: '销售方' },
+];
 
 const expanded = ref(false);
 const keyword = ref<HTMLInputElement>();
 
-onMounted(() => {
-  filterOptionsState.toolbarMounted = true;
-});
-
 onBeforeUnmount(() => {
-  filterOptionsState.toolbarMounted = false;
   cancelSearch();
 });
 
@@ -40,16 +60,67 @@ const keywordPlaceholder = computed(() => (
     : '搜索发票号、销售方、金额、备注、物资'
 ));
 const isProfileChipHidden = computed(() => (
-  filterOptionsState.profileChipHidden && !filterState.profileFilter && filterState.groupBy !== 'profile'
+  filterOptionsState.profiles.length <= 1 && !filterState.profileFilter && filterState.groupBy !== 'profile'
 ));
 const isTagChipHidden = computed(() => (
-  filterOptionsState.tagChipHidden && !filterState.tagFilter && filterState.groupBy !== 'tag'
+  filterOptionsState.tags.length <= 1 && !filterState.tagFilter && filterState.groupBy !== 'tag'
 ));
 const currentSortDirLabel = computed(() => sortDirLabel(filterState.sortField, filterState.sortDir));
 const isHubConnected = computed(() => typeof HubUI !== 'undefined' && typeof HubUI.isConnected === 'function' && HubUI.isConnected());
 
-function isOptionHidden(allowed: string[] | null, value: string, current: string): boolean {
-  return allowed !== null && !current && !allowed.includes(value);
+const titleOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '全部' },
+  ...filterOptionsState.titles,
+]);
+const profileOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '全部' },
+  ...filterOptionsState.profiles.map((profile) => ({ value: profile.id, label: profile.name })),
+]);
+const tagOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '全部' },
+  ...filterOptionsState.tags.map((tag) => ({ value: tag, label: tag })),
+]);
+const sortOptions = computed<SelectOptionItem[]>(() => (
+  railwayDisplay.value.showTravelSort
+    ? [...BASE_SORT_OPTIONS, { value: 'travel_date', label: '乘车时间' }]
+    : [...BASE_SORT_OPTIONS]
+));
+
+function visibleOptions(
+  base: readonly SelectOptionItem[],
+  allowed: string[] | null,
+  current: string,
+): SelectOptionItem[] {
+  return [
+    { value: '', label: '全部' },
+    ...base.filter((opt) => allowed === null || !!current || allowed.includes(opt.value)),
+  ];
+}
+
+const checkOptions = computed(() => visibleOptions(
+  [{ value: 'pass', label: '通过' }, { value: 'blocked', label: '严重问题' }],
+  filterOptionsState.checkAllowed,
+  filterState.checkFilter,
+));
+const notesOptions = computed(() => visibleOptions(
+  [{ value: 'yes', label: '有备注' }, { value: 'no', label: '无备注' }],
+  filterOptionsState.notesAllowed,
+  filterState.notesFilter,
+));
+const paymentCountOptions = computed(() => visibleOptions(
+  [{ value: 'none', label: '没有付款截图' }, { value: 'multiple', label: '多张（2 张及以上）' }],
+  filterOptionsState.paymentCountAllowed,
+  filterState.paymentCountFilter,
+));
+
+function groupToggleAttrs(mode: string, label: string) {
+  const active = filterState.groupBy === mode;
+  const action = `${active ? '取消' : ''}按${label}分组`;
+  return {
+    'aria-pressed': active,
+    'aria-label': action,
+    'data-tooltip': `点击${action}；右侧下拉框用于筛选`,
+  };
 }
 
 function isRange(range: string) {
@@ -114,8 +185,8 @@ function changeReview() {
   relist();
 }
 
-function changeInvoiceType() {
-  if (railwayBarState.invoiceType === 'general') {
+function changeInvoiceType(value: string) {
+  if (value === 'general') {
     RailwayUI.clearConditions();
     if (filterState.groupBy === 'passenger' || filterState.groupBy === 'corridor') filterState.groupBy = 'none';
   }
@@ -132,8 +203,7 @@ function clearAll() {
   clearAllFilters();
 }
 
-function changeSort(event: Event) {
-  const field = (event.target as HTMLSelectElement).value;
+function changeSort(field: string) {
   filterState.sortField = field;
   persistViewPreference(VIEW_SORT_KEY, field);
   changeDirection(SORT_DEFAULT_DIR[field] || 'desc');
@@ -142,19 +212,11 @@ function changeSort(event: Event) {
 function changeDirection(direction: 'asc' | 'desc') {
   filterState.sortDir = direction;
   persistViewPreference(VIEW_SORT_DIR_KEY, direction);
-  syncSortDirButton();
   relist();
 }
 
 function toggleAdvanced() {
   expanded.value = !expanded.value;
-}
-
-function blurSelect(event: Event) {
-  const select = event.target;
-  if (select instanceof HTMLSelectElement && select.matches('.chip-select select, .sort-chip select')) {
-    requestAnimationFrame(() => select.blur());
-  }
 }
 
 function stepPreset(event: KeyboardEvent) {
@@ -171,7 +233,7 @@ function stepPreset(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div class="toolbar" id="toolbar" @change="blurSelect">
+  <div class="toolbar" id="toolbar">
     <div class="toolbar-query-row">
       <div class="search" :class="{ 'is-filtered': !!filterState.keyword }">
         <svg class="search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
@@ -185,53 +247,63 @@ function stepPreset(event: KeyboardEvent) {
       <div class="quick-chips" id="quickChips" aria-label="筛选与分组">
         <div class="chip-select" :class="{ hidden: !railwayDisplay.showTypeChip, 'is-filtered': !!railwayBarState.invoiceType }" id="invoiceTypeChip">
           <span class="chip-label">类型</span>
-          <select id="filterInvoiceType" v-model="railwayBarState.invoiceType" @change="changeInvoiceType" aria-label="票据类型">
-            <option value="">全部</option>
-            <option value="general">普通发票</option>
-            <option value="railway">铁路客票</option>
-          </select>
+          <SelectField
+            id="filterInvoiceType"
+            v-model="railwayBarState.invoiceType"
+            :options="INVOICE_TYPE_OPTIONS"
+            aria-label="票据类型"
+            @change="changeInvoiceType"
+          />
         </div>
         <div class="chip-select chip-split title-filter-chip" :class="{ 'is-filtered': !!filterState.activeTitle, 'has-custom-title': filterOptionsState.hasCustomTitle }">
-          <button type="button" class="chip-group-toggle" data-group-by="title" @click="toggleEntryGrouping('title')" aria-label="按抬头分组" aria-pressed="false" data-tooltip="点击按抬头分组；右侧下拉框用于筛选">
+          <button type="button" class="chip-group-toggle" data-group-by="title" @click="toggleEntryGrouping('title')" v-bind="groupToggleAttrs('title', '抬头')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"/><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2M10 6h4M10 10h4M10 14h4M10 18h4"/></svg>
           <span class="chip-label">抬头</span>
           </button>
-          <select id="filterTitle" v-model="filterState.activeTitle" @change="relist" aria-label="按抬头筛选">
-            <option value="">全部</option>
-            <option v-for="opt in filterOptionsState.titles" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-          </select>
+          <SelectField
+            id="filterTitle"
+            v-model="filterState.activeTitle"
+            :options="titleOptions"
+            aria-label="按抬头筛选"
+            @change="relist"
+          />
           <span class="title-notice-dot" title="存在未配置的抬头" aria-hidden="true"></span>
         </div>
         <div class="chip-select chip-split" :class="{ hidden: isProfileChipHidden, 'is-filtered': !!filterState.profileFilter }">
-          <button type="button" class="chip-group-toggle" data-group-by="profile" @click="toggleEntryGrouping('profile')" aria-label="按报账人分组" aria-pressed="false" data-tooltip="点击按报账人分组；右侧下拉框用于筛选">
+          <button type="button" class="chip-group-toggle" data-group-by="profile" @click="toggleEntryGrouping('profile')" v-bind="groupToggleAttrs('profile', '报账人')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
           <span class="chip-label">报账人</span>
           </button>
-          <select id="filterProfile" v-model="filterState.profileFilter" @change="relist" aria-label="按报账人筛选">
-            <option value="">全部</option>
-            <option v-for="profile in filterOptionsState.profiles" :key="profile.id" :value="profile.id">{{ profile.name }}</option>
-          </select>
+          <SelectField
+            id="filterProfile"
+            v-model="filterState.profileFilter"
+            :options="profileOptions"
+            aria-label="按报账人筛选"
+            @change="relist"
+          />
         </div>
         <div class="chip-select chip-split" :class="{ hidden: isTagChipHidden, 'is-filtered': !!filterState.tagFilter }">
-          <button type="button" class="chip-group-toggle" data-group-by="tag" @click="toggleEntryGrouping('tag')" aria-label="按标签分组" aria-pressed="false" data-tooltip="点击按标签分组；右侧下拉框用于筛选">
+          <button type="button" class="chip-group-toggle" data-group-by="tag" @click="toggleEntryGrouping('tag')" v-bind="groupToggleAttrs('tag', '标签')">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1" fill="currentColor"/></svg>
           <span class="chip-label">标签</span>
           </button>
-          <select id="filterTag" v-model="filterState.tagFilter" @change="relist" aria-label="按标签筛选">
-            <option value="">全部</option>
-            <option v-for="tag in filterOptionsState.tags" :key="tag" :value="tag">{{ tag }}</option>
-          </select>
+          <SelectField
+            id="filterTag"
+            v-model="filterState.tagFilter"
+            :options="tagOptions"
+            aria-label="按标签筛选"
+            @change="relist"
+          />
         </div>
         <div class="chip-select" :class="{ hidden: !isHubConnected, 'is-filtered': !!filterState.reviewFilter }" id="hubReviewChip">
           <span class="chip-label">审核</span>
-          <select id="filterHubReview" v-model="filterState.reviewFilter" @change="changeReview" aria-label="按共享审核状态筛选">
-            <option value="">全部</option>
-            <option value="submitted">待审核</option>
-            <option value="needs_fix">待修改</option>
-            <option value="updated">待复核</option>
-            <option value="locked" title="已审核通过并锁定">已审核</option>
-            <option value="withdrawn">已撤回</option>
-          </select>
+          <SelectField
+            id="filterHubReview"
+            v-model="filterState.reviewFilter"
+            :options="HUB_REVIEW_OPTIONS"
+            aria-label="按共享审核状态筛选"
+            @change="changeReview"
+          />
         </div>
       </div>
       <button type="button" class="chip-toggle" id="advancedToggle" @click="toggleAdvanced()" :class="{ active: expanded, 'is-filtered': hasAdvanced }" :title="hasAdvanced ? '已启用高级筛选' : '高级筛选'" :aria-expanded="expanded">
@@ -241,14 +313,13 @@ function stepPreset(event: KeyboardEvent) {
 
       <div class="chip-toggle sort-chip">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5h10M11 12h7M11 19h4M3 8l3-3 3 3M6 5v14"/></svg>
-        <select id="sortSelect" :value="filterState.sortField" @change="changeSort" aria-label="排序">
-          <option value="updated">最近更新</option>
-          <option value="created">创建时间</option>
-          <option value="date">发票日期</option>
-          <option value="amount">金额</option>
-          <option value="seller">销售方</option>
-          <option value="travel_date" :hidden="!railwayDisplay.showTravelSort" :disabled="!railwayDisplay.showTravelSort">乘车时间</option>
-        </select>
+        <SelectField
+          id="sortSelect"
+          v-model="filterState.sortField"
+          :options="sortOptions"
+          aria-label="排序"
+          @change="changeSort"
+        />
         <button type="button" class="sort-dir-btn" id="sortDirBtn" @click="changeDirection(filterState.sortDir === 'asc' ? 'desc' : 'asc')" :data-dir="filterState.sortDir" :title="`${currentSortDirLabel}（点击切换）`" :aria-label="currentSortDirLabel">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m0 0-5-5m5 5 5-5"/></svg>
         </button>
@@ -307,27 +378,36 @@ function stepPreset(event: KeyboardEvent) {
       </div>
       <div class="adv-field" :class="{ 'is-filtered': !!filterState.checkFilter }">
         <label>校验</label>
-        <select id="filterCheck" v-model="filterState.checkFilter" @change="changeCheck">
-          <option value="">全部</option>
-          <option value="pass" :hidden="isOptionHidden(filterOptionsState.checkAllowed, 'pass', filterState.checkFilter)" :disabled="isOptionHidden(filterOptionsState.checkAllowed, 'pass', filterState.checkFilter)">通过</option>
-          <option value="blocked" :hidden="isOptionHidden(filterOptionsState.checkAllowed, 'blocked', filterState.checkFilter)" :disabled="isOptionHidden(filterOptionsState.checkAllowed, 'blocked', filterState.checkFilter)">严重问题</option>
-        </select>
+        <SelectField
+          id="filterCheck"
+          v-model="filterState.checkFilter"
+          :options="checkOptions"
+          aria-label="校验"
+          block
+          @change="changeCheck"
+        />
       </div>
       <div class="adv-field" :class="{ 'is-filtered': !!filterState.notesFilter }">
         <label>条目备注</label>
-        <select id="filterNotes" v-model="filterState.notesFilter" @change="relist">
-          <option value="">全部</option>
-          <option value="yes" :hidden="isOptionHidden(filterOptionsState.notesAllowed, 'yes', filterState.notesFilter)" :disabled="isOptionHidden(filterOptionsState.notesAllowed, 'yes', filterState.notesFilter)">有备注</option>
-          <option value="no" :hidden="isOptionHidden(filterOptionsState.notesAllowed, 'no', filterState.notesFilter)" :disabled="isOptionHidden(filterOptionsState.notesAllowed, 'no', filterState.notesFilter)">无备注</option>
-        </select>
+        <SelectField
+          id="filterNotes"
+          v-model="filterState.notesFilter"
+          :options="notesOptions"
+          aria-label="条目备注"
+          block
+          @change="relist"
+        />
       </div>
       <div class="adv-field" :class="{ 'is-filtered': !!filterState.paymentCountFilter }">
         <label>付款截图</label>
-        <select id="filterPaymentCount" v-model="filterState.paymentCountFilter" @change="relist">
-          <option value="">全部</option>
-          <option value="none" :hidden="isOptionHidden(filterOptionsState.paymentCountAllowed, 'none', filterState.paymentCountFilter)" :disabled="isOptionHidden(filterOptionsState.paymentCountAllowed, 'none', filterState.paymentCountFilter)">没有付款截图</option>
-          <option value="multiple" :hidden="isOptionHidden(filterOptionsState.paymentCountAllowed, 'multiple', filterState.paymentCountFilter)" :disabled="isOptionHidden(filterOptionsState.paymentCountAllowed, 'multiple', filterState.paymentCountFilter)">多张（2 张及以上）</option>
-        </select>
+        <SelectField
+          id="filterPaymentCount"
+          v-model="filterState.paymentCountFilter"
+          :options="paymentCountOptions"
+          aria-label="付款截图"
+          block
+          @change="relist"
+        />
       </div>
       <div class="adv-actions">
         <button type="button" class="btn small adv-clear-btn" id="clearFilters" @click="clearAll" :disabled="!hasAnyFilter()">

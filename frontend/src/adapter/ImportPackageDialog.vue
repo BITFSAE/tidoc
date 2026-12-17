@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref, watch } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import DiagnosticsList from './DiagnosticsList.vue';
 import { errorMessage } from './logic';
-import { syncNativeSelects } from '../mount';
-import type { AdapterChangeItem, AdapterPreview, SchemeRecord } from './types';
+import type { AdapterChangeItem, AdapterConflictItem, AdapterPreview, SchemeRecord } from './types';
 
 const props = defineProps<{
   preview: AdapterPreview;
   schemes: SchemeRecord[];
-  hostEl: HTMLElement;
   onSyncSubmit: (unresolved: boolean) => void;
 }>();
 
@@ -54,6 +54,30 @@ function formatChange(change: AdapterChangeItem): string {
   return `${kindLabel}：${item.label || item.name || change.id || ''} ${verb}`;
 }
 
+const installModeOptions = computed<SelectOptionItem[]>(() => [
+  { value: 'install', label: '安装为新方案' },
+  { value: 'copy', label: '另存本地副本' },
+  ...(hasExisting.value ? [{ value: 'update', label: '更新已有方案' }] : []),
+]);
+const updateSchemeOptions = computed<SelectOptionItem[]>(() =>
+  matchingSchemes.value.map((s) => ({ value: s.id, label: s.name })),
+);
+
+function conflictOptions(conflict: AdapterConflictItem): SelectOptionItem[] {
+  if (conflict.kind === 'local_override') {
+    return [
+      { value: '', label: '请选择处理方式' },
+      { value: 'incoming', label: '采用新方案' },
+      { value: 'local', label: '保留本地内容' },
+    ];
+  }
+  return [
+    { value: '', label: '请选择处理方式' },
+    { value: 'incoming', label: '采用新方案，保留历史信息' },
+    ...(conflict.kind !== 'setting' ? [{ value: 'history', label: '保存为历史信息' }] : []),
+  ];
+}
+
 function notifySubmit(): void {
   const unresolved =
     updating.value && currentConflicts.value.some((c) => !resolutions[c.id]);
@@ -63,7 +87,6 @@ function notifySubmit(): void {
 watch([installMode, updateSchemeId], () => {
   for (const key of Object.keys(resolutions)) delete resolutions[key];
   notifySubmit();
-  syncNativeSelects(props.hostEl);
 });
 
 notifySubmit();
@@ -100,21 +123,24 @@ defineExpose({
   </div>
   <label class="form-row">
     安装方式
-    <span style="display: contents">
-      <select v-model="installMode" data-install-mode>
-        <option value="install">安装为新方案</option>
-        <option value="copy">另存本地副本</option>
-        <option v-if="hasExisting" value="update">更新已有方案</option>
-      </select>
-    </span>
+    <SelectField
+      v-model="installMode"
+      :options="installModeOptions"
+      data-install-mode
+      aria-label="安装方式"
+      block
+    />
   </label>
   <label class="form-row" :hidden="!updating">
     已有方案
-    <span style="display: contents">
-      <select v-model="updateSchemeId" data-update-scheme>
-        <option v-for="s in matchingSchemes" :key="s.id" :value="s.id">{{ s.name }}</option>
-      </select>
-    </span>
+    <SelectField
+      v-model="updateSchemeId"
+      :options="updateSchemeOptions"
+      :hidden="!updating"
+      data-update-scheme
+      aria-label="已有方案"
+      block
+    />
   </label>
   <div>
     <p v-for="(change, idx) in currentChanges" :key="idx" class="field-help">
@@ -124,25 +150,14 @@ defineExpose({
   <div>
     <label v-for="conflict in currentConflicts" :key="conflict.id" class="form-row">
       {{ conflict.message }}
-      <span style="display: contents">
-        <select
-          :value="resolutions[conflict.id] || ''"
-          @change="
-            resolutions[conflict.id] = ($event.target as HTMLSelectElement).value;
-            notifySubmit();
-          "
-        >
-          <option value="">请选择处理方式</option>
-          <template v-if="conflict.kind === 'local_override'">
-            <option value="incoming">采用新方案</option>
-            <option value="local">保留本地内容</option>
-          </template>
-          <template v-else>
-            <option value="incoming">采用新方案，保留历史信息</option>
-            <option v-if="conflict.kind !== 'setting'" value="history">保存为历史信息</option>
-          </template>
-        </select>
-      </span>
+      <SelectField
+        :model-value="resolutions[conflict.id] || ''"
+        :options="conflictOptions(conflict)"
+        :aria-label="conflict.message"
+        block
+        @update:model-value="resolutions[conflict.id] = $event"
+        @change="notifySubmit()"
+      />
     </label>
   </div>
 </template>

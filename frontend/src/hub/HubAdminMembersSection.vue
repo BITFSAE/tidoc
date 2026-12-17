@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue';
 import { Api } from '../api';
 import { closeEntryMenu, el, esc, showContextMenu, toast, uiIcon } from '../app';
+import SelectField from '../select/SelectField.vue';
 import HubIcon from './HubIcon.vue';
 import {
   captureHubSession,
@@ -34,6 +35,18 @@ const memberSearch = ref(props.uiPrefs.memberSearch);
 const memberRole = ref(props.uiPrefs.memberRole);
 const memberStatus = ref(props.uiPrefs.memberStatus);
 const resetBusyIds = reactive(new Set<string>());
+
+const roleFilterOptions = [
+  { value: 'all', label: '全部角色' },
+  { value: 'member', label: '队员' },
+  { value: 'admin', label: '管理员' },
+];
+
+const statusFilterOptions = [
+  { value: 'all', label: '全部状态' },
+  { value: 'active', label: '仅启用' },
+  { value: 'disabled', label: '仅停用' },
+];
 
 const filteredUsers = computed(() => {
   const q = memberSearch.value.trim().toLowerCase();
@@ -200,26 +213,22 @@ function openUserMoreMenu(ev: MouseEvent, user: HubUser): void {
         aria-label="按姓名或审核人搜索成员"
         @input="syncFilterPrefs"
       />
-      <select
+      <SelectField
         id="hubMemberRoleFilter"
         v-model="memberRole"
+        :options="roleFilterOptions"
         aria-label="按角色筛选"
+        block
         @change="syncFilterPrefs"
-      >
-        <option value="all">全部角色</option>
-        <option value="member">队员</option>
-        <option value="admin">管理员</option>
-      </select>
-      <select
+      />
+      <SelectField
         id="hubMemberStatusFilter"
         v-model="memberStatus"
+        :options="statusFilterOptions"
         aria-label="按状态筛选"
+        block
         @change="syncFilterPrefs"
-      >
-        <option value="all">全部状态</option>
-        <option value="active">仅启用</option>
-        <option value="disabled">仅停用</option>
-      </select>
+      />
       <span id="hubMemberFilterCount" class="hub-inline-note">{{ filterCountText }}</span>
     </div>
     <div id="hubMemberList" class="hub-admin-list">

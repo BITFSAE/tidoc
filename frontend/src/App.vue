@@ -1,8 +1,30 @@
 <script setup lang="ts">
+import { computed } from 'vue';
+import SelectField from './select/SelectField.vue';
+import { deriveRailwayDisplayState } from './railway/state';
+import { filterState } from './workspace/state';
+import { setEntryGrouping } from './workspace/viewFilters';
 import ReviewNotices from './workspace/ReviewNotices.vue';
 import TopBar from './workspace/TopBar.vue';
 import FilterToolbar from './workspace/FilterToolbar.vue';
 import SelectionBar from './workspace/SelectionBar.vue';
+
+const BASE_GROUP_OPTIONS = [
+  { value: 'none', label: '不分组' },
+  { value: 'title', label: '抬头' },
+  { value: 'profile', label: '报账人' },
+  { value: 'tag', label: '标签' },
+] as const;
+
+const groupOptions = computed(() => (
+  deriveRailwayDisplayState(filterState).showRailwayGroup
+    ? [
+        ...BASE_GROUP_OPTIONS,
+        { value: 'passenger', label: '乘车人' },
+        { value: 'corridor', label: '往返' },
+      ]
+    : [...BASE_GROUP_OPTIONS]
+));
 </script>
 
 <template>
@@ -15,7 +37,16 @@ import SelectionBar from './workspace/SelectionBar.vue';
         <div class="content-summary">
           <div class="stats" id="stats"></div>
         </div>
-        <div class="chip-toggle" id="railwayGroupControl"><span>分组</span><select id="entryGroupSelect" aria-label="列表分组"><option value="none">不分组</option><option value="title">抬头</option><option value="profile">报账人</option><option value="tag">标签</option><option value="passenger" hidden disabled>乘车人</option><option value="corridor" hidden disabled>往返</option></select></div>
+        <div class="chip-toggle" id="railwayGroupControl">
+          <span>分组</span>
+          <SelectField
+            id="entryGroupSelect"
+            v-model="filterState.groupBy"
+            :options="groupOptions"
+            aria-label="列表分组"
+            @change="setEntryGrouping"
+          />
+        </div>
         <SelectionBar />
       </div>
 

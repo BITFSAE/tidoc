@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { PaymentAiUI } from '../payment-ai-ui';
 import { Api } from '../api';
 import { fmtMoney, toast } from '../workspace/common';
@@ -38,9 +40,35 @@ const inspectHint = computed(() => (
     : null
 ));
 
-function isLive(att: EntryAttachment): boolean {
-  return isLiveEntryAttachment(att, props.entry);
+const roleOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '调整材料角色' },
+  ...props.reclassifiableRoles.map((role) => ({
+    value: role.id,
+    label: role.label || role.id,
+  })),
+]);
+
+const typeOptions: readonly SelectOptionItem[] = ATTACHMENT_TYPE_OPTS.map(([value, label]) => ({
+  value,
+  label,
+}));
+
+function resolveSelectedRoleId(): string {
+  if (!isLiveEntryAttachment(props.attachment, props.entry)) return '';
+  const roleId = attachmentRoleId(props.attachment);
+  return props.reclassifiableRoles.some((role) => role.id === roleId) ? roleId : '';
 }
+
+const selectedRoleId = ref(resolveSelectedRoleId());
+const selectedType = ref(props.attachment.type || '');
+
+watch(
+  () => [props.attachment, props.reclassifiableRoles, props.entry.scheme_revision_id],
+  () => {
+    selectedRoleId.value = resolveSelectedRoleId();
+    selectedType.value = props.attachment.type || '';
+  },
+);
 
 async function preparePaymentAi(kind: string, path?: string): Promise<string | null> {
   if (kind !== 'payment_screenshot' || !path) return null;
@@ -55,31 +83,42 @@ async function runRowAction(action: () => Promise<void>): Promise<void> {
   }
 }
 
-function onChangeRole(ev: Event): Promise<void> {
-  const roleId = (ev.target as HTMLSelectElement).value;
-  if (!roleId) return Promise.resolve();
+function onChangeRole(roleId: string): Promise<void> {
+  if (!roleId) {
+    selectedRoleId.value = resolveSelectedRoleId();
+    return Promise.resolve();
+  }
   return runRowAction(async () => {
-    const jobId = await preparePaymentAi(roleId, props.attachment.abs_path);
-    await Api.reclassifyAttachment(props.attachment.id, roleId, jobId);
-    toast('材料角色已更新', 'ok');
-    await props.onReopen({ affectsStatus: true });
+    try {
+      const jobId = await preparePaymentAi(roleId, props.attachment.abs_path);
+      await Api.reclassifyAttachment(props.attachment.id, roleId, jobId);
+      toast('材料角色已更新', 'ok');
+      await props.onReopen({ affectsStatus: true });
+    } catch (err) {
+      selectedRoleId.value = resolveSelectedRoleId();
+      throw err;
+    }
   });
 }
 
-function onChangeType(ev: Event): Promise<void> {
-  const nextType = (ev.target as HTMLSelectElement).value;
+function onChangeType(nextType: string): Promise<void> {
   return runRowAction(async () => {
-    const jobId = await preparePaymentAi(nextType, props.attachment.abs_path);
-    const result = await Api.updateAttachment(props.attachment.id, {
-      type: nextType,
-      payment_ai_job_id: jobId ?? undefined,
-    });
-    const reset = result.paid_amount_reset;
-    toast(
-      reset?.reset ? `材料类型已更新，实付已恢复为 ${fmtMoney(reset.value)}` : '材料类型已更新',
-      'ok',
-    );
-    await props.onReopen({ affectsStatus: true });
+    try {
+      const jobId = await preparePaymentAi(nextType, props.attachment.abs_path);
+      const result = await Api.updateAttachment(props.attachment.id, {
+        type: nextType,
+        payment_ai_job_id: jobId ?? undefined,
+      });
+      const reset = result.paid_amount_reset;
+      toast(
+        reset?.reset ? `材料类型已更新，实付已恢复为 ${fmtMoney(reset.value)}` : '材料类型已更新',
+        'ok',
+      );
+      await props.onReopen({ affectsStatus: true });
+    } catch (err) {
+      selectedType.value = props.attachment.type || '';
+      throw err;
+    }
   });
 }
 
@@ -150,36 +189,28 @@ function onDelete(): Promise<void> {
       >{{ inspectHint.text }}</small>
     </span>
     <div class="attach-actions">
-      <select
+      <SelectField
         v-if="byRole"
+        v-model="selectedRoleId"
         class="attach-type-select"
         :data-att-role="attachment.id"
+        :options="roleOptions"
         aria-label="调整材料角色"
         :disabled="reimbLocked"
+        block
         @change="onChangeRole"
-      >
-        <option value="">调整材料角色</option>
-        <option
-          v-for="role in reclassifiableRoles"
-          :key="role.id"
-          :value="role.id"
-          :selected="role.id === attachmentRoleId(attachment) && isLive(attachment)"
-        >{{ role.label }}</option>
-      </select>
-      <select
+      />
+      <SelectField
         v-else
+        v-model="selectedType"
         class="attach-type-select"
         :data-att-type="attachment.id"
+        :options="typeOptions"
+        aria-label="材料类型"
         :disabled="reimbLocked"
+        block
         @change="onChangeType"
-      >
-        <option
-          v-for="[v, l] in ATTACHMENT_TYPE_OPTS"
-          :key="v"
-          :value="v"
-          :selected="v === attachment.type"
-        >{{ l }}</option>
-      </select>
+      />
       <input
         class="attach-note"
         :data-att-note="attachment.id"

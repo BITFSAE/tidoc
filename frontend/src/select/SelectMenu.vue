@@ -74,6 +74,7 @@ onBeforeUnmount(() => {
         role="option"
         :data-index="index"
         :data-value="encodeValue(option.value)"
+        :data-tooltip="option.title || undefined"
         :aria-selected="option.value === selectedValue ? 'true' : 'false'"
         :aria-disabled="option.disabled ? 'true' : undefined"
       >

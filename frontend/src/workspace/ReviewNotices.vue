@@ -1,37 +1,37 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { Api } from '../api';
-import { State } from './state';
+import { entryState, filterState } from './state';
 import { CHECK_CATEGORIES, toast } from './common';
 import { isEntryReimbursed, setQuickView } from './entries';
 import { batchReparse } from './ocr';
 
 const categories = computed(() => {
-  const counts = State.checkCategoryCounts;
+  const counts = filterState.checkCategoryCounts;
   if (!counts) return [];
   // 核对最后一条后保留已选类别，避免自动跳回全部。
   return [['', '全部'], ...CHECK_CATEGORIES, ['reviewed', '已核对']]
-    .filter(([id]) => !id || counts[id] || State.checkCategory === id)
+    .filter(([id]) => !id || counts[id] || filterState.checkCategory === id)
     .map(([id, label]) => ({ id, label, count: counts[id] || 0 }));
 });
 
 const outdated = computed(() => {
-  const notice = State.invoiceRecognitionNotice;
+  const notice = entryState.invoiceRecognitionNotice;
   if (!notice || notice.dismissed) return [];
-  return State.entries
+  return entryState.entries
     .filter(entry => entry.invoice_recognition_outdated && !isEntryReimbursed(entry))
     .map(entry => entry.id);
 });
 const saving = ref(false);
 
 async function dismiss() {
-  const notice = State.invoiceRecognitionNotice;
+  const notice = entryState.invoiceRecognitionNotice;
   if (!notice || saving.value) return;
   saving.value = true;
   try {
     const saved = await Api.dismissInvoiceRecognitionNotice(notice.version);
-    if (State.invoiceRecognitionNotice?.version === saved.version) {
-      State.invoiceRecognitionNotice = saved;
+    if (entryState.invoiceRecognitionNotice?.version === saved.version) {
+      entryState.invoiceRecognitionNotice = saved;
     }
   } catch (error) {
     toast(error instanceof Error ? error.message : String(error), 'err');
@@ -46,8 +46,8 @@ async function dismiss() {
     <template v-for="item in categories" :key="item.id">
       <span v-if="item.id === 'reviewed'" class="check-category-divider" aria-hidden="true"></span>
       <button type="button" class="check-category-btn" :data-check-category="item.id"
-        :class="{ reviewed: item.id === 'reviewed', active: State.checkCategory === item.id }"
-        :aria-pressed="State.checkCategory === item.id" @click="setQuickView('warning', item.id)">
+        :class="{ reviewed: item.id === 'reviewed', active: filterState.checkCategory === item.id }"
+        :aria-pressed="filterState.checkCategory === item.id" @click="setQuickView('warning', item.id)">
         {{ item.label }}<span>{{ item.count }}</span>
       </button>
     </template>

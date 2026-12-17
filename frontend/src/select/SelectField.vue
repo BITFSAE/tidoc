@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, useAttrs, watch, type CSSProperties } from 'vue';
-import SelectTrigger from './SelectTrigger.vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import {
   closeIfSessionActive,
   handleTriggerKeydown,
@@ -9,19 +8,20 @@ import {
 } from './controller';
 import type { SelectMenuSession, SelectOptionItem } from './types';
 
-defineOptions({ inheritAttrs: false });
-
 const props = withDefaults(defineProps<{
   modelValue?: string;
   options: readonly SelectOptionItem[];
   disabled?: boolean;
   hidden?: boolean;
   ariaLabel?: string;
+  ariaDescribedby?: string;
+  ariaInvalid?: 'true' | 'false';
   placeholder?: string;
   block?: boolean;
   maxWidth?: string;
   justifyContent?: string;
-  triggerId?: string;
+  id?: string;
+  title?: string;
 }>(), {
   modelValue: '',
   disabled: false,
@@ -35,24 +35,11 @@ const emit = defineEmits<{
   change: [value: string];
 }>();
 
-const attrs = useAttrs();
 const fieldRef = ref<HTMLSpanElement | null>(null);
-const triggerCompRef = ref<InstanceType<typeof SelectTrigger> | null>(null);
+const trigger = ref<HTMLButtonElement | null>(null);
 const expanded = ref(false);
 const controlsId = ref<string | undefined>(undefined);
 const activeDescendantId = ref<string | undefined>(undefined);
-
-const fieldAttrs = computed(() => {
-  const rest: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(attrs)) {
-    if (key !== 'id') rest[key] = value;
-  }
-  return rest;
-});
-
-const resolvedTriggerId = computed(() => (
-  props.triggerId || (typeof attrs.id === 'string' && attrs.id ? attrs.id : undefined)
-));
 
 const selectedOption = computed(() => (
   props.options.find((option) => option.value === props.modelValue) ?? null
@@ -69,25 +56,12 @@ const triggerAriaLabel = computed(() => (
   props.ariaLabel || selectedOption.value?.label || undefined
 ));
 
-const fieldStyle = computed<CSSProperties>(() => ({
-  display: props.block ? 'block' : 'inline-block',
-  border: '0',
-  outline: '0',
-  padding: '0',
-  margin: '0',
-  background: 'none',
-  boxShadow: 'none',
-  color: 'inherit',
-  font: 'inherit',
-  overflow: 'visible',
-}));
-
 const session: SelectMenuSession = {
   get anchorEl(): HTMLElement {
     return fieldRef.value as HTMLElement;
   },
   get triggerEl(): HTMLElement {
-    return (triggerCompRef.value?.trigger ?? fieldRef.value) as HTMLElement;
+    return (trigger.value ?? fieldRef.value) as HTMLElement;
   },
   isActive: () => Boolean(!props.disabled && !props.hidden && fieldRef.value?.isConnected),
   getOptions: () => props.options,
@@ -119,7 +93,7 @@ function onTriggerKeydown(event: KeyboardEvent): void {
 }
 
 function focus(options?: FocusOptions): void {
-  triggerCompRef.value?.focus(options);
+  trigger.value?.focus(options);
 }
 
 watch(
@@ -142,32 +116,50 @@ onBeforeUnmount(() => {
 
 defineExpose({
   focus,
-  trigger: computed(() => triggerCompRef.value?.trigger ?? null),
+  trigger,
 });
 </script>
 
 <template>
   <span
     ref="fieldRef"
-    v-bind="fieldAttrs"
     class="select-field"
     :class="{ 'is-block': block, 'is-disabled': disabled, hidden }"
-    :style="fieldStyle"
+    :hidden="hidden || undefined"
   >
-    <SelectTrigger
-      ref="triggerCompRef"
-      :trigger-id="resolvedTriggerId"
-      :label="currentLabel"
-      :disabled="disabled"
-      :expanded="expanded"
+    <button
+      :id="id"
+      ref="trigger"
+      type="button"
+      class="select-trigger"
+      aria-haspopup="listbox"
+      :aria-expanded="expanded ? 'true' : 'false'"
       :aria-label="triggerAriaLabel"
-      :controls-id="controlsId"
-      :active-descendant-id="activeDescendantId"
-      :justify-content="justifyContent"
-      :is-block="block"
-      :max-width="maxWidth"
-      @click="onTriggerClick"
+      :aria-describedby="ariaDescribedby"
+      :aria-invalid="ariaInvalid"
+      :aria-controls="controlsId"
+      :aria-activedescendant="activeDescendantId"
+      :title="title || undefined"
+      :disabled="disabled"
+      :style="{ maxWidth, justifyContent }"
+      @click.prevent="onTriggerClick"
       @keydown="onTriggerKeydown"
-    />
+    >
+      <span class="select-value" data-select-value>{{ currentLabel }}</span>
+      <svg
+        class="select-chevron"
+        viewBox="0 0 24 24"
+        width="13"
+        height="13"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.75"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </button>
   </span>
 </template>

@@ -176,7 +176,6 @@
 }
 .chip-select.is-filtered > svg, .chip-toggle.is-filtered > svg,
 .chip-select.is-filtered .chip-label { color: var(--primary); }
-.chip-select.is-filtered select { color: var(--univ-ink); font-weight: 600; }
 .chip-label { font-weight: 600; color: var(--ink-soft); white-space: nowrap; }
 .chip-split { gap: 3px; padding-left: 0; }
 .chip-group-toggle {
@@ -190,13 +189,6 @@
 .chip-group-toggle:hover > svg, .chip-group-toggle[aria-pressed="true"] > svg { color: inherit; }
 .chip-group-toggle[aria-pressed="true"] { background: var(--primary-soft); color: var(--primary); }
 .chip-group-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.chip-select select {
-  border: none; background: transparent; font-size: 12px; padding: 0 0 0 2px; outline: none; cursor: pointer; color: var(--ink);
-  font-family: inherit; appearance: none; -webkit-appearance: none; -moz-appearance: none;
-  max-width: 124px; min-width: 0; padding-right: 12px;
-}
-.chip-select select:focus { box-shadow: none; }
-.chip-select::after { content: "▾"; margin-left: -10px; color: var(--ink-faint); font-size: 10px; pointer-events: none; }
 .title-filter-chip { position: relative; }
 .title-notice-dot {
   display: none; position: absolute; top: 4px; right: 4px; width: 7px; height: 7px;
@@ -205,23 +197,8 @@
 }
 .title-filter-chip.has-custom-title .title-notice-dot { display: block; }
 .chip-toggle { user-select: none; }
-.chip-toggle select {
-  border: none; background: transparent; font-size: 12px; padding: 0 0 0 2px; outline: none; cursor: pointer; color: var(--ink);
-  font-family: inherit; appearance: none; -webkit-appearance: none; -moz-appearance: none;
-  min-width: 0; max-width: 124px;
-}
 .chip-toggle.sort-chip {
   padding-right: 8px;
-}
-.chip-toggle.sort-chip select {
-  padding-right: 18px;
-}
-.chip-toggle.sort-chip::after {
-  content: "▾";
-  color: var(--ink-faint);
-  font-size: 10px;
-  margin-left: -10px;
-  pointer-events: none;
 }
 .chip-toggle.active { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
 /* 排序方向：贴在排序下拉右侧的小按钮，向下箭头表示从大到小 / 从新到旧 */
@@ -265,10 +242,6 @@
 }
 .adv-quick button:hover { color: var(--primary); }
 .adv-quick button.active { color: var(--primary); font-weight: 600; }
-.adv-field select {
-  min-width: 116px; height: var(--control-h); line-height: 31px;
-  padding: 0 30px 1px 12px;
-}
 /* “起—止”区间合并为单个控件，消除两框之间的死白 */
 .adv-range {
   display: inline-flex; align-items: center; gap: 2px;
@@ -287,10 +260,7 @@
 .adv-range input:focus { border: none; box-shadow: none; }
 .adv-range span { color: var(--ink-faint); font-size: 12px; flex-shrink: 0; }
 .adv-field.is-filtered > label, .adv-field.is-filtered .adv-field-head > label { color: var(--primary); }
-.adv-field.is-filtered select,
 .adv-field.is-filtered .adv-range { background: var(--primary-soft); border-color: var(--primary-line); color: var(--univ-ink); }
-.adv-field.is-filtered select { font-weight: 600; }
-.adv-field.is-filtered select:focus,
 .adv-field.is-filtered .adv-range:focus-within { border-color: var(--primary-line); box-shadow: none; }
 .adv-actions { margin-left: 0; align-self: flex-end; }
 .adv-clear-btn {

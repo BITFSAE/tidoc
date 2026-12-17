@@ -1,9 +1,8 @@
-import { RailwayUI } from '../railway-ui';
 import { HubUI } from '../hub-ui';
 import { selectionState, batchState } from './state';
 import { $, VIEW_BATCH_FILTER_KEY } from './common';
 import { persistViewPreference } from './startup';
-import { syncSortDirButton, refreshEntries } from './filters';
+import { refreshEntries } from './filters';
 import { stepEntryTab, syncFilterControlStates, resetNonBatchFilters } from './entries';
 import { selectAllVisible, clearEntrySelection } from './selection';
 import { renderBatchFolders, tagSelectionFlow } from './batches';
@@ -12,16 +11,12 @@ import { openNewEntry } from './create';
 import { setupGlobalDrop, setupClipboardUpload } from './drop';
 
 export function bindEvents(): void {
-  syncSortDirButton();
-  RailwayUI.bind(() => {
-    syncFilterControlStates();
-    return refreshEntries();
-  });
   setupGlobalDrop();
   setupClipboardUpload();
   $('#entryList')?.addEventListener('keydown', stepEntryTab);
 
   document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.defaultPrevented) return;
     if (e.key === 'Escape') {
       const activeModal = $('#modalRoot')?.lastChild as (ChildNode & { _closeModal?: () => void }) | null;
       if (activeModal?._closeModal) {
@@ -32,7 +27,7 @@ export function bindEvents(): void {
     }
     // 弹窗打开时，列表快捷键（/、n、t、?、Cmd+A）不应作用到后面的页面。
     if ($('#modalRoot')?.lastChild) return;
-    if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input, textarea, select'))) {   // 事件目标可能是 document（脚本派发的事件），没有 matches
+    if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.matches('input, textarea, .select-trigger'))) {   // 事件目标可能是 document（脚本派发的事件），没有 matches
       if (e.key === 'Escape') e.target.blur();
       return;
     }

@@ -1,6 +1,7 @@
 import { reactive, type Component } from 'vue';
-import { State, actualBatchId, el, modal } from '../app';
+import { actualBatchId, el, modal } from '../app';
 import { mountVue } from '../mount';
+import { batchState } from '../workspace/state';
 import type {
   ActionOptions,
   BatchBarSnapshot,
@@ -168,16 +169,16 @@ export function canSyncBatch(batch: TidocBatch | null | undefined): boolean {
 }
 
 export function activeBatchIdFromState(): string {
-  if (typeof State === 'undefined') return '';
-  const filter = String(State.batchFilter || '');
+  if (typeof batchState === 'undefined') return '';
+  const filter = String(batchState.batchFilter || '');
   if (typeof actualBatchId === 'function') return actualBatchId();
   return filter === 'archived' || filter === 'unbatched' || filter.startsWith('__') ? '' : filter;
 }
 
 export function resolveBatchById(batchId: string): TidocBatch | null {
-  if (!batchId || typeof State === 'undefined') return null;
-  const batches = (State.batches || []) as TidocBatch[];
-  const currentBatch = State.currentBatch as TidocBatch | null;
+  if (!batchId || typeof batchState === 'undefined') return null;
+  const batches = (batchState.batches || []) as TidocBatch[];
+  const currentBatch = batchState.currentBatch as TidocBatch | null;
   return batches.find((item) => item.id === batchId)
     || (currentBatch?.id === batchId ? currentBatch : null);
 }
@@ -189,8 +190,8 @@ export function activeBatchObject(): TidocBatch | null {
 // 「未进批次」看板不是批次；聚焦本地批次但未共享时也没有可审核的条目。
 export function batchReviewAvailable(): boolean {
   if (!isAdmin()) return false;
-  if (typeof State === 'undefined') return false;
-  if (String(State.batchFilter || '') === 'unbatched') return false;
+  if (typeof batchState === 'undefined') return false;
+  if (String(batchState.batchFilter || '') === 'unbatched') return false;
   const batchId = activeBatchIdFromState();
   if (!batchId) return true;
   const batch = resolveBatchById(batchId);
@@ -249,15 +250,6 @@ export function formatSyncTime(iso?: string | null): string {
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   return m[1] === today ? m[2] : `${m[1].slice(5)} ${m[2]}`;
-}
-
-export function enhanceSelectsIn(root: ParentNode | null | undefined): void {
-  if (!root || typeof window === 'undefined') return;
-  const tidocSelect = (window as unknown as {
-    TidocSelect?: { enhanceSelects?: (node: ParentNode) => unknown; prune?: () => void };
-  }).TidocSelect;
-  tidocSelect?.prune?.();
-  tidocSelect?.enhanceSelects?.(root);
 }
 
 export function setButtonBusy(

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
+import { computed, ref } from 'vue';
 import { Api } from '../api';
 import { toast } from '../app';
-import { enhanceSelectsIn, isAdmin as isHubAdmin } from './state';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
+import { isAdmin as isHubAdmin } from './state';
 import {
   SYNC_LABELS,
   type ApiError,
@@ -23,7 +25,6 @@ const props = defineProps<{
 
 const isAdmin = computed(() => isHubAdmin());
 const allowNewSpace = computed(() => isAdmin.value && props.canCreateSpace);
-const rootRef = ref<HTMLElement | null>(null);
 const autoSync = ref<boolean>(props.shared ? !!props.shared.auto_sync : false);
 const autoSyncBusy = ref(false);
 const detachBusy = ref(false);
@@ -44,6 +45,20 @@ const otherNamesText = computed(() => {
 });
 
 const noChoices = computed(() => !props.choices.length && !allowNewSpace.value);
+
+const spaceOptions = computed<SelectOptionItem[]>(() => {
+  const opts: SelectOptionItem[] = [];
+  if (allowNewSpace.value) {
+    opts.push({ value: '', label: '新建同名共享批次' });
+  }
+  for (const item of props.choices) {
+    opts.push({
+      value: item.id,
+      label: `${item.name}${item.status === 'closed' ? '（已截止）' : ''}`,
+    });
+  }
+  return opts;
+});
 
 async function handleAutoSyncChange(): Promise<void> {
   if (!props.batch) return;
@@ -80,15 +95,11 @@ function getSelection(): { spaceId: string; autoSync: boolean } {
   };
 }
 
-onMounted(() => {
-  void nextTick(() => enhanceSelectsIn(rootRef.value));
-});
-
 defineExpose({ getSelection });
 </script>
 
 <template>
-  <div ref="rootRef" class="hub-batch-settings">
+  <div class="hub-batch-settings">
     <template v-if="shared">
       <div class="hub-batch-summary">
         <b>{{ shared.space_name || batch?.name }}</b>
@@ -124,12 +135,13 @@ defineExpose({ getSelection });
     <template v-else>
       <div class="form-row">
         <label for="hubBatchSpace">共享批次</label>
-        <select id="hubBatchSpace" v-model="selectedSpaceId">
-          <option v-if="allowNewSpace" value="">新建同名共享批次</option>
-          <option v-for="item in choices" :key="item.id" :value="item.id">
-            {{ item.name }}{{ item.status === 'closed' ? '（已截止）' : '' }}
-          </option>
-        </select>
+        <SelectField
+          id="hubBatchSpace"
+          v-model="selectedSpaceId"
+          :options="spaceOptions"
+          aria-label="共享批次"
+          block
+        />
       </div>
       <label class="hub-inline-check">
         <input id="hubBatchAutoSync" v-model="autoSync" type="checkbox" />

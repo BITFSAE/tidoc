@@ -72,7 +72,7 @@ SHIM = """<script>(function () {
   }
   // 多个场景共用同一份数据，启动时可能已恢复目标批次。再次点击会取消筛选。
   async function showBatch(id) {
-    if (State.batchFilter !== id) await focusBatch(id);
+    if (batchState.batchFilter !== id) await focusBatch(id);
   }
   function cards() { return [].slice.call(document.querySelectorAll(".entry-card")); }
   // 关掉入场动画和过渡：截图不应停在弹窗淡入、卡片放大的中间状态。
@@ -104,7 +104,7 @@ SHIM = """<script>(function () {
   var hubShot = %(hub_shot)s;
   function hubReady(done) {
     until(function () {
-      return HubUI.isConnected() && State.entries.some(function (entry) { return entry.id === hubShot.entryIds[0]; });
+      return HubUI.isConnected() && entryState.entries.some(function (entry) { return entry.id === hubShot.entryIds[0]; });
     }, done);
   }
   function hubSpace(action, done) {
@@ -131,15 +131,15 @@ SHIM = """<script>(function () {
     });
   }
   function detailReturnScene(mode) {
-    until(function () { return State.entries.length > 1 && cards().length > 1; }, async function () {
+    until(function () { return entryState.entries.length > 1 && cards().length > 1; }, async function () {
       var ids = detailEntryIds(), expected = ids[mode === "next" ? 1 : 0];
       await openEntryDetail(ids[0]);
       if (mode === "next") {
         document.querySelector('[data-detail-nav="next"]').click();
-        until(function () { return State.activeDetailEntryId === expected; }, closeDetail);
+        until(function () { return entryState.activeDetailEntryId === expected; }, closeDetail);
       } else closeDetail();
       function closeDetail() {
-        var mask = State.activeDetailModal.mask;
+        var mask = entryState.activeDetailModal.mask;
         if (mode === "escape") mask.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
         else if (mode === "mask") {
           mask.dispatchEvent(new MouseEvent("mousedown", {bubbles: true}));
@@ -174,7 +174,7 @@ SHIM = """<script>(function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await showBatch(hubShot.batchId);
-        await HubUI.openBatchSharing(State.currentBatch);
+        await HubUI.openBatchSharing(batchState.currentBatch);
         until(function () { return document.querySelector("#hubBatchAutoSync"); }, settle);
       });
     },
@@ -191,7 +191,7 @@ SHIM = """<script>(function () {
         await showBatch(hubShot.batchId);
         await addSelectionToBatch(hubShot.entryIds.slice(0, 2));
         until(function () { return document.querySelector('[data-batch-destination]'); }, function () {
-          var target = State.batches.find(function (batch) { return batch.name === '12 月报账'; });
+          var target = batchState.batches.find(function (batch) { return batch.name === '12 月报账'; });
           document.querySelector('[data-batch-destination="' + target.id + '"]').click();
           settle();
         });
@@ -209,7 +209,7 @@ SHIM = """<script>(function () {
       });
     },
     "hub-member-login": function () {
-      until(function () { return State.profiles.length; }, async function () {
+      until(function () { return profileState.profiles.length; }, async function () {
         await HubUI.openSettings();
         until(function () { return document.querySelector("#hubLoginCode"); }, settle);
       });
@@ -249,12 +249,12 @@ SHIM = """<script>(function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await showBatch(hubShot.batchId);
-        await HubUI.syncBatch(State.currentBatch);
+        await HubUI.syncBatch(batchState.currentBatch);
         until(function () {
           return !document.querySelector(".hub-batch-bar.is-syncing")
             && document.querySelector("[data-hub-needs-fix]")
             && document.querySelector("[data-hub-updated]")
-            && State.entries.some(function (e) { return e.hub?.review_state === "needs_fix"; });
+            && entryState.entries.some(function (e) { return e.hub?.review_state === "needs_fix"; });
         }, settle);
       });
     },
@@ -262,7 +262,7 @@ SHIM = """<script>(function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await showBatch(hubShot.batchId);
-        await HubUI.syncBatch(State.currentBatch);
+        await HubUI.syncBatch(batchState.currentBatch);
         until(function () {
           return !document.querySelector(".hub-batch-bar.is-syncing")
             && document.querySelector('[data-card-action="hub-approve"]')
@@ -275,13 +275,13 @@ SHIM = """<script>(function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await showBatch(hubShot.batchId);
-        await HubUI.syncBatch(State.currentBatch);
+        await HubUI.syncBatch(batchState.currentBatch);
         until(function () {
           return !document.querySelector(".hub-batch-bar.is-syncing")
-            && State.entries.length >= 4
+            && entryState.entries.length >= 4
             && document.querySelector("#batchHubReviewBtn:not(.hidden)");
         }, function () {
-          State.entries.forEach(function (entry) { selectEntryFromCard(entry.id, false); });
+          entryState.entries.forEach(function (entry) { selectEntryFromCard(entry.id, false); });
           until(function () {
             return document.querySelector("#batchHubReviewBtn:enabled:not(.hidden)");
           }, function () {
@@ -297,7 +297,7 @@ SHIM = """<script>(function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await showBatch(hubShot.batchId);
-        await HubUI.syncBatch(State.currentBatch);
+        await HubUI.syncBatch(batchState.currentBatch);
         until(function () {
           return document.querySelector("#hubBatchBar")?.textContent.includes("审核状态未同步");
         }, function () {
@@ -312,7 +312,7 @@ SHIM = """<script>(function () {
       hubReady(async function () {
         await HubUI.refreshState();
         await showBatch(hubShot.batchId);
-        openBatchMenu(24, 24, State.currentBatch);
+        openBatchMenu(24, 24, batchState.currentBatch);
         until(function () { return document.querySelector(".entry-context-menu"); }, function (menu) {
           var copy = menu.cloneNode(true);
           closeEntryMenu();
@@ -360,7 +360,7 @@ SHIM = """<script>(function () {
         until(function () { return button.textContent.indexOf("确认") === 0 && !button.disabled; }, function () {
           button.click();
           until(function () {
-            return State.entries.some(function (entry) {
+            return entryState.entries.some(function (entry) {
               return entry.id === hubShot.entryIds[0] && entry.hub?.review_state === "needs_fix";
             });
           }, function () { hubDetail("needs_fix"); });
@@ -369,7 +369,7 @@ SHIM = """<script>(function () {
     },
     "check-menu": function () {
       until(function () { return pickCard("锂电池组"); }, function (card) {
-        var entry = State.entries.find(function (item) { return item.id === card.dataset.entryId; });
+        var entry = entryState.entries.find(function (item) { return item.id === card.dataset.entryId; });
         openCheckMenu(24, 24, entry);
         until(function () { return document.querySelector(".check-menu .check-line"); }, function () {
           var menu = document.querySelector(".check-menu").cloneNode(true);
@@ -381,8 +381,8 @@ SHIM = """<script>(function () {
       });
     },
     "grouped-entries": function () {
-      until(function () { return cards().length && State.batches.length; }, function () {
-        var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
+      until(function () { return cards().length && batchState.batches.length; }, function () {
+        var batch = batchState.batches.find(function (item) { return item.name === "9 月第一批"; });
         setEntryGrouping("profile");
         showBatch(batch.id).then(function () { settle(); });
       });
@@ -412,7 +412,7 @@ SHIM = """<script>(function () {
     },
     settings: function () {
       // 等条目和报账人都加载完再打开，否则「报账人」会显示 0 个，收款信息一行也不显示。
-      until(function () { return cards().length && State.profiles.length > 1; }, function () {
+      until(function () { return cards().length && profileState.profiles.length > 1; }, function () {
         document.getElementById("settingsBtn").click();
         until(function () { return document.querySelector(".settings-shell"); }, function () {
           var dev = document.getElementById("setDevOptions");
@@ -466,9 +466,9 @@ SHIM = """<script>(function () {
       }, settle);
     },
     export: function () {
-      until(function () { return cards().length && State.batches.length; }, function () {
-        var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
-        var ids = State.entries.filter(function (entry) {
+      until(function () { return cards().length && batchState.batches.length; }, function () {
+        var batch = batchState.batches.find(function (item) { return item.name === "9 月第一批"; });
+        var ids = entryState.entries.filter(function (entry) {
           return (entry.batches || []).some(function (item) { return item.id === (batch && batch.id); });
         }).map(function (entry) { return entry.id; });
         doExport(ids);
@@ -476,17 +476,17 @@ SHIM = """<script>(function () {
       });
     },
     "batch-edit": function () {
-      until(function () { return State.batches.length; }, function () {
-        var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
+      until(function () { return batchState.batches.length; }, function () {
+        var batch = batchState.batches.find(function (item) { return item.name === "9 月第一批"; });
         renameBatchFlow(batch);
         until(function () { return document.getElementById("bNote"); }, settle);
       });
     },
     "batch-reimbursement": function () {
-      until(function () { return State.batches.length; }, async function () {
-        var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
+      until(function () { return batchState.batches.length; }, async function () {
+        var batch = batchState.batches.find(function (item) { return item.name === "9 月第一批"; });
         await showBatch(batch.id);
-        await openBatchReimbursementDialog(State.currentBatch || batch);
+        await openBatchReimbursementDialog(batchState.currentBatch || batch);
         until(function () { return document.getElementById("reimbHistoryDetails"); }, function (details) {
           details.open = true;
           details.dispatchEvent(new Event("toggle"));
@@ -601,47 +601,49 @@ SHIM = """<script>(function () {
     });
   }
 
-  function selectAndNotify(select, value) {
-    select.value = value;
-    select.dispatchEvent(new Event("change", {bubbles: true}));
+  // 通过实际菜单选择，等待 Vue 提交选中值后再操作下一个控件。
+  function chooseOption(id, label, done) {
+    until(function () { return document.getElementById(id); }, function (trigger) {
+      function selected() { return trigger.textContent.trim() === label; }
+      if (selected()) return done();
+      trigger.click();
+      until(function () {
+        return Array.from(document.querySelectorAll("#selectMenu:not([hidden]) [role=option]"))
+          .find(function (item) { return item.textContent.trim() === label; });
+      }, function (option) {
+        option.click();
+        until(selected, done);
+      });
+    });
   }
-  function optionByText(select, text) {
-    return Array.from(select.options).find(function (option) { return option.textContent.trim() === text; });
-  }
-  // 只看铁路客票：工具条的「类型」筛选。
   function railwayOnly(done) {
-    var type = document.getElementById("filterInvoiceType");
-    var option = type && optionByText(type, "铁路客票");
-    if (option && type.value !== option.value) selectAndNotify(type, option.value);
-    until(function () {
-      return State.entries.length && State.entries.every(function (entry) { return entry.invoice_type === "railway"; });
-    }, done);
+    chooseOption("filterInvoiceType", "铁路客票", function () {
+      until(function () {
+        return entryState.entries.length && entryState.entries.every(function (entry) { return entry.invoice_type === "railway"; });
+      }, done);
+    });
   }
-  // 按「乘车人」或「往返」分组，并按乘车时间排序。
   function railwayGroup(label, done) {
-    var select = document.getElementById("entryGroupSelect");
-    var option = select && optionByText(select, label);
-    if (!option || option.hidden || option.disabled) return;
-    selectAndNotify(select, option.value);
-    var sort = document.getElementById("sortSelect");
-    var sortOption = sort && optionByText(sort, "乘车时间");
-    if (sortOption) selectAndNotify(sort, sortOption.value);
-    until(function () {
-      return State.groupBy === option.value && document.querySelectorAll(".entry-group").length > 1 &&
-        document.querySelectorAll(".entry-card").length === State.entries.length;
-    }, done);
+    chooseOption("entryGroupSelect", label, function () {
+      chooseOption("sortSelect", "乘车时间", function () {
+        until(function () {
+          return document.querySelectorAll(".entry-group").length > 1 &&
+            document.querySelectorAll(".entry-card").length === entryState.entries.length;
+        }, done);
+      });
+    });
   }
   function railwayScene(name) {
     until(function () {
-      return State.batches.find(function (batch) { return batch.name === "11 月差旅报账"; });
+      return batchState.batches.find(function (batch) { return batch.name === "11 月差旅报账"; });
     }, async function (batch) {
       await showBatch(batch.id);
       until(function () {
-        return State.entries.some(function (entry) { return entry.invoice_type === "railway"; });
+        return entryState.entries.some(function (entry) { return entry.invoice_type === "railway"; });
       }, function () {
         if (name === "railway-detail" || name === "railway-refund") {
           var type = name === "railway-refund" ? "refund" : "sale";
-          var entry = State.entries.find(function (item) {
+          var entry = entryState.entries.find(function (item) {
             return item.invoice_type === "railway" && item.railway.business_type === type &&
               (type === "refund" || item.railway.train_number === "G56");
           });

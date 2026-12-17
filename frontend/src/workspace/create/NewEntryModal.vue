@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { Api } from '../../api';
+import DetailProfilePicker from '../../detail/DetailProfilePicker.vue';
 import HtmlFragment from '../../entries/HtmlFragment';
+import SelectField from '../../select/SelectField.vue';
+import type { SelectOptionItem } from '../../select/types';
 import {
   CHECK_LABEL,
   baseName,
@@ -15,8 +18,7 @@ import {
   wrapSvg,
 } from '../common';
 import { checkMessageLines } from '../entries';
-import { openQuickProfileCreate } from '../startup';
-import { State } from '../state';
+import { profileState } from '../state';
 import {
   ENTRY_ROLE_HINTS,
   ENTRY_ROLE_KEYS,
@@ -45,18 +47,26 @@ const props = defineProps<{
   profiles?: Profile[];
 }>();
 
-const availableProfiles = computed(() => props.profiles ?? State.profiles);
+const availableProfiles = computed(() => props.profiles ?? profileState.profiles);
 const resolveInitialProfileId = () => (
-  props.initialProfileId || State.currentProfileId || availableProfiles.value[0]?.id || ''
+  props.initialProfileId || profileState.currentProfileId || availableProfiles.value[0]?.id || ''
 );
 
 const schemeId = ref(props.initialSchemeId);
 const title = ref(props.initialTitle);
 const claimantId = ref(resolveInitialProfileId());
 
-const schemeSelectRef = ref<HTMLSelectElement | null>(null);
-const titleSelectRef = ref<HTMLSelectElement | null>(null);
-const claimantSelectRef = ref<HTMLSelectElement | null>(null);
+const schemeOptions = computed<SelectOptionItem[]>(() => (
+  props.schemes.map((scheme) => ({
+    value: scheme.id,
+    label: scheme.name,
+  }))
+));
+
+const titleOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '自动识别' },
+  ...props.titleChoices,
+]);
 
 const picked = reactive<NewEntryPicks>({
   xml: null,
@@ -163,9 +173,7 @@ const uploadTiles = computed<UploadTileView[]>(() => {
 });
 
 function resolveSchemeId(): string | null {
-  return props.schemes.length > 1
-    ? (schemeSelectRef.value?.value || schemeId.value || null)
-    : null;
+  return props.schemes.length > 1 ? (schemeId.value || null) : null;
 }
 
 async function preview(): Promise<void> {
@@ -213,24 +221,14 @@ function onSchemeChange(): void {
   void preview();
 }
 
-function onCreateProfile(): void {
-  openQuickProfileCreate(async (profile) => {
-    claimantId.value = profile.id;
-    await nextTick();
-    claimantSelectRef.value?.focus();
-  });
-}
-
 function getValues(): NewEntryFormValues {
-  const resolvedProfileId = claimantSelectRef.value?.value
-    || claimantId.value
-    || State.currentProfileId
+  const resolvedProfileId = claimantId.value
+    || profileState.currentProfileId
     || availableProfiles.value[0]?.id
     || '';
-  const resolvedTitle = titleSelectRef.value?.value ?? title.value;
   return {
     profileId: resolvedProfileId,
-    title: resolvedTitle,
+    title: title.value,
     schemeId: resolveSchemeId(),
     picks: {
       xml: picked.xml,
@@ -246,41 +244,38 @@ defineExpose({ getValues });
 </script>
 
 <template>
-  <label v-if="schemes.length > 1" class="form-row">
-    报账方案
-    <select ref="schemeSelectRef" v-model="schemeId" data-import-scheme @change="onSchemeChange">
-      <option v-for="scheme in schemes" :key="scheme.id" :value="scheme.id">{{ scheme.name }}</option>
-    </select>
-  </label>
+  <div v-if="schemes.length > 1" class="form-row">
+    <label>报账方案</label>
+    <SelectField
+      v-model="schemeId"
+      :options="schemeOptions"
+      data-import-scheme
+      aria-label="报账方案"
+      block
+      @change="onSchemeChange"
+    />
+  </div>
 
   <div class="form-row">
-    <label>抬头</label>
-    <select id="neTitle" ref="titleSelectRef" v-model="title">
-      <option value="">自动识别</option>
-      <option v-for="opt in titleChoices" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-    </select>
+    <label for="neTitle">抬头</label>
+    <SelectField
+      id="neTitle"
+      v-model="title"
+      :options="titleOptions"
+      aria-label="抬头"
+      block
+    />
   </div>
 
   <div class="form-row claimant-row">
     <label>报账人</label>
-    <div class="profile-picker-row">
-      <select
-        ref="claimantSelectRef"
-        v-model="claimantId"
-        data-claimant-select
-      >
-        <option v-for="p in availableProfiles" :key="p.id" :value="p.id">
-          {{ p.name }} · {{ p.reviewer }}
-        </option>
-      </select>
-      <button
-        type="button"
-        class="btn small ghost profile-create-btn"
-        @click="onCreateProfile"
-      >
-        新建报账人
-      </button>
-    </div>
+    <DetailProfilePicker
+      v-model="claimantId"
+      :profiles="availableProfiles"
+      :compact="false"
+      create-label="新建报账人"
+      data-claimant-select
+    />
   </div>
 
   <div class="upload-grid">

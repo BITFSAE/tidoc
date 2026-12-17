@@ -1,8 +1,5 @@
 import { Api } from './api';
 import {
-  $$,
-  CLOSE_ICON,
-  State,
   baseName,
   cleanupDroppedPaths,
   el,
@@ -12,6 +9,7 @@ import {
   openBatchImportPreview,
   toast,
 } from './app';
+import { preferenceState } from './workspace/state';
 
 export interface QrTicketApi {
   fetchInvoiceByQr: (
@@ -480,25 +478,8 @@ export function qrSourceLabel(
     : `${fallback}（含 ${fetched} 张取票二维码）`;
 }
 
-// 「也可以把取票二维码图片拖进来」：低调的一行说明，关掉后不再出现。
-export function mountQrTip(slot: Element | null | undefined): void {
-  if (!slot) return;
-  slot.replaceChildren();
-  if (State.qrTipDismissed) return;
-  const tip = el('div', 'qr-tip', `<span>也可以把商家给的取票二维码图片拖进来，或截图后粘贴。</span>
-    <button type="button" class="qr-tip-close" aria-label="不再显示这条说明" title="不再显示">${CLOSE_ICON}</button>`) as HTMLElement;
-  const closeBtn = tip.querySelector('button');
-  if (closeBtn) {
-    closeBtn.onclick = () => {
-      dismissQrTip();
-      $$('.qr-tip').forEach((node) => node.remove());
-    };
-  }
-  slot.appendChild(tip);
-}
-
 export function dismissQrTip(): void {
-  State.qrTipDismissed = true;
+  preferenceState.qrTipDismissed = true;
   try { localStorage.setItem(QR_TIP_KEY, '1'); } catch (e) { /* 浏览器存储不可用时只在本次运行内生效 */ }
   Api.setAppPreference(QR_TIP_KEY, '1').catch(() => {});
 }
@@ -510,5 +491,5 @@ export async function loadQrTipPreference(): Promise<void> {
     try { dismissed = !!(await Api.appPreference(QR_TIP_KEY, '')); } catch (e) {}
     if (dismissed) { try { localStorage.setItem(QR_TIP_KEY, '1'); } catch (e) {} }
   }
-  State.qrTipDismissed = dismissed;
+  preferenceState.qrTipDismissed = dismissed;
 }

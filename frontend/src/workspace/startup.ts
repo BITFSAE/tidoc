@@ -1,5 +1,4 @@
 import type { Batch, BatchListResponse } from '../api';
-import type { SelectRecord } from '../primitives';
 import { importBindleFlow, openBindleBatch } from '../bindle-ui';
 import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
@@ -19,8 +18,6 @@ import {
   applyTitleOptions,
   refreshTitleOptions,
   knownTitleValues,
-  titleChoiceOptions,
-  setProfileChipHidden,
   applyProfileOptions,
   renderProfileSelects,
   syncStaticAdvancedOptions,
@@ -54,7 +51,8 @@ import {
   coreUpdateStage,
   coreUpdateDownloadDetail,
   coreUpdateProgressView,
-  renderCoreUpdateAction,
+  coreUpdateActionView,
+  settingsUpdateCount,
   refreshCoreUpdateRuntime,
   startCoreUpdatePolling,
   handleTopbarUpdateAction,
@@ -62,6 +60,7 @@ import {
   type AutoUpdateStatus,
   type UpdateRuntime,
   type CoreUpdateProgressView,
+  type CoreUpdateActionView,
 } from './startup/update';
 
 export {
@@ -72,8 +71,6 @@ export {
   applyTitleOptions,
   refreshTitleOptions,
   knownTitleValues,
-  titleChoiceOptions,
-  setProfileChipHidden,
   applyProfileOptions,
   renderProfileSelects,
   syncStaticAdvancedOptions,
@@ -97,7 +94,8 @@ export {
   coreUpdateStage,
   coreUpdateDownloadDetail,
   coreUpdateProgressView,
-  renderCoreUpdateAction,
+  coreUpdateActionView,
+  settingsUpdateCount,
   refreshCoreUpdateRuntime,
   startCoreUpdatePolling,
   handleTopbarUpdateAction,
@@ -112,6 +110,7 @@ export type {
   AutoUpdateStatus,
   UpdateRuntime,
   CoreUpdateProgressView,
+  CoreUpdateActionView,
 };
 
 // ------------------------------------------------------------------ 初始化
@@ -166,7 +165,6 @@ export async function init(): Promise<void> {
   setupFastTooltips();
   applyPreferences();
   bindEvents();
-  enhanceNativeSelects();
   let startupUpdate: StartupUpdateState | null = null;
   try { startupUpdate = await Api.startupUpdateState(); } catch (e) {}
   refreshOcrStatus();
@@ -246,12 +244,16 @@ window.handleSecondaryLaunch = handleSecondaryLaunch;
 
 export function refreshOcrStatus(): Promise<void> {
   return Api.ocrComponentStatus()
-    .then((status) => { updateState.ocrStatus = status; applyOcrUiVisibility(); updateOcrSuggestBar(); })
-    .catch(() => { updateState.ocrStatus = null; applyOcrUiVisibility(); updateOcrSuggestBar(); });
+    .then((status) => { updateState.ocrStatus = status; updateOcrSuggestBar(); })
+    .catch(() => { updateState.ocrStatus = null; updateOcrSuggestBar(); });
 }
 
 export function invoiceCloudOcrVisible(): boolean {
-  return !!updateState.ocrStatus?.available && AdapterUI.settings()['assist.cloud_ocr_visible'] !== false;
+  const schemeSettings = profileState.scheme?.definition?.effective_settings;
+  const cloudOcrSetting = schemeSettings && 'assist.cloud_ocr_visible' in schemeSettings
+    ? schemeSettings['assist.cloud_ocr_visible']
+    : (typeof AdapterUI !== 'undefined' ? AdapterUI.settings()['assist.cloud_ocr_visible'] : undefined);
+  return !!updateState.ocrStatus?.available && cloudOcrSetting !== false;
 }
 
 // 「云识别」同时承载发票 OCR 和付款截图 AI；两者都不可用时不显示入口。
@@ -264,27 +266,8 @@ export function verificationAutoVisible(): boolean {
   return preferenceState.verificationAutoCaptcha && preferenceState.verificationAutoSupported && preferenceState.paymentAiAvailable;
 }
 
-export function applyOcrUiVisibility(): void {
-  const invoiceEnabled = invoiceCloudOcrVisible();
-  const cloudEnabled = cloudRecognitionVisible();
-  document.querySelectorAll<HTMLElement>('[data-ocr-ui]').forEach((node) => {
-    node.classList.toggle('hidden', !(node.dataset.view ? invoiceEnabled : cloudEnabled));
-  });
-  const autoVisible = verificationAutoVisible();
-  document.querySelectorAll<HTMLElement>('[data-verification-auto-ui]').forEach((node) => {
-    node.classList.toggle('hidden', !autoVisible);
-  });
-}
-
 export function ocrReady(): boolean {
   return !!(updateState.ocrStatus?.available && updateState.ocrStatus?.credentials_configured);
-}
-
-// 原生 select 的弹出列表由系统绘制、样式不可控，这里换成应用自绘的下拉
-// （组件见 select.ts）。行内 chip、表单行、弹窗和网格单元格里的下拉都会接管，
-// display:none 藏起来的保持原生。
-export function enhanceNativeSelects(root?: ParentNode): SelectRecord[] {
-  return window.TidocSelect?.enhanceSelects(root) || [];
 }
 
 export function setupFastTooltips(): void {

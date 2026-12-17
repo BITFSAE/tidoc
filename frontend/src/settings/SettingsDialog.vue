@@ -3,10 +3,18 @@ import { computed, ref, type Ref } from 'vue';
 import HtmlFragment from '../entries/HtmlFragment';
 import PaymentAiSettings from '../payment/PaymentAiSettings.vue';
 import { PaymentAiUI } from '../payment-ai-ui';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
-import { State } from '../workspace/state';
+import {
+  filterState,
+  preferenceState,
+  profileState,
+  selectionState,
+  updateState,
+} from '../workspace/state';
 import {
   $,
   toast,
@@ -28,7 +36,6 @@ import {
 } from '../workspace/common';
 import {
   refreshOcrStatus,
-  applyOcrUiVisibility,
   scheduleAutoUpdateCheck,
   maybeAutoCheckUpdates,
   setUpdateNotice,
@@ -47,11 +54,26 @@ const props = defineProps<{
   onOpenShortcuts: () => void;
 }>();
 
-const THEME_OPTIONS: Array<[string, string]> = [
-  ['system', '跟随系统'],
-  ['light', '浅色'],
-  ['dark', '深色'],
+const THEME_OPTIONS: readonly SelectOptionItem[] = [
+  { value: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
 ];
+
+const DENSITY_OPTIONS: readonly SelectOptionItem[] = [
+  { value: 'comfortable', label: '标准' },
+  { value: 'compact', label: '精简' },
+];
+
+const themeSelectRef = ref<InstanceType<typeof SelectField> | null>(null);
+
+const defaultTitleOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '全部' },
+  ...props.state.titleOptions.map((title) => ({
+    value: title,
+    label: TITLE_SHORT[title] || title,
+  })),
+]);
 
 const DEV_OPTIONS_STORAGE_KEY = 'tidoc.settings.devOptionsOpen';
 
@@ -94,14 +116,14 @@ const aboutLinks = computed(() => [
 ]);
 
 const profileSummaryText = computed(() => {
-  const count = State.profiles.length;
+  const count = profileState.profiles.length;
   if (!count) return '0 个';
-  const def = State.profiles.find((p) => p.is_default);
+  const def = profileState.profiles.find((p) => p.is_default);
   return `${count} 个${def ? ` · 默认 ${def.name}` : ''}`;
 });
 
 const hasAvailableUpdate = computed(() =>
-  (State.updateStatus?.updates || []).some((item) => item.available),
+  (updateState.updateStatus?.updates || []).some((item) => item.available),
 );
 
 const openExportsLabel = computed(() => {
@@ -156,35 +178,33 @@ function onDevOptionsToggle(ev: Event): void {
   }
 }
 
-function onChangeDefaultTitle(ev: Event): void {
-  const select = ev.target as HTMLSelectElement;
-  props.state.defaultTitle = select.value;
-  localStorage.setItem('tidoc.defaultTitle', select.value);
-  State.activeTitle = select.value;
-  const titleSel = $('#filterTitle') as HTMLSelectElement | null;
-  if (titleSel) titleSel.value = State.activeTitle;
-  State.selected.clear();
+function onChangeDefaultTitle(value: string): void {
+  props.state.defaultTitle = value;
+  localStorage.setItem('tidoc.defaultTitle', value);
+  filterState.activeTitle = value;
+  selectionState.selected.clear();
   refreshEntries();
   toast('已保存', 'ok');
 }
 
-function onChangeDefaultDensity(ev: Event): void {
-  const select = ev.target as HTMLSelectElement;
-  props.state.defaultDensity = select.value;
-  localStorage.setItem('tidoc.defaultDensity', select.value);
-  State.density = select.value;
+function onChangeDefaultDensity(value: string): void {
+  props.state.defaultDensity = value;
+  localStorage.setItem('tidoc.defaultDensity', value);
+  preferenceState.density = value;
   const entryList = $('#entryList') as HTMLElement | null;
-  if (entryList) entryList.dataset.density = State.density;
+  if (entryList) entryList.dataset.density = preferenceState.density;
   toast('已保存', 'ok');
 }
 
-async function onChangeThemeMode(ev: Event): Promise<void> {
-  const select = ev.target as HTMLSelectElement;
-  const nextMode = normalizeThemeMode(select.value);
-  if (nextMode === State.themeMode) return;
-  const previousMode = State.themeMode;
+async function onChangeThemeMode(value: string): Promise<void> {
+  const nextMode = normalizeThemeMode(value);
+  if (nextMode === preferenceState.themeMode) {
+    props.state.themeMode = nextMode;
+    return;
+  }
+  const previousMode = preferenceState.themeMode;
   themeBusy.value = true;
-  await animateThemeChange(nextMode, select, { persist: true });
+  await animateThemeChange(nextMode, themeSelectRef.value?.trigger ?? null, { persist: true });
   try {
     await Api.setAppPreference(THEME_KEY, nextMode);
     props.state.themeMode = nextMode;
@@ -192,7 +212,6 @@ async function onChangeThemeMode(ev: Event): Promise<void> {
   } catch (e) {
     applyTheme(previousMode, { persist: true });
     props.state.themeMode = previousMode;
-    select.value = previousMode;
     toast((e as Error).message, 'err');
   } finally {
     themeBusy.value = false;
@@ -221,7 +240,7 @@ function onToggleMultiClaimant(ev: Event): Promise<void> {
   return runSwitchToggle(ev, multiClaimantBusy, async (enabled) => {
     const value = enabled ? '1' : '0';
     await Api.setAppPreference(MULTI_CLAIMANT_KEY, value);
-    State.multiClaimantMode = enabled;
+    profileState.multiClaimantMode = enabled;
     props.state.multiMode = enabled;
     localStorage.setItem(MULTI_CLAIMANT_KEY, value);
     toast('已保存', 'ok');
@@ -231,7 +250,7 @@ function onToggleMultiClaimant(ev: Event): Promise<void> {
 function onToggleShowCreatedAt(ev: Event): Promise<void> {
   return runSwitchToggle(ev, showCreatedAtBusy, async (enabled) => {
     await Api.setAppPreference(SHOW_CREATED_AT_KEY, enabled ? '1' : '0');
-    State.showCreatedAt = enabled;
+    preferenceState.showCreatedAt = enabled;
     props.state.showCreatedAtMode = enabled;
     renderEntries();
     toast('已保存', 'ok');
@@ -240,8 +259,8 @@ function onToggleShowCreatedAt(ev: Event): Promise<void> {
 
 async function saveVerificationWatchDir(dir: string, message: string): Promise<void> {
   const result = await Api.setInvoiceVerificationPreferences({ watch_directory: dir });
-  State.verificationWatchDirectory = result.watch_directory || '';
-  props.state.verificationWatchDir = State.verificationWatchDirectory;
+  preferenceState.verificationWatchDirectory = result.watch_directory || '';
+  props.state.verificationWatchDir = preferenceState.verificationWatchDirectory;
   toast(message, 'ok');
 }
 
@@ -274,10 +293,10 @@ function onToggleVerificationTrash(ev: Event): Promise<void> {
     const result = await Api.setInvoiceVerificationPreferences({
       trash_source_after_archive: enabled,
     });
-    State.verificationTrashSource = !!result.trash_source_after_archive;
-    props.state.verificationTrash = State.verificationTrashSource;
+    preferenceState.verificationTrashSource = !!result.trash_source_after_archive;
+    props.state.verificationTrash = preferenceState.verificationTrashSource;
     toast(
-      State.verificationTrashSource
+      preferenceState.verificationTrashSource
         ? '归档后会把原 PDF 移到废纸篓或回收站'
         : '归档后将保留原 PDF',
       'ok',
@@ -288,11 +307,10 @@ function onToggleVerificationTrash(ev: Event): Promise<void> {
 function onToggleVerificationAuto(ev: Event): Promise<void> {
   return runSwitchToggle(ev, verificationAutoBusy, async (enabled) => {
     const result = await Api.setInvoiceVerificationPreferences({ auto_captcha: enabled });
-    State.verificationAutoCaptcha = !!result.auto_captcha;
-    props.state.verificationAuto = State.verificationAutoCaptcha;
-    applyOcrUiVisibility();
+    preferenceState.verificationAutoCaptcha = !!result.auto_captcha;
+    props.state.verificationAuto = preferenceState.verificationAutoCaptcha;
     toast(
-      State.verificationAutoCaptcha
+      preferenceState.verificationAutoCaptcha
         ? '在线查验时可以用 AI 自动填写验证码'
         : '已关闭，在线查验需要在官网手动填写验证码',
       'ok',
@@ -328,7 +346,7 @@ function onToggleBetaChannel(ev: Event): Promise<void> {
 
 async function syncOcrStatus(): Promise<void> {
   const nextOcr = await Api.ocrComponentStatus();
-  State.ocrStatus = nextOcr;
+  updateState.ocrStatus = nextOcr;
   props.state.ocrStatus = nextOcr;
   refreshOcrStatus();
 }
@@ -523,49 +541,44 @@ async function onCleanupBackups(): Promise<void> {
           <b>启动默认抬头</b>
           <span>打开软件时默认聚焦哪个抬头分区</span>
         </div>
-        <select
+        <SelectField
           id="setDefaultTitle"
+          v-model="state.defaultTitle"
           class="settings-select"
-          :value="state.defaultTitle"
+          :options="defaultTitleOptions"
+          aria-label="启动默认抬头"
           @change="onChangeDefaultTitle"
-        >
-          <option value="">全部</option>
-          <option v-for="title in state.titleOptions" :key="title" :value="title">
-            {{ TITLE_SHORT[title] || title }}
-          </option>
-        </select>
+        />
       </div>
       <div class="settings-row">
         <div class="settings-row-copy">
           <b>默认列表密度</b>
           <span>条目列表的默认松紧</span>
         </div>
-        <select
+        <SelectField
           id="setDefaultDensity"
+          v-model="state.defaultDensity"
           class="settings-select"
-          :value="state.defaultDensity"
+          :options="DENSITY_OPTIONS"
+          aria-label="默认列表密度"
           @change="onChangeDefaultDensity"
-        >
-          <option value="comfortable">标准</option>
-          <option value="compact">精简</option>
-        </select>
+        />
       </div>
       <div class="settings-row">
         <div class="settings-row-copy">
           <b>外观主题</b>
           <span>跟随系统时会随电脑的浅色、深色外观切换</span>
         </div>
-        <select
+        <SelectField
           id="setThemeMode"
+          ref="themeSelectRef"
+          v-model="state.themeMode"
           class="settings-select"
-          :value="state.themeMode"
+          :options="THEME_OPTIONS"
           :disabled="themeBusy"
+          aria-label="外观主题"
           @change="onChangeThemeMode"
-        >
-          <option v-for="[value, label] in THEME_OPTIONS" :key="value" :value="value">
-            {{ label }}
-          </option>
-        </select>
+        />
       </div>
       <div class="settings-row">
         <div class="settings-row-copy">

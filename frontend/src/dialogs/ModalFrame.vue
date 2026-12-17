@@ -11,18 +11,19 @@ import {
   type Component,
 } from 'vue';
 import { CLOSE_ICON } from '../workspace/common';
-
-const MODAL_FOCUSABLE = 'button, [href], input, select, textarea, summary, [tabindex]';
-const TEXT_FIELD_TYPES = new Set([
-  'text', 'number', 'email', 'url', 'tel', 'password', 'date', 'time', 'datetime-local', 'month', 'week',
-]);
-
-let frameTitleSeq = 0;
-
-interface StandaloneMaskElement extends HTMLDivElement {
-  _opener?: HTMLElement | null;
-  _closeModal?: () => Promise<void> | void;
-}
+import {
+  bindModalMask,
+  captureOpener,
+  closeOpenSelectMenu,
+  createModalCloseGuard,
+  focusInitialControl,
+  getModalRoot,
+  isTopModalMask,
+  nextModalTitleId,
+  restoreOpenerFocus,
+  syncModalLayers,
+  type ModalMaskElement,
+} from './modalManager';
 
 const props = withDefaults(defineProps<{
   title: string;
@@ -56,7 +57,7 @@ const emit = defineEmits<{
   close: [];
 }>();
 
-const localTitleId = `modal-frame-title-${++frameTitleSeq}`;
+const localTitleId = nextModalTitleId('modal-frame-title-');
 const resolvedTitleId = computed(() => props.titleId || localTitleId);
 const isStandalone = computed(() => props.open !== undefined || props.modelValue !== undefined);
 const isOpen = computed(() => (props.open !== undefined ? props.open : Boolean(props.modelValue)));
@@ -65,7 +66,7 @@ const closeIconHtml = typeof CLOSE_ICON !== 'undefined'
   ? CLOSE_ICON
   : '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>';
 
-const maskRef = ref<StandaloneMaskElement | null>(null);
+const maskRef = ref<ModalMaskElement | null>(null);
 const boxRef = ref<HTMLDivElement | null>(null);
 const headActionsRef = ref<HTMLDivElement | null>(null);
 const closeBtnRef = ref<HTMLButtonElement | null>(null);
@@ -75,69 +76,9 @@ const bodyComponentRef = ref<unknown>(null);
 
 let opener: HTMLElement | null = null;
 let wasTopOnClose = false;
-let asking = false;
-let pressedOnMask = false;
+let activeMask: ModalMaskElement | null = null;
 
-const teleportTarget = computed(() => (
-  typeof document !== 'undefined' && document.getElementById('modalRoot') ? '#modalRoot' : 'body'
-));
-
-function isNodeFocusable(node: HTMLElement & { disabled?: boolean }): boolean {
-  return !node.disabled
-    && node.tabIndex >= 0
-    && !node.closest('[hidden], [inert]')
-    && node.getClientRects().length > 0;
-}
-
-function setElementInert(node: HTMLElement, inert: boolean): void {
-  const el = node as HTMLElement & { inert: boolean };
-  if (el.inert !== inert) el.inert = inert;
-  if (typeof HTMLElement !== 'undefined' && !('inert' in HTMLElement.prototype)) {
-    node.toggleAttribute('inert', inert);
-  }
-}
-
-function syncStandaloneLayers(excluding?: Element | null): void {
-  if (typeof document === 'undefined') return;
-  const root = document.getElementById('modalRoot');
-  const rawMasks = root
-    ? [...root.children]
-    : [...document.querySelectorAll('.modal-mask')];
-  const masks = rawMasks.filter((node): node is HTMLElement => node instanceof HTMLElement && node !== excluding);
-  masks.forEach((mask, index) => {
-    setElementInert(mask, index < masks.length - 1);
-    mask.style.zIndex = String(51 + index);
-  });
-  const app = document.getElementById('app');
-  if (app) setElementInert(app, masks.length > 0);
-}
-
-function isTopMask(mask: HTMLElement | null): boolean {
-  if (!mask || !mask.isConnected) return false;
-  const root = document.getElementById('modalRoot');
-  if (root) return root.lastElementChild === mask;
-  const all = [...document.querySelectorAll('.modal-mask')];
-  return all[all.length - 1] === mask;
-}
-
-function focusInitialControl(): void {
-  const box = boxRef.value;
-  const bodyEl = bodyRef.value;
-  if (!box || !bodyEl) return;
-  box.focus({ preventScroll: true });
-  const firstControl = [...bodyEl.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].find(isNodeFocusable);
-  if (
-    firstControl instanceof HTMLTextAreaElement
-    || (firstControl instanceof HTMLInputElement && TEXT_FIELD_TYPES.has(firstControl.type))
-  ) {
-    firstControl.focus({ preventScroll: true });
-    try {
-      firstControl.setSelectionRange(firstControl.value.length, firstControl.value.length);
-    } catch {
-      // number、date 没有光标位置
-    }
-  }
-}
+const teleportTarget = computed(() => (getModalRoot() ? '#modalRoot' : 'body'));
 
 function attachDomNodes(): void {
   if (actions.value.length && headActionsRef.value && closeBtnRef.value) {
@@ -161,84 +102,23 @@ function attachDomNodes(): void {
   }
 }
 
+const runStandaloneClose = createModalCloseGuard(
+  () => isStandalone.value && isOpen.value,
+  () => props.guard,
+  () => {
+    props.onRequestClose?.();
+    emit('update:modelValue', false);
+    emit('update:open', false);
+    emit('close');
+  },
+);
+
 async function requestClose(): Promise<void> {
   if (!isStandalone.value) {
     props.onRequestClose?.();
     return;
   }
-  if (!isOpen.value || asking) return;
-  asking = true;
-  try {
-    if (props.guard && !(await props.guard())) return;
-  } finally {
-    asking = false;
-  }
-  props.onRequestClose?.();
-  emit('update:modelValue', false);
-  emit('update:open', false);
-  emit('close');
-}
-
-function onMaskMousedown(e: MouseEvent): void {
-  pressedOnMask = e.target === maskRef.value;
-}
-
-function onMaskClick(e: MouseEvent): void {
-  const direct = props.closeOnBackdrop && pressedOnMask && e.target === maskRef.value;
-  pressedOnMask = false;
-  if (direct) void requestClose();
-}
-
-function onMaskKeydown(e: KeyboardEvent): void {
-  const box = boxRef.value;
-  const foot = footRef.value;
-  const mask = maskRef.value;
-  if (!box || !mask) return;
-
-  if (e.key === 'Escape') {
-    if (props.closeOnEsc && !e.defaultPrevented) {
-      e.preventDefault();
-      e.stopPropagation();
-      void requestClose();
-    }
-    return;
-  }
-
-  if (e.key === 'Tab') {
-    const items = [...box.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].filter(isNodeFocusable);
-    if (!items.length) {
-      e.preventDefault();
-      box.focus();
-      return;
-    }
-    const first = items[0];
-    const last = items[items.length - 1];
-    const current = document.activeElement;
-    if (e.shiftKey && (current === first || current === box)) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && current === last) {
-      e.preventDefault();
-      first.focus();
-    }
-    return;
-  }
-
-  if (e.key !== 'Enter' || e.defaultPrevented || e.isComposing || e.repeat || e.altKey || e.shiftKey) return;
-  const target = e.target;
-  const multiline = target instanceof HTMLTextAreaElement;
-  const singleLine = target instanceof HTMLInputElement && TEXT_FIELD_TYPES.has(target.type);
-  const onFrame = target === box || target === mask;
-  const buttons = foot ? [...foot.querySelectorAll('button')] : [];
-  if (multiline ? !(e.ctrlKey || e.metaKey) : !(singleLine || (onFrame && (props.compact || buttons.length === 1)))) return;
-  const primary = buttons.filter((b) => !b.disabled && b.classList.contains('primary')).pop();
-  const lone = onFrame && buttons.length === 1 && !buttons[0].disabled && !buttons[0].classList.contains('danger')
-    ? buttons[0]
-    : null;
-  const button = primary || lone;
-  if (!button) return;
-  e.preventDefault();
-  button.click();
+  await runStandaloneClose();
 }
 
 const ModalHost = defineComponent({
@@ -253,14 +133,11 @@ const ModalHost = defineComponent({
           h(
             'div',
             {
-              ref: (el: unknown) => {
-                maskRef.value = el instanceof HTMLElement ? (el as StandaloneMaskElement) : null;
+              ref: (node: unknown) => {
+                maskRef.value = node instanceof HTMLElement ? (node as ModalMaskElement) : null;
               },
               class: 'modal-mask',
               'data-modal-key': props.modalKey || undefined,
-              onMousedown: onMaskMousedown,
-              onClick: onMaskClick,
-              onKeydown: onMaskKeydown,
             },
             slots.default?.(),
           ),
@@ -277,9 +154,8 @@ watch([headActionsRef, bodyRef, footRef], attachDomNodes, { flush: 'post' });
 watch(
   isOpen,
   (next, prev) => {
-    if (next && !prev && isStandalone.value && typeof document !== 'undefined') {
-      const active = document.activeElement;
-      opener = active instanceof HTMLElement && active !== document.body ? active : null;
+    if (next && !prev && isStandalone.value) {
+      opener = captureOpener();
     }
   },
   { flush: 'sync', immediate: true },
@@ -289,34 +165,39 @@ watch(
   isOpen,
   (next, prev) => {
     if (!next && prev && isStandalone.value) {
-      wasTopOnClose = isTopMask(maskRef.value);
+      wasTopOnClose = isTopModalMask(maskRef.value);
     }
   },
   { flush: 'pre' },
 );
 
 watch(
-  [isOpen, maskRef],
-  ([nextOpen, mask], [prevOpen]) => {
+  maskRef,
+  (mask, prevMask, onCleanup) => {
     if (!isStandalone.value) return;
-    if (nextOpen && mask) {
+    if (mask) {
+      activeMask = mask;
       mask._opener = opener;
-      mask._closeModal = requestClose;
-      syncStandaloneLayers();
+      const unbind = bindModalMask(mask, {
+        getBox: () => boxRef.value,
+        getFoot: () => footRef.value,
+        isCompact: () => Boolean(props.compact),
+        closeOnBackdrop: () => props.closeOnBackdrop,
+        closeOnEsc: () => props.closeOnEsc,
+        requestClose,
+      });
+      onCleanup(unbind);
+      syncModalLayers();
       attachDomNodes();
-      if (bodyRef.value) {
-        window.TidocSelect?.enhanceSelects?.(bodyRef.value);
-      }
-      focusInitialControl();
+      closeOpenSelectMenu(false);
+      focusInitialControl(boxRef.value, bodyRef.value);
       return;
     }
-    if (!nextOpen && prevOpen) {
-      window.TidocSelect?.close?.();
-      window.TidocSelect?.prune?.();
-      syncStandaloneLayers();
-      if (wasTopOnClose && opener?.isConnected) {
-        opener.focus({ preventScroll: true });
-      }
+    if (prevMask && activeMask === prevMask) {
+      activeMask = null;
+      if (wasTopOnClose) closeOpenSelectMenu(false);
+      syncModalLayers();
+      if (wasTopOnClose) restoreOpenerFocus(prevMask);
       wasTopOnClose = false;
       opener = null;
     }
@@ -325,17 +206,15 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  if (!isStandalone.value || !isOpen.value) return;
-  const currentMask = maskRef.value;
-  const wasTop = isTopMask(currentMask);
-  const restore = opener;
+  const currentMask = activeMask;
+  activeMask = null;
+  if (!isStandalone.value || !currentMask) return;
+  const wasTop = isTopModalMask(currentMask);
+  if (wasTop) closeOpenSelectMenu(false);
+  syncModalLayers(currentMask.isConnected ? currentMask : undefined);
+  if (wasTop) restoreOpenerFocus(currentMask);
+  wasTopOnClose = false;
   opener = null;
-  window.TidocSelect?.close?.();
-  syncStandaloneLayers(currentMask);
-  window.TidocSelect?.prune?.();
-  if (wasTop && restore?.isConnected) {
-    restore.focus({ preventScroll: true });
-  }
 });
 
 function getElements(): {

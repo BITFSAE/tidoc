@@ -2,7 +2,6 @@ import { createApp, type App as VueApp } from 'vue';
 import { Api } from '../api';
 import {
   $,
-  State,
   actualBatchId,
   esc,
   focusBatch,
@@ -18,6 +17,7 @@ import {
   toast,
   uiIcon,
 } from '../app';
+import { batchState, filterState } from '../workspace/state';
 import HubBatchBar from './HubBatchBar.vue';
 import HubBatchSharingModal from './HubBatchSharingModal.vue';
 import {
@@ -50,7 +50,7 @@ let batchBarApp: VueApp<Element> | null = null;
 let mountedBarEl: HTMLElement | null = null;
 
 export function applyVisibility(): void {
-  if (!hubStore.state.connected) State.reviewFilter = '';
+  if (!hubStore.state.connected && typeof filterState !== 'undefined') filterState.reviewFilter = '';
 }
 
 function resetSyncSession(): void {
@@ -99,7 +99,7 @@ export async function refreshState(): Promise<HubSettingsState> {
 }
 
 export async function validateBatchDestination(batchId: string): Promise<boolean> {
-  const batches = (State.batches || []) as TidocBatch[];
+  const batches = (batchState.batches || []) as TidocBatch[];
   const batch = batches.find((item) => item.id === batchId);
   if (batch && typeof isBatchReimbursed === 'function' && isBatchReimbursed(batch)) {
     toast('目标批次已报销锁定，不可移入条目', 'err');
@@ -178,9 +178,10 @@ export async function loadBatchReport(batchId: string): Promise<void> {
 }
 
 function activeHubReviewFilter(): string {
-  if (State.reviewFilter) return State.reviewFilter;
-  if (State.quickView === 'hub_needs_fix') return 'needs_fix';
-  if (State.quickView === 'hub_updated') return 'updated';
+  if (typeof filterState === 'undefined') return '';
+  if (filterState.reviewFilter) return filterState.reviewFilter;
+  if (filterState.quickView === 'hub_needs_fix') return 'needs_fix';
+  if (filterState.quickView === 'hub_updated') return 'updated';
   return '';
 }
 
@@ -209,15 +210,15 @@ function scopedReviewCounts(batch: TidocBatch, shared: HubBatchLink): {
     lockedCount: Number(shared.locked_count || 0),
   };
   if (
-    typeof State === 'undefined'
+    typeof batchState === 'undefined'
     || !batch?.id
-    || State.hubScopeBatchId !== batch.id
-    || !Array.isArray(State.hubScopeEntries)
+    || batchState.hubScopeBatchId !== batch.id
+    || !Array.isArray(batchState.hubScopeEntries)
   ) {
     return fallback;
   }
   const counts = { submittedCount: 0, needsFixCount: 0, updatedCount: 0, lockedCount: 0 };
-  for (const entry of State.hubScopeEntries as TidocEntry[]) {
+  for (const entry of batchState.hubScopeEntries as TidocEntry[]) {
     const hub = entry?.hub;
     if (!matchesCurrentHub(hub)) continue;
     if (shared.space_id && hub?.space_id && hub.space_id !== shared.space_id) continue;
@@ -387,7 +388,7 @@ export function syncFromBatches(batches: TidocBatch[]): void {
 
 export function paintBatchStates(): void {
   if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-    const batches = (State.batches || []) as TidocBatch[];
+    const batches = (typeof batchState !== 'undefined' ? batchState.batches || [] : []) as TidocBatch[];
     document.querySelectorAll('[data-hub-batch-mark]').forEach((node) => {
       const elNode = node as HTMLElement;
       const batch = batches.find((item) => item.id === elNode.dataset.hubBatchMark);
@@ -502,7 +503,7 @@ export async function stopBatchSync(batch: TidocBatch): Promise<void> {
 export async function openBatchReport(batch: TidocBatch): Promise<void> {
   if (!batch?.id) return;
   hubStore.expandedReportBatchId = batch.id;
-  const curId = typeof actualBatchId === 'function' ? actualBatchId() : State.batchFilter;
+  const curId = typeof actualBatchId === 'function' ? actualBatchId() : batchState.batchFilter;
   if (curId !== batch.id && typeof focusBatch === 'function') {
     await focusBatch(batch.id);
   } else {
@@ -608,7 +609,7 @@ export async function openBatchSharing(
       dialog.close();
       await refreshState();
       await loadBatches();
-      if (State.batchFilter !== result.batch_id) await focusBatch(result.batch_id);
+      if (batchState.batchFilter !== result.batch_id) await focusBatch(result.batch_id);
       else await refreshEntries();
       await syncBatch({ id: result.batch_id });
     } catch (e) {

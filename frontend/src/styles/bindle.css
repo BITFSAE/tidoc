@@ -32,7 +32,7 @@
 .bindle-profile-row > input:disabled { color: var(--ink-soft); opacity: 1; }
 .bindle-profile-labels > input, .bindle-profile-row > input[type="checkbox"] { width: 15px; height: 15px; min-height: 15px; margin: 0; justify-self: center; }
 .bindle-profile-row > span { text-align: right; color: var(--ink-soft); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.bindle-profile-row > select, .bindle-profile-row > .select-field { grid-column: 2 / -1; }
+.bindle-profile-row > .select-field { grid-column: 2 / -1; }
 /* 批次分段切换与目标控件同行，方案和标签在下一行。 */
 .bindle-import-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; align-items: start; }
 .bindle-import-options > * { min-width: 0; }
@@ -43,7 +43,7 @@
 .bindle-batch-option { grid-column: 1 / -1; grid-row: 1; }
 .bindle-scheme-option { grid-column: 1; grid-row: 2; }
 .bindle-batch-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; min-width: 0; }
-.bindle-batch-fields > select, .bindle-batch-fields > input, .bindle-batch-fields > .select-field { grid-column: 2; grid-row: 1; min-width: 0; }
+.bindle-batch-fields > input, .bindle-batch-fields > .select-field { grid-column: 2; grid-row: 1; min-width: 0; }
 .bindle-segments { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); height: 32px; padding: 3px; gap: 2px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--paper-2); }
 .bindle-segments label { display: grid; cursor: pointer; }
 .bindle-segments input { position: absolute; opacity: 0; pointer-events: none; }
@@ -253,7 +253,7 @@
   .bindle-import-options { grid-template-columns: 1fr; }
   .bindle-import-options.has-scheme .bindle-tag-option { grid-column: 1; grid-row: auto; }
   .bindle-batch-fields { grid-template-columns: minmax(0, 1fr); }
-  .bindle-batch-fields > select, .bindle-batch-fields > input, .bindle-batch-fields > .select-field, .bindle-batch-fields > .bindle-batch-none-hint { grid-column: 1; grid-row: 2; }
+  .bindle-batch-fields > input, .bindle-batch-fields > .select-field, .bindle-batch-fields > .bindle-batch-none-hint { grid-column: 1; grid-row: 2; }
   .bindle-entry-section input[type="search"] { width: 100%; }
   .bindle-entry-list { max-height: 54vh; }
   .bindle-entry-head { display: none; }

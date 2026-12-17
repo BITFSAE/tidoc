@@ -13,6 +13,7 @@ import {
   normalizeInitialValues,
   parseSchemaError,
   validateNumericValue,
+  type SchemaControlElement,
 } from './helpers';
 import type {
   ParsedSchemaError,
@@ -60,10 +61,7 @@ const internalAriaInvalid = reactive<Record<string, 'true' | 'false' | undefined
 const internalSummary = ref<ParsedSchemaError | null>(null);
 const advancedOpen = ref(false);
 const summaryRef = ref<HTMLDivElement | null>(null);
-const controlRefs = new Map<
-  string,
-  HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
->();
+const controlRefs = new Map<string, SchemaControlElement>();
 
 const activeSummary = computed(() => props.externalError ?? internalSummary.value);
 
@@ -144,11 +142,23 @@ function focusFieldFromLink(fieldId: string): void {
 
 function onFieldUpdate(field: SchemaField, value: unknown): void {
   valuesMap[field.id] = value;
+  // 单选按钮不会像原生表单控件一样冒泡 change 事件。
+  if (field.type === 'select') {
+    delete internalFieldErrors[field.id];
+    delete internalAriaInvalid[field.id];
+    emit('clearExternalFieldError', field.id);
+    onFormChange();
+  }
 }
 
 function onFieldBlur(field: SchemaField): void {
   const control = controlRefs.get(field.id);
-  const currentVal = control ? control.value : valuesMap[field.id];
+  const currentVal =
+    control instanceof HTMLInputElement ||
+    control instanceof HTMLSelectElement ||
+    control instanceof HTMLTextAreaElement
+      ? control.value
+      : valuesMap[field.id];
   const msg = validateNumericValue(field, currentVal);
   internalFieldErrors[field.id] = msg;
   internalAriaInvalid[field.id] = msg ? 'true' : 'false';
@@ -159,10 +169,7 @@ function onFormChange(): void {
   emit('change', values());
 }
 
-function registerControl(
-  fieldId: string,
-  el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null,
-): void {
+function registerControl(fieldId: string, el: SchemaControlElement | null): void {
   if (el) controlRefs.set(fieldId, el);
   else controlRefs.delete(fieldId);
 }

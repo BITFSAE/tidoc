@@ -3,7 +3,7 @@ import { Api } from '../../api';
 import { mountVue } from '../../mount';
 import ReleaseHighlightsDialog from '../../dialogs/ReleaseHighlightsDialog.vue';
 import { updateState } from '../state';
-import { $, el, toast, DOCS_SITE_URL, isPrerelease, fmtBytes } from '../common';
+import { el, toast, DOCS_SITE_URL, isPrerelease, fmtBytes } from '../common';
 import { modal, mkBtn } from '../modal';
 import { openUpdateDialog, USAGE_GUIDE_STEPS } from '../help';
 
@@ -47,6 +47,13 @@ export interface CoreUpdateProgressView {
   determinate: boolean;
   percent: number;
   hintText: string;
+}
+
+export interface CoreUpdateActionView {
+  visible: boolean;
+  state: string;
+  percentText: string;
+  label: string;
 }
 
 // 更新弹窗只列前几条，其余在文档站的更新日志里；正式版直接定位到该版本，测试版没有对应条目，打开日志首页。
@@ -107,16 +114,13 @@ export function openReleaseHighlights(
 
 export function setUpdateNotice(status: AutoUpdateStatus | null): void {
   updateState.updateStatus = status;
-  const available = (status?.updates || []).filter((item: UpdateItem) => item.available);
-  const core = available.find((item: UpdateItem) => item.component === 'core');
-  const componentUpdates = available.filter((item: UpdateItem) => item.component !== 'core');
-  const btn = $('#settingsBtn');
-  if (btn) {
-    btn.classList.toggle('has-update', componentUpdates.length > 0);
-    btn.title = componentUpdates.length ? `设置 · ${componentUpdates.length} 项组件更新` : '设置';
-  }
-  renderCoreUpdateAction(core);
-  refreshCoreUpdateRuntime(core).catch(() => {});
+  refreshCoreUpdateRuntime().catch(() => {});
+}
+
+export function settingsUpdateCount(status: UpdateStatus | null | undefined): number {
+  return (status?.updates || []).filter(
+    (item: UpdateItem) => item.available && item.component !== 'core',
+  ).length;
 }
 
 export let coreUpdatePollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -161,42 +165,38 @@ export function coreUpdateProgressView(runtime: UpdateRuntime = {}): CoreUpdateP
   };
 }
 
-export function renderCoreUpdateAction(core: UpdateItem | null = null): void {
-  const btn = $('#updateActionBtn');
-  if (!btn) return;
-  const runtime = (updateState.coreUpdateRuntime || {}) as UpdateRuntime;
-  const state = runtime.state || '';
-  const candidate = core || (updateState.updateStatus?.updates || []).find(
-    (item: UpdateItem) => item.component === 'core' && item.available
+export function coreUpdateActionView(
+  runtime: UpdateRuntime | null | undefined,
+  status: UpdateStatus | null | undefined,
+): CoreUpdateActionView {
+  const rt = runtime || {};
+  const state = rt.state || '';
+  const candidate = (status?.updates || []).find(
+    (item: UpdateItem) => item.component === 'core' && item.available,
   );
   const visible = !!candidate || ['downloading', 'ready', 'failed', 'installing'].includes(state);
-  btn.classList.toggle('hidden', !visible);
-  btn.classList.toggle('downloading', state === 'downloading');
-  btn.classList.toggle('ready', state === 'ready');
-  btn.classList.toggle('failed', state === 'failed');
-  btn.classList.toggle('installing', state === 'installing');
-  const pct = btn.querySelector('[data-update-percent]');
-  const stage = coreUpdateStage(runtime);
-  if (pct) pct.textContent = stage.short;
-  const version = runtime.version || candidate?.latest_version || '';
-  const downloadDetail = ['download', 'starting'].includes(runtime.stage || 'download')
-    ? coreUpdateDownloadDetail(runtime) : '';
+  const stage = coreUpdateStage(rt);
+  const version = rt.version || candidate?.latest_version || '';
+  const downloadDetail = ['download', 'starting'].includes(rt.stage || 'download')
+    ? coreUpdateDownloadDetail(rt)
+    : '';
   const labels: Record<string, string> = {
     downloading: `${stage.label} v${version}${downloadDetail ? ` · ${downloadDetail}` : ''}`,
     ready: `重启并更新到 v${version}`,
     failed: '下载失败，点击重试',
     installing: '正在退出并更新',
   };
-  const label = labels[state] || `下载 v${version} 更新`;
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
+  return {
+    visible,
+    state,
+    percentText: stage.short,
+    label: labels[state] || (version ? `下载 v${version} 更新` : '下载更新'),
+  };
 }
 
-export async function refreshCoreUpdateRuntime(core: UpdateItem | null = null): Promise<void> {
+export async function refreshCoreUpdateRuntime(): Promise<void> {
   try { updateState.coreUpdateRuntime = await Api.coreUpdateStatus(); } catch (e) {}
-  renderCoreUpdateAction(core);
-  const state = updateState.coreUpdateRuntime?.state;
-  if (state === 'downloading') startCoreUpdatePolling();
+  if (updateState.coreUpdateRuntime?.state === 'downloading') startCoreUpdatePolling();
 }
 
 export function startCoreUpdatePolling(): void {
@@ -204,7 +204,6 @@ export function startCoreUpdatePolling(): void {
   const poll = async (): Promise<void> => {
     try {
       updateState.coreUpdateRuntime = await Api.coreUpdateStatus();
-      renderCoreUpdateAction();
       if (updateState.coreUpdateRuntime?.state !== 'downloading') {
         coreUpdatePollTimer = null;
         if (updateState.coreUpdateRuntime?.state === 'ready') toast('更新已下载，可以重启更新', 'ok');
@@ -223,12 +222,9 @@ export async function handleTopbarUpdateAction(): Promise<void> {
   if (runtime.state === 'ready') {
     try {
       updateState.coreUpdateRuntime = { ...runtime, state: 'installing', stage: 'install' };
-      renderCoreUpdateAction();
       updateState.coreUpdateRuntime = await Api.installCoreUpdate();
-      renderCoreUpdateAction();
     } catch (e) {
       updateState.coreUpdateRuntime = runtime;
-      renderCoreUpdateAction();
       toast((e as Error).message, 'err');
     }
     return;
@@ -253,13 +249,10 @@ export async function handleTopbarUpdateAction(): Promise<void> {
       stage: 'starting',
       error: '',
     };
-    renderCoreUpdateAction(core);
     updateState.coreUpdateRuntime = await Api.startCoreUpdateDownload();
-    renderCoreUpdateAction(core);
     startCoreUpdatePolling();
   } catch (e) {
     updateState.coreUpdateRuntime = { ...updateState.coreUpdateRuntime, state: 'failed', error: (e as Error).message };
-    renderCoreUpdateAction(core);
     toast((e as Error).message, 'err');
   }
 }

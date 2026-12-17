@@ -5,8 +5,8 @@ import {
   loadProfiles,
   refreshEntries,
   refreshTagOptions,
-  State,
 } from '../app';
+import { profileState } from '../workspace/state';
 import type {
   BindleBatchDestMode,
   BindleBatchFooterState,
@@ -193,7 +193,7 @@ export const bindleBatchOptionLabel = (batch: BindleBatchRecord): string =>
   `${batch.name} · ${batch.stats?.count || 0} 条${batch.archived ? ' · 已归档' : ''}`;
 
 export function availableBindleSchemes(): SchemeRecord[] {
-  const list = (State as { schemes?: SchemeRecord[] } | undefined)?.schemes;
+  const list = (typeof profileState !== 'undefined' ? profileState?.schemes : undefined) as SchemeRecord[] | undefined;
   return Array.isArray(list) ? list : [];
 }
 

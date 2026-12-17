@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { dismissQrTip } from '../qr-ticket';
 import { CLOSE_ICON } from '../workspace/common';
-import { State } from '../workspace/state';
+import { preferenceState } from '../workspace/state';
 
 defineProps<{
   onChooseFolder: () => void;
@@ -26,7 +26,7 @@ function handleDismissTip(): void {
       </button>
     </div>
     <div id="biQrTip">
-      <div v-if="!State.qrTipDismissed" class="qr-tip">
+      <div v-if="!preferenceState.qrTipDismissed" class="qr-tip">
         <span>也可以把商家给的取票二维码图片拖进来，或截图后粘贴。</span>
         <button
           type="button"

@@ -13,7 +13,6 @@ const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
 
 const ctx = createTsSandbox({
   assert,
-  enhanceNativeSelects: () => {},
   syncHorizontalScrollers: () => {},
   persistViewPreference: () => {},
   applyTitleOptions: () => {},

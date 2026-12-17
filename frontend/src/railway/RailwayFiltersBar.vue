@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { computed } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { railwayBarState } from './state';
 import { RAILWAY_BUSINESS_OPTIONS, type RailwayBarFieldId } from './types';
 
@@ -8,24 +10,50 @@ const props = defineProps<{
   onClear: () => void;
 }>();
 
-onMounted(() => {
-  railwayBarState.mounted = true;
+function stationOptions(list: readonly string[], retained: string): SelectOptionItem[] {
+  const items: SelectOptionItem[] = [
+    { value: '', label: '全部' },
+    ...list.map((item) => ({ value: item, label: item })),
+  ];
+  if (retained) {
+    items.push({ value: retained, label: `${retained}（当前范围无此项）` });
+  }
+  return items;
+}
+
+const passengerOptions = computed<SelectOptionItem[]>(() => {
+  const items = stationOptions(railwayBarState.passengerOptions, railwayBarState.passengerRetained);
+  if (railwayBarState.passengerMissing) {
+    items.push({ value: '__missing__', label: '未识别乘车人' });
+  }
+  return items;
 });
 
-onBeforeUnmount(() => {
-  railwayBarState.mounted = false;
+const businessOptions = computed<SelectOptionItem[]>(() => {
+  const allowed = railwayBarState.allowedBusinessTypes;
+  const current = railwayBarState.values.filterRailwayBusiness;
+  return [
+    { value: '', label: '全部' },
+    ...RAILWAY_BUSINESS_OPTIONS.filter((opt) => !allowed || opt.value === current || allowed.includes(opt.value)),
+  ];
 });
 
-function onFieldChange(id: RailwayBarFieldId, event: Event): void {
-  const target = event.target as HTMLSelectElement | HTMLInputElement;
-  railwayBarState.values[id] = target.value;
+const departureOptions = computed<SelectOptionItem[]>(() => (
+  stationOptions(railwayBarState.departureOptions, railwayBarState.departureRetained)
+));
+
+const arrivalOptions = computed<SelectOptionItem[]>(() => (
+  stationOptions(railwayBarState.arrivalOptions, railwayBarState.arrivalRetained)
+));
+
+function onSelectChange(id: RailwayBarFieldId, value: string): void {
+  railwayBarState.values[id] = value;
   props.onFilterChange();
 }
 
-function isBusinessHidden(optionValue: string): boolean {
-  const allowed = railwayBarState.allowedBusinessTypes;
-  if (!allowed) return false;
-  return optionValue !== railwayBarState.values.filterRailwayBusiness && !allowed.includes(optionValue);
+function onDateChange(id: RailwayBarFieldId, event: Event): void {
+  railwayBarState.values[id] = (event.target as HTMLInputElement).value;
+  props.onFilterChange();
 }
 </script>
 
@@ -33,85 +61,43 @@ function isBusinessHidden(optionValue: string): boolean {
   <span class="railway-filter-label">铁路客票</span>
   <label class="railway-filter" :class="{ 'is-filtered': !!railwayBarState.values.filterPassenger }">
     <span>乘车人</span>
-    <select
+    <SelectField
       id="filterPassenger"
       v-model="railwayBarState.values.filterPassenger"
+      :options="passengerOptions"
       aria-label="乘车人"
-      @change="onFieldChange('filterPassenger', $event)"
-    >
-      <option value="">全部</option>
-      <option
-        v-for="item in railwayBarState.passengerOptions"
-        :key="item"
-        :value="item"
-      >{{ item }}</option>
-      <option
-        v-if="railwayBarState.passengerRetained"
-        :value="railwayBarState.passengerRetained"
-      >{{ railwayBarState.passengerRetained }}（当前范围无此项）</option>
-      <option
-        v-if="railwayBarState.passengerMissing"
-        value="__missing__"
-      >未识别乘车人</option>
-    </select>
+      @change="onSelectChange('filterPassenger', $event)"
+    />
   </label>
   <label class="railway-filter" :class="{ 'is-filtered': !!railwayBarState.values.filterRailwayBusiness }">
     <span>业务</span>
-    <select
+    <SelectField
       id="filterRailwayBusiness"
       v-model="railwayBarState.values.filterRailwayBusiness"
+      :options="businessOptions"
       aria-label="客票业务类型"
-      @change="onFieldChange('filterRailwayBusiness', $event)"
-    >
-      <option value="">全部</option>
-      <option
-        v-for="opt in RAILWAY_BUSINESS_OPTIONS"
-        :key="opt.value"
-        :value="opt.value"
-        :hidden="isBusinessHidden(opt.value)"
-        :disabled="isBusinessHidden(opt.value)"
-      >{{ opt.label }}</option>
-    </select>
+      @change="onSelectChange('filterRailwayBusiness', $event)"
+    />
   </label>
   <label class="railway-filter" :class="{ 'is-filtered': !!railwayBarState.values.filterDeparture }">
     <span>出发站</span>
-    <select
+    <SelectField
       id="filterDeparture"
       v-model="railwayBarState.values.filterDeparture"
+      :options="departureOptions"
       aria-label="出发站"
-      @change="onFieldChange('filterDeparture', $event)"
-    >
-      <option value="">全部</option>
-      <option
-        v-for="item in railwayBarState.departureOptions"
-        :key="item"
-        :value="item"
-      >{{ item }}</option>
-      <option
-        v-if="railwayBarState.departureRetained"
-        :value="railwayBarState.departureRetained"
-      >{{ railwayBarState.departureRetained }}（当前范围无此项）</option>
-    </select>
+      @change="onSelectChange('filterDeparture', $event)"
+    />
   </label>
   <label class="railway-filter" :class="{ 'is-filtered': !!railwayBarState.values.filterArrival }">
     <span>到达站</span>
-    <select
+    <SelectField
       id="filterArrival"
       v-model="railwayBarState.values.filterArrival"
+      :options="arrivalOptions"
       aria-label="到达站"
-      @change="onFieldChange('filterArrival', $event)"
-    >
-      <option value="">全部</option>
-      <option
-        v-for="item in railwayBarState.arrivalOptions"
-        :key="item"
-        :value="item"
-      >{{ item }}</option>
-      <option
-        v-if="railwayBarState.arrivalRetained"
-        :value="railwayBarState.arrivalRetained"
-      >{{ railwayBarState.arrivalRetained }}（当前范围无此项）</option>
-    </select>
+      @change="onSelectChange('filterArrival', $event)"
+    />
   </label>
   <div
     class="railway-filter railway-date-range"
@@ -123,7 +109,7 @@ function isBusinessHidden(optionValue: string): boolean {
       type="date"
       aria-label="乘车日期起"
       :value="railwayBarState.values.filterTravelFrom"
-      @change="onFieldChange('filterTravelFrom', $event)"
+      @change="onDateChange('filterTravelFrom', $event)"
     />
     <span>至</span>
     <input
@@ -131,7 +117,7 @@ function isBusinessHidden(optionValue: string): boolean {
       type="date"
       aria-label="乘车日期止"
       :value="railwayBarState.values.filterTravelTo"
-      @change="onFieldChange('filterTravelTo', $event)"
+      @change="onDateChange('filterTravelTo', $event)"
     />
   </div>
   <button type="button" class="link-btn" id="clearRailwayFilters" @click="props.onClear()">清空客票条件</button>

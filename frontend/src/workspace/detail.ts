@@ -3,7 +3,7 @@ import { RailwayUI } from '../railway-ui';
 import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
-import { State } from './state';
+import { entryState, preferenceState, selectionState, updateState } from './state';
 import {
   entryCardNodes,
   $,
@@ -41,7 +41,7 @@ export function detailEntryIds(): string[] {
     .map((card: HTMLElement) => card?.dataset?.entryId)
     .filter((id): id is string => Boolean(id));
   if (ids.length) return ids;
-  return (State.entries || [])
+  return (entryState.entries || [])
     .map((entry) => entry?.id)
     .filter((id): id is string => Boolean(id));
 }
@@ -128,7 +128,7 @@ export async function openEntryDetail(
       const results = await Promise.all([...pendingDetailSaves]);
       if (results.some((ok) => ok === false)) return false;
     }
-    return State.activeDetailEntryId === entryId;
+    return entryState.activeDetailEntryId === entryId;
   };
 
   let mm!: ModalApi;
@@ -137,7 +137,7 @@ export async function openEntryDetail(
   const payments = (e.attachments || []).filter((a) => a.type === 'payment_screenshot');
   const showPayAiSection = !!(
     payments.length
-    && (State.paymentAiAvailable || payments.some((a) => a.recognition_status))
+    && (preferenceState.paymentAiAvailable || payments.some((a) => a.recognition_status))
   );
   const payAiFlagged = (e.check_lines || []).some((line) => line.category === 'payment' && !line.reviewed);
   const vueApp = createApp(EntryDetailModal, {
@@ -147,7 +147,7 @@ export async function openEntryDetail(
     railway,
     banner: HubUI.detailBanner(e, async () => { await reopen({ affectsStatus: true }); },
       { beforeAction: flushDetailSaves }),
-    showOcrSection: Boolean(e.ocr_recognized || (!railway && State.ocrStatus?.available)),
+    showOcrSection: Boolean(e.ocr_recognized || (!railway && updateState.ocrStatus?.available)),
     showPayAiSection,
     payAiFlagged,
     trackDetailSave,
@@ -186,9 +186,9 @@ export async function openEntryDetail(
     body,
     onClose: () => {
       vueApp.unmount();
-      if (State.activeDetailModal === mm) {
-        State.activeDetailEntryId = null;
-        State.activeDetailModal = null;
+      if (entryState.activeDetailModal === mm) {
+        entryState.activeDetailEntryId = null;
+        entryState.activeDetailModal = null;
         restoreEntryDetailFocus(entryId);
       }
     },
@@ -200,8 +200,8 @@ export async function openEntryDetail(
             if (!confirm('确认删除该条目及其材料？此操作不可撤销。')) return;
             try {
               const result = await Api.deleteEntry(entryId);
-              State.selected.delete(entryId);
-              if (State.lastSelectedId === entryId) State.lastSelectedId = null;
+              selectionState.selected.delete(entryId);
+              if (selectionState.lastSelectedId === entryId) selectionState.lastSelectedId = null;
               mm.close();
               await refreshEntries();
               toast(result.cleanup_warning || '已删除', result.cleanup_warning ? 'err' : 'ok');
@@ -213,8 +213,8 @@ export async function openEntryDetail(
       mkBtn('关闭', 'ghost', () => mm.close()),
     ],
   });
-  State.activeDetailEntryId = entryId;
-  State.activeDetailModal = mm;
+  entryState.activeDetailEntryId = entryId;
+  entryState.activeDetailModal = mm;
   if (navOptions.replaceModal) {
     const targetCard = entryCardNodes.get(entryId) as HTMLElement | undefined;
     if (targetCard) {

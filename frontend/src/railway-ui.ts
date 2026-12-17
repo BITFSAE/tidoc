@@ -1,7 +1,6 @@
-import { createApp } from 'vue';
 import { Api } from './api';
-import { State, currentScopeFilters, renderEntries, setEntryGrouping, syncSortDirButton } from './app';
-import RailwayFiltersBar from './railway/RailwayFiltersBar.vue';
+import { currentScopeFilters } from './app';
+import { entryState, filterState } from './workspace/state';
 import { deriveRailwayDisplayState, railwayBarState } from './railway/state';
 import {
   RAILWAY_FILTER_IDS,
@@ -19,10 +18,6 @@ export type {
   RailwayFilterOptions,
 };
 
-interface RailwayHostElement extends HTMLElement {
-  __railwayApp?: ReturnType<typeof createApp>;
-}
-
 /* 铁路客票的展示与筛选；实际筛选条件仍交给仓储层。 */
 export const RailwayUI = (() => {
   const filters: Record<string, keyof RailwayFilterConditions> = {
@@ -38,7 +33,7 @@ export const RailwayUI = (() => {
   const facts = (entry: RailwayEntry | null | undefined): RailwayFacts => (isRailway(entry) ? (entry?.railway || {}) : {});
   const value = (id: string): string => {
     if (id === 'filterInvoiceType') return railwayBarState.invoiceType;
-    if (id === 'filterTrain') return State.trainFilter;
+    if (id === 'filterTrain') return filterState.trainFilter;
     if (id in railwayBarState.values) return railwayBarState.values[id as RailwayBarFieldId] || '';
     return '';
   };
@@ -101,7 +96,7 @@ export const RailwayUI = (() => {
   };
 
   function clearConditions(): void {
-    State.trainFilter = '';
+    filterState.trainFilter = '';
     RAILWAY_FILTER_IDS.forEach((id) => {
       railwayBarState.values[id] = '';
     });
@@ -142,23 +137,22 @@ export const RailwayUI = (() => {
       // 与列表请求共用批次 / 归档口径，避免「全部」列表和铁路选项取自不同的范围。
       const options = await Api.railwayFilterOptions(currentScopeFilters()) as RailwayFilterOptions;
       if (!isCurrent()) return;
-      State.railwayOptions = options;
-      State.hasRailway = !!options.has_railway;
-      State.hasGeneral = 'has_general' in options ? !!options.has_general : true;
-      State.viewTypesKnown = false;
+      filterState.railwayOptions = options;
+      filterState.hasRailway = !!options.has_railway;
+      filterState.hasGeneral = 'has_general' in options ? !!options.has_general : true;
+      filterState.viewTypesKnown = false;
       // 业务类型与「未识别乘车人」只有按范围统计的接口会返回，列表刷新时一并取回。
-      const scopeStats = State.scopeOptions || {};
+      const scopeStats = filterState.scopeOptions || {};
       const businessTypes = scopeStats.business_types || null;
-      if (!State.hasRailway) {
+      if (!filterState.hasRailway) {
         clearConditions();
         if (railwayBarState.invoiceType) railwayBarState.invoiceType = '';
-        if (State.groupBy === 'passenger' || State.groupBy === 'corridor') State.groupBy = 'none';
-        if (State.sortField === 'travel_date') {
-          State.sortField = 'updated';
-          State.sortDir = 'desc';
-          if (typeof syncSortDirButton === 'function') syncSortDirButton();
+        if (filterState.groupBy === 'passenger' || filterState.groupBy === 'corridor') filterState.groupBy = 'none';
+        if (filterState.sortField === 'travel_date') {
+          filterState.sortField = 'updated';
+          filterState.sortDir = 'desc';
         }
-      } else if (!State.hasGeneral) {
+      } else if (!filterState.hasGeneral) {
         if (railwayBarState.invoiceType === 'general') railwayBarState.invoiceType = '';
       }
       fillOptions(
@@ -179,17 +173,17 @@ export const RailwayUI = (() => {
   function syncView(entries: RailwayEntry[]): void {
     const list = Array.isArray(entries) ? entries : [];
     const railEntries = list.filter(isRailway);
-    State.viewHasRailway = railEntries.length > 0;
-    State.viewHasGeneral = list.some((entry) => !isRailway(entry));
-    State.viewTypesKnown = true;
-    const scopeHasRailway = !!State.hasRailway;
-    if ((!scopeHasRailway || (list.length > 0 && !State.viewHasRailway))
-      && (State.groupBy === 'passenger' || State.groupBy === 'corridor')) {
-      State.groupBy = 'none';
+    filterState.viewHasRailway = railEntries.length > 0;
+    filterState.viewHasGeneral = list.some((entry) => !isRailway(entry));
+    filterState.viewTypesKnown = true;
+    const scopeHasRailway = !!filterState.hasRailway;
+    if ((!scopeHasRailway || (list.length > 0 && !filterState.viewHasRailway))
+      && (filterState.groupBy === 'passenger' || filterState.groupBy === 'corridor')) {
+      filterState.groupBy = 'none';
     }
-    const opts = (State.railwayOptions || {}) as RailwayFilterOptions;
-    const scopeStats = State.scopeOptions || {};
-    if (State.viewHasRailway) {
+    const opts = (filterState.railwayOptions || {}) as RailwayFilterOptions;
+    const scopeStats = filterState.scopeOptions || {};
+    if (filterState.viewHasRailway) {
       const viewPassengers = [...new Set(railEntries.map((e) => (facts(e).passenger_name || '').trim()).filter(Boolean))].sort();
       const viewMissing = railEntries.some((e) => !(facts(e).passenger_name || '').trim());
       const viewDepartures = [...new Set(railEntries.map((e) => (facts(e).departure_station || '').trim()).filter(Boolean))].sort();
@@ -211,58 +205,14 @@ export const RailwayUI = (() => {
   }
 
   function syncControls(): void {
-    const scopeHasRailway = !!State.hasRailway;
-    const display = deriveRailwayDisplayState(State);
+    const scopeHasRailway = !!filterState.hasRailway;
+    const display = deriveRailwayDisplayState(filterState);
     const filterType = railwayBarState.invoiceType;
-    const entriesLoaded = Array.isArray(State.entries) && State.entries.length > 0;
-    if (State.sortField === 'travel_date' && (!scopeHasRailway || filterType === 'general' || (State.viewTypesKnown && entriesLoaded && !display.viewHasRailway && !display.active))) {
-      State.sortField = 'updated';
-      State.sortDir = 'desc';
-      if (typeof syncSortDirButton === 'function') syncSortDirButton();
+    const entriesLoaded = Array.isArray(entryState.entries) && entryState.entries.length > 0;
+    if (filterState.sortField === 'travel_date' && (!scopeHasRailway || filterType === 'general' || (filterState.viewTypesKnown && entriesLoaded && !display.viewHasRailway && !display.active))) {
+      filterState.sortField = 'updated';
+      filterState.sortDir = 'desc';
     }
-    (['passenger', 'corridor'] as const).forEach((mode) => {
-      const option = document.querySelector?.(`#entryGroupSelect option[value="${mode}"]`) as HTMLOptionElement | null;
-      if (option) { option.hidden = !display.showRailwayGroup; option.disabled = !display.showRailwayGroup; }
-    });
-    const grouping = document.getElementById('entryGroupSelect') as HTMLSelectElement | null;
-    if (grouping) grouping.value = State.groupBy;
-  }
-
-  function bind(relist: () => void): void {
-    const filtersHost = document.getElementById('railwayFilters') as RailwayHostElement | null;
-    const canMountVue = !railwayBarState.mounted
-      && typeof document.createElement === 'function'
-      && !!filtersHost
-      && typeof filtersHost.insertBefore === 'function';
-    if (canMountVue && filtersHost) {
-      if (filtersHost.__railwayApp) {
-        filtersHost.__railwayApp.unmount();
-        filtersHost.__railwayApp = undefined;
-      }
-      const app = createApp(RailwayFiltersBar, {
-        onFilterChange: () => {
-          syncControls();
-          relist();
-        },
-        onClear: () => {
-          clearConditions();
-          syncControls();
-          relist();
-        },
-      });
-      filtersHost.__railwayApp = app;
-      app.mount(filtersHost);
-    }
-    // 下拉和工具条的分组按钮都走列表层的 setEntryGrouping，不各自维护一套分组状态。
-    const groupSelect = document.getElementById('entryGroupSelect') as HTMLSelectElement | null;
-    if (groupSelect) {
-      groupSelect.onchange = (event) => {
-        const nextGroup = (event.target as HTMLSelectElement).value;
-        if (typeof setEntryGrouping === 'function') setEntryGrouping(nextGroup);
-        else { State.groupBy = nextGroup; renderEntries(); }
-      };
-    }
-    syncControls();
   }
 
   return {
@@ -282,6 +232,5 @@ export const RailwayUI = (() => {
     refreshOptions,
     syncView,
     syncControls,
-    bind,
   };
 })();

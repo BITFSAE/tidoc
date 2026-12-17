@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref } from 'vue';
-import { enhanceSelectsIn } from './state';
+import { computed, reactive } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import type {
   HubRosterStaleProfile,
   HubRosterSyncRow,
@@ -13,7 +14,6 @@ const props = defineProps<{
   localProfiles: TidocProfile[];
 }>();
 
-const rootRef = ref<HTMLElement | null>(null);
 const choices = reactive<Record<string, string>>(
   Object.fromEntries(
     props.rows.map((row) => [row.user?.id || '', row.choice || '']),
@@ -48,19 +48,41 @@ function candidatesFor(row: HubRosterSyncRow): TidocProfile[] {
   return row.local_candidates || props.localProfiles;
 }
 
+function optionsFor(row: HubRosterSyncRow): SelectOptionItem[] {
+  const opts: SelectOptionItem[] = [];
+  if (!row.choice) {
+    opts.push({ value: '', label: '有同名或冲突，请选择' });
+  }
+  if (row.bound_profile) {
+    opts.push(
+      { value: 'update', label: `同步更新本机「${row.bound_profile.name}」` },
+      { value: 'keep', label: `保持本机「${row.bound_profile.name}」不变` },
+      { value: 'unbind', label: '解除当前关联' },
+    );
+  } else {
+    for (const p of candidatesFor(row)) {
+      opts.push({
+        value: `bind:${p.id}`,
+        label: `关联到本机「${p.name}」${p.reviewer ? ` · ${p.reviewer}` : ''}`,
+      });
+    }
+    opts.push(
+      { value: 'create', label: `新建本机报账人「${row.user?.name || ''}」` },
+      { value: 'skip', label: '暂不同步' },
+    );
+  }
+  return opts;
+}
+
 function getChoices(): Record<string, string> {
   return { ...choices };
 }
-
-onMounted(() => {
-  void nextTick(() => enhanceSelectsIn(rootRef.value));
-});
 
 defineExpose({ getChoices });
 </script>
 
 <template>
-  <div ref="rootRef" class="hub-member-setup">
+  <div class="hub-member-setup">
     <p>将团队名册同步到本机报账人，换电脑或由其他管理员代上传时沿用同一账号。</p>
     <p v-if="staleProfiles.length" class="hub-inline-note">
       {{ staleNames }}的原共享账号已删除。确认后解除失效关联，保留本机条目和材料；也可在下方选择关联新账号。
@@ -82,29 +104,14 @@ defineExpose({ getChoices });
               <small v-if="statusTagsFor(row)">{{ statusTagsFor(row) }}</small>
             </td>
             <td>
-              <select
+              <SelectField
                 v-model="choices[row.user?.id || '']"
+                :options="optionsFor(row)"
                 :data-roster-user="row.user?.id || ''"
                 :aria-label="`同步${row.user?.name || ''}到本机报账人`"
-              >
-                <option v-if="!row.choice" value="">有同名或冲突，请选择</option>
-                <template v-if="row.bound_profile">
-                  <option value="update">同步更新本机「{{ row.bound_profile.name }}」</option>
-                  <option value="keep">保持本机「{{ row.bound_profile.name }}」不变</option>
-                  <option value="unbind">解除当前关联</option>
-                </template>
-                <template v-else>
-                  <option
-                    v-for="p in candidatesFor(row)"
-                    :key="p.id"
-                    :value="`bind:${p.id}`"
-                  >
-                    关联到本机「{{ p.name }}」{{ p.reviewer ? ` · ${p.reviewer}` : '' }}
-                  </option>
-                  <option value="create">新建本机报账人「{{ row.user?.name || '' }}」</option>
-                  <option value="skip">暂不同步</option>
-                </template>
-              </select>
+                block
+                max-width="480px"
+              />
             </td>
             <td>
               <span :class="['hub-inline-note', { 'hub-conflict-hint': row.action === 'conflict' }]">

@@ -1,9 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue';
-import { enhanceSelectsIn } from './state';
+import { computed, ref } from 'vue';
+import SelectField from '../select/SelectField.vue';
 import type { TidocEntry } from './types';
 
 type SingleReviewState = 'needs_fix' | 'submitted' | 'locked';
+
+const reviewStateOptions = [
+  { value: 'needs_fix', label: '退回修改（队员拉取后可见提醒并重传）' },
+  { value: 'submitted', label: '待审核（保持或恢复待审核，允许队员修改）' },
+  { value: 'locked', label: '审核通过并锁定（通过后队员不可再改，管理员可恢复待审核）' },
+];
 
 const props = withDefaults(
   defineProps<{
@@ -19,8 +25,7 @@ const props = withDefaults(
   },
 );
 
-const rootRef = ref<HTMLElement | null>(null);
-const reviewState = ref<SingleReviewState>(props.initialSelectedState);
+const reviewState = ref<string>(props.initialSelectedState);
 const note = ref<string>(props.entry.hub?.review_note || '');
 const pushLocal = ref<boolean>(true);
 const noteRef = ref<HTMLTextAreaElement | null>(null);
@@ -53,7 +58,7 @@ function getValues(): {
   pushLocal: boolean;
 } {
   return {
-    reviewState: isReturnMode.value ? 'needs_fix' : reviewState.value,
+    reviewState: (isReturnMode.value ? 'needs_fix' : reviewState.value) as SingleReviewState,
     reviewNote: note.value.trim(),
     pushLocal: pushLocal.value,
   };
@@ -63,29 +68,22 @@ function focusNote(): void {
   noteRef.value?.focus();
 }
 
-onMounted(() => {
-  if (!isReturnMode.value) {
-    void nextTick(() => enhanceSelectsIn(rootRef.value));
-  }
-});
-
 defineExpose({ getValues, focusNote });
 </script>
 
 <template>
-  <div ref="rootRef" class="hub-review-dialog">
+  <div class="hub-review-dialog">
     <div v-if="!isReturnMode" class="form-row">
       <label for="hubReviewState">审核状态</label>
-      <select
+      <SelectField
         id="hubReviewState"
         v-model="reviewState"
+        :options="reviewStateOptions"
         :disabled="dialogState.busy"
+        aria-label="审核状态"
+        block
         @change="onResetSubmission"
-      >
-        <option value="needs_fix">退回修改（队员拉取后可见提醒并重传）</option>
-        <option value="submitted">待审核（保持或恢复待审核，允许队员修改）</option>
-        <option value="locked">审核通过并锁定（通过后队员不可再改，管理员可恢复待审核）</option>
-      </select>
+      />
     </div>
     <div class="form-row">
       <div class="hub-review-label-row">

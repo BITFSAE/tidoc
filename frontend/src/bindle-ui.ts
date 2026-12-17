@@ -5,10 +5,10 @@ import {
   el,
   mkBtn,
   modal,
-  State,
   taskProgress,
   toast,
 } from './app';
+import { batchState, profileState } from './workspace/state';
 import BindleBatchDialog from './bindle/BindleBatchDialog.vue';
 import BindleImportPreview from './bindle/BindleImportPreview.vue';
 import {
@@ -137,7 +137,7 @@ export async function openBindleImportPreview(
         ? await options.applyImport(Boolean(tampered), importOptions)
         : ((await Api.importBindle(
             path,
-            State.currentProfileId || '',
+            profileState.currentProfileId || '',
             Boolean(tampered),
             importOptions,
           )) as BindleImportResult);
@@ -218,7 +218,7 @@ export async function openBindleImportPreview(
 }
 
 export async function importBindleFlow(path: string): Promise<void> {
-  if (!State.currentProfileId) {
+  if (!profileState.currentProfileId) {
     toast('请先创建报账人', 'err');
     return;
   }
@@ -226,7 +226,7 @@ export async function importBindleFlow(path: string): Promise<void> {
   try {
     const insp = (await Api.inspectBindle(
       path,
-      State.scheme?.id,
+      profileState.scheme?.id,
     )) as BindleInspection;
     progress.close();
     await openBindleImportPreview(path, insp);
@@ -252,15 +252,15 @@ export function openBindleBatch(
     }
     opts.onClose?.();
   };
-  if (!State.currentProfileId) {
+  if (!profileState.currentProfileId) {
     releaseAllStaged();
     toast('请先创建报账人', 'err');
     return null;
   }
 
-  const initialBatches: BindleBatchRecord[] = [...(State.batches || [])];
-  const initialTags: string[] = [...(State.allTags || [])];
-  const initialScheme: string = State.scheme?.id || '';
+  const initialBatches: BindleBatchRecord[] = [...(batchState.batches || [])];
+  const initialTags: string[] = [...(batchState.allTags || [])];
+  const initialScheme: string = profileState.scheme?.id || '';
 
   const actionsRef: { current: BindleBatchActions | null } = { current: null };
   let dialog: ModalHandle | null = null;

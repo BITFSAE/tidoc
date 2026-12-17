@@ -2,9 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
 import { taskProgress } from '../app';
-import { syncNativeSelects } from '../mount';
 import SchemaFormView from '../schema/SchemaFormView.vue';
 import type { SchemaFormExposed } from '../schema/types';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import DiagnosticsList from './DiagnosticsList.vue';
 import ExportOutputItem, { type OutputRowModel } from './ExportOutputItem.vue';
 import PrintAdjustSection from './PrintAdjustSection.vue';
@@ -61,6 +62,13 @@ const props = defineProps<{
 const people = ref<PayeeRecord[]>(props.initialPeople);
 const exportDate = ref(new Date().toLocaleDateString('sv'));
 const selectedPayeeId = ref('');
+const payeeOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '沿用批次或方案默认' },
+  ...people.value.map((p) => ({
+    value: p.id,
+    label: `${p.name}${p.account_number ? ' · 尾号 ' + p.account_number.slice(-4) : ''}`,
+  })),
+]);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
 const statusRef = ref<HTMLElement | null>(null);
@@ -99,6 +107,7 @@ async function onExtraFieldChange(
   section: Extract<ExtraFieldSectionModel, { kind: 'exportForm' | 'unbatchedForm' }>,
   values: Record<string, unknown>,
 ): Promise<void> {
+  invalidate();
   const form = extraFormRefs.get(section.uid);
   if (!form) return;
   const reqId = (extraVisibilityRequests.get(section.uid) || 0) + 1;
@@ -342,7 +351,7 @@ function invalidate(reloadNames = true): void {
 
 function onHostChange(event: Event): void {
   const target = event.target as HTMLElement | null;
-  if (!target?.matches('[data-output-name]')) invalidate();
+  if (!target?.matches('[data-output-name]') && !target?.closest('.schema-form')) invalidate();
 }
 
 async function check(): Promise<ExportPlan | null> {
@@ -477,7 +486,6 @@ function managePayees(): void {
     if (!nextPeople.some((p) => p.id === selectedPayeeId.value)) {
       selectedPayeeId.value = '';
     }
-    syncNativeSelects(props.hostEl);
     invalidate();
   });
 }
@@ -489,7 +497,6 @@ function cleanup(): void {
 
 onMounted(() => {
   props.hostEl.addEventListener('change', onHostChange);
-  syncNativeSelects(props.hostEl);
   loadNames();
 });
 
@@ -559,14 +566,15 @@ defineExpose({
       </div>
       <div class="settings-row-control">
         <div :hidden="rowVisibility.byClaimantOnly">
-          <span style="display: contents">
-            <select v-model="selectedPayeeId" data-export-payee aria-label="本次收款对象">
-              <option value="">沿用批次或方案默认</option>
-              <option v-for="p in people" :key="p.id" :value="p.id">
-                {{ p.name }}{{ p.account_number ? ' · 尾号 ' + p.account_number.slice(-4) : '' }}
-              </option>
-            </select>
-          </span>
+          <SelectField
+            v-model="selectedPayeeId"
+            :options="payeeOptions"
+            :hidden="rowVisibility.byClaimantOnly"
+            data-export-payee
+            aria-label="本次收款对象"
+            block
+            @change="invalidate()"
+          />
         </div>
         <button type="button" class="btn small ghost" @click="managePayees">管理收款信息</button>
       </div>
@@ -609,6 +617,7 @@ defineExpose({
     :has-any-extra-content="hasAnyExtraContent"
     :supports-skip-tails="supportsSkipTails"
     @mode-change="onModeChange"
+    @adjust-change="invalidate()"
   />
 
   <div ref="statusRef" class="export-status" data-export-status role="status" tabindex="-1">

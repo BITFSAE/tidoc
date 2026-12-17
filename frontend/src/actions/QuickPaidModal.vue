@@ -6,10 +6,13 @@ const props = defineProps<{
 }>();
 
 const value = ref(props.initialValue);
-const inputRef = ref<HTMLInputElement | null>(null);
+
+function onInput(event: Event): void {
+  value.value = (event.target as HTMLInputElement).value;
+}
 
 function getValue(): string {
-  return inputRef.value?.value ?? value.value;
+  return value.value;
 }
 
 defineExpose({ getValue });
@@ -20,11 +23,11 @@ defineExpose({ getValue });
     <label>实付金额</label>
     <input
       id="qpInput"
-      ref="inputRef"
-      v-model="value"
+      :value="value"
       type="number"
       step="0.01"
       placeholder="例如 128.50"
+      @input="onInput"
     />
   </div>
 </template>

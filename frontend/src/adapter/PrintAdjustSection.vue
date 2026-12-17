@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import type { OutputRowModel } from './ExportOutputItem.vue';
 import { outputDescription, PDF_PAGE_LAYOUT_OPTS } from './logic';
 import {
@@ -9,6 +11,7 @@ import {
   rowIncludesInspection,
   rowModeLabel,
   type AdjustFormState,
+  type AdjustRowState,
 } from './printModel';
 
 defineProps<{
@@ -22,7 +25,32 @@ defineProps<{
 
 const emit = defineEmits<{
   modeChange: [row: OutputRowModel, nextIndex: number];
+  adjustChange: [];
 }>();
+
+const pageLayoutOptions: SelectOptionItem[] = PDF_PAGE_LAYOUT_OPTS.map(([value, label]) => ({
+  value,
+  label,
+}));
+
+function altOptions(row: OutputRowModel): SelectOptionItem[] {
+  return row.alternatives.map((choice, idx) => ({
+    value: String(idx),
+    label: altChoiceLabel(choice),
+  }));
+}
+
+function adjustRowOptions(row: AdjustRowState): SelectOptionItem[] {
+  return [
+    { value: '', label: row.defaultDisplay },
+    ...row.options.map((opt) => ({ value: opt.value, label: opt.label })),
+  ];
+}
+
+function onPageLayoutChange(row: OutputRowModel): void {
+  row.pageLayoutCustomized = true;
+  emit('adjustChange');
+}
 </script>
 
 <template>
@@ -47,21 +75,13 @@ const emit = defineEmits<{
       >
         <span class="settings-row-copy"><b>{{ rowModeLabel(row) }}</b></span>
         <span class="settings-row-control">
-          <span style="display: contents">
-            <select
-              :value="String(row.selectedAltIndex)"
-              :aria-label="`${row.label}的生成方式`"
-              @change="emit('modeChange', row, Number(($event.target as HTMLSelectElement).value))"
-            >
-              <option
-                v-for="(choice, idx) in row.alternatives"
-                :key="idx"
-                :value="String(idx)"
-              >
-                {{ altChoiceLabel(choice) }}
-              </option>
-            </select>
-          </span>
+          <SelectField
+            :model-value="String(row.selectedAltIndex)"
+            :options="altOptions(row)"
+            :aria-label="`${row.label}的生成方式`"
+            block
+            @change="emit('modeChange', row, Number($event))"
+          />
         </span>
       </label>
 
@@ -72,17 +92,13 @@ const emit = defineEmits<{
       >
         <span class="settings-row-copy"><b>PDF 页面拼版</b></span>
         <span class="settings-row-control">
-          <span style="display: contents">
-            <select
-              v-model="row.pageLayoutValue"
-              :aria-label="`${row.label}的页面拼版`"
-              @change="row.pageLayoutCustomized = true"
-            >
-              <option v-for="[val, text] in PDF_PAGE_LAYOUT_OPTS" :key="val" :value="val">
-                {{ text }}
-              </option>
-            </select>
-          </span>
+          <SelectField
+            v-model="row.pageLayoutValue"
+            :options="pageLayoutOptions"
+            :aria-label="`${row.label}的页面拼版`"
+            block
+            @change="onPageLayoutChange(row)"
+          />
         </span>
       </label>
 
@@ -135,14 +151,13 @@ const emit = defineEmits<{
         >
           <div class="settings-row-copy"><b>{{ row.label }}</b></div>
           <div class="settings-row-control">
-            <span style="display: contents">
-              <select v-model="row.selectedValue" :aria-label="row.label">
-                <option value="">{{ row.defaultDisplay }}</option>
-                <option v-for="opt in row.options" :key="opt.value" :value="opt.value">
-                  {{ opt.label }}
-                </option>
-              </select>
-            </span>
+            <SelectField
+              v-model="row.selectedValue"
+              :options="adjustRowOptions(row)"
+              :aria-label="row.label"
+              block
+              @change="emit('adjustChange')"
+            />
           </div>
         </div>
       </div>

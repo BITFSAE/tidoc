@@ -4,7 +4,7 @@ import { RailwayUI } from '../railway-ui';
 import { $, CHECK_CATEGORY_LABEL, el, esc, uiIcon } from '../workspace/common';
 import { entryMaterialRole, isEntryReimbursed, verificationVisible, type WorkspaceEntry } from '../workspace/entries';
 import { cloudRecognitionVisible } from '../workspace/startup';
-import { State } from '../workspace/state';
+import { filterState } from '../workspace/state';
 import type { ActionEntryLike, ContextMenuOptions } from './types';
 
 export interface ContextMenuElement extends HTMLElement {
@@ -169,7 +169,7 @@ export function buildEntryContextMenu(
   item('打标签', () => callbacks.tagSelectionFlow([e.id]), { icon: 'tag' });
   // 有待核对的提醒时，可以直接跳到同类提醒，或在不打开详情的情况下整条标为已核对。
   (e.check_open || []).forEach((id) => {
-    if (State.quickView === 'warning' && State.checkCategory === id) return;
+    if (filterState.quickView === 'warning' && filterState.checkCategory === id) return;
     item(`只看「${id === 'other' ? '其他' : CHECK_CATEGORY_LABEL[id]}」提醒`, () => callbacks.setQuickView('warning', id), { icon: 'filter' });
   });
   if (e.check_status === 'warning' && (e.check_open || []).length) {

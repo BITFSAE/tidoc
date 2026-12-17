@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import { attachTypeLabel, enhanceNativeSelects, fmtMoney } from '../app';
+import { attachTypeLabel, fmtMoney } from '../app';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import BindleMergePanel from './BindleMergePanel.vue';
 import { bindleBatchOptionLabel, BindlePreview } from './helpers';
 import type {
@@ -46,7 +48,6 @@ const compareBtnRef = ref<HTMLButtonElement | null>(null);
 const mergePanelRef = ref<InstanceType<typeof BindleMergePanel> | null>(null);
 const adjustBtnRef = ref<HTMLButtonElement | null>(null);
 const overridePanelRef = ref<HTMLElement | null>(null);
-const overrideSelectRef = ref<HTMLSelectElement | null>(null);
 const overrideNewBatchRef = ref<HTMLInputElement | null>(null);
 
 const isExisting = computed(() => BindlePreview.isExisting(props.entry));
@@ -58,10 +59,26 @@ const compareLabel = computed(() => {
   const conflictCount = Number(props.entry.merge_preview?.conflict_count || 0);
   return conflictCount ? `对比（${conflictCount}）` : '对比';
 });
+const overrideOptions = computed<SelectOptionItem[]>(() => [
+  { value: 'default', label: '按上方统一设置' },
+  ...(isExisting.value ? [{ value: 'keep', label: '保留原批次' }] : []),
+  { value: 'none', label: '不加入批次' },
+  ...props.targetBatches.map((batch) => ({
+    value: `batch:${batch.id}`,
+    label: bindleBatchOptionLabel(batch),
+  })),
+  { value: 'new', label: '新建批次…' },
+]);
+const overrideModel = computed({
+  get: () => props.overrideValue,
+  set: (value: string) => emit('update:overrideValue', value),
+});
+const roleMappingOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '保留为外部材料' },
+  ...props.availableRoles.map((r) => ({ value: r.id, label: r.label || r.id })),
+]);
 
-function onOverrideSelectChange(event: Event): void {
-  const value = (event.target as HTMLSelectElement).value;
-  emit('update:overrideValue', value);
+function onOverrideChange(value: string): void {
   if (value === 'new') {
     void nextTick(() => overrideNewBatchRef.value?.focus());
   }
@@ -79,16 +96,8 @@ watch(
 watch(
   () => props.isOverrideExpanded,
   (opening, wasOpen) => {
-    if (opening) {
-      void nextTick(() => {
-        if (overrideSelectRef.value && typeof enhanceNativeSelects === 'function') {
-          enhanceNativeSelects(overrideSelectRef.value);
-        }
-      });
-      return;
-    }
     // 收起面板时如果焦点还在里面，收起后把焦点放回该行的「设置」，不要落回页面。
-    if (wasOpen && overridePanelRef.value?.contains(document.activeElement)) {
+    if (!opening && wasOpen && overridePanelRef.value?.contains(document.activeElement)) {
       void nextTick(() => adjustBtnRef.value?.focus());
     }
   },
@@ -227,27 +236,14 @@ watch(
       data-bind-entry-override
     >
       <span>本条导入到</span>
-      <select
-        ref="overrideSelectRef"
+      <SelectField
+        v-model="overrideModel"
         data-bind-entry-batch
         aria-label="设置该条目的目标批次"
-        :value="overrideValue"
-        @change="onOverrideSelectChange"
-      >
-        <option value="default">按上方统一设置</option>
-        <option v-if="isExisting" value="keep">
-          保留原批次
-        </option>
-        <option value="none">不加入批次</option>
-        <option
-          v-for="batch in targetBatches"
-          :key="batch.id"
-          :value="`batch:${batch.id}`"
-        >
-          {{ bindleBatchOptionLabel(batch) }}
-        </option>
-        <option value="new">新建批次…</option>
-      </select>
+        :options="overrideOptions"
+        block
+        @change="onOverrideChange"
+      />
       <input
         ref="overrideNewBatchRef"
         :class="{ hidden: overrideValue !== 'new' }"
@@ -281,22 +277,14 @@ watch(
         class="form-row"
       >
         <span>{{ attachTypeLabel(role) }}</span>
-        <select
+        <SelectField
           :data-bind-role-source="role"
-          :value="roleMapping[role] || ''"
-          @change="
-            emit('updateRoleMapping', role, ($event.target as HTMLSelectElement).value)
-          "
-        >
-          <option value="">保留为外部材料</option>
-          <option
-            v-for="r in availableRoles"
-            :key="r.id"
-            :value="r.id"
-          >
-            {{ r.label }}
-          </option>
-        </select>
+          :aria-label="attachTypeLabel(role)"
+          :model-value="roleMapping[role] || ''"
+          :options="roleMappingOptions"
+          block
+          @update:model-value="emit('updateRoleMapping', role, $event)"
+        />
       </label>
     </details>
 

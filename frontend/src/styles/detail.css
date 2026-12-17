@@ -23,7 +23,8 @@
 .verification-existing small { color: var(--ink-soft); font-size: 11.5px; line-height: 1.5; }
 .verification-existing label { display: flex; align-items: center; gap: 8px; }
 .verification-existing label > span { flex: 0 0 auto; font-size: 11.5px; color: var(--ink-soft); font-weight: 600; }
-.verification-existing select { flex: 1; min-width: 0; height: 30px; }
+.verification-existing .select-field { flex: 1; min-width: 0; }
+.verification-existing .select-trigger { height: 30px; min-height: 30px; padding: 0 9px; font-size: 12px; }
 .verification-batch { display: flex; flex-direction: column; gap: 12px; }
 .verification-batch-replace {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
@@ -37,7 +38,7 @@
   font-size: 12.5px; color: var(--ink-soft);
 }
 .verification-batch-head label { display: inline-flex; align-items: center; gap: 7px; }
-.verification-batch-head select { height: 30px; }
+.verification-batch-head .select-trigger { height: 30px; min-height: 30px; padding: 0 9px; font-size: 12px; }
 .verification-batch-list {
   display: flex; flex-direction: column; max-height: 320px; overflow: auto;
   border: 1px solid var(--line-soft); border-radius: 10px;
@@ -200,7 +201,7 @@ code { background: var(--paper-2); padding: 2px 6px; border-radius: 4px; font-si
 .attach-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attach-actions { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; }
 .attach-note { width: 164px; height: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0 8px; font-size: 12px; border-radius: 7px; }
-.attach-type-select { width: 116px; padding: 0 8px; font-size: 12px; }
+.attach-type-select { width: 116px; }
 .attach-item .select-trigger { height: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0 9px; font-size: 12px; border-radius: 7px; }
 .attach-actions .btn.small { height: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0 8px; border-color: transparent; background: transparent; box-shadow: none; color: var(--ink-soft); }
 @media (hover: hover) and (pointer: fine) {
@@ -258,10 +259,9 @@ code { background: var(--paper-2); padding: 2px 6px; border-radius: 4px; font-si
 .profile-row-extra { font-size: 12px; color: var(--ink-faint); margin-top: 3px; }
 .profile-row-actions { display: inline-flex; gap: 6px; flex-shrink: 0; }
 .claimant-row { margin: 12px 0 2px; }
-.claimant-row select,
-.detail-profile-select { width: 100%; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-raised); font-size: 13px; }
+.claimant-row .select-field,
+.detail-profile-select { width: 100%; }
 .profile-picker-row { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
-.profile-picker-row > select,
 .profile-picker-row > .select-field { flex: 1 1 auto; min-width: 0; }
 .profile-picker-row .profile-create-btn { flex: 0 0 auto; white-space: nowrap; }
 .profile-picker-row.compact .profile-create-btn { padding-inline: 9px; }
@@ -281,7 +281,8 @@ code { background: var(--paper-2); padding: 2px 6px; border-radius: 4px; font-si
 }
 .drop-bind-file { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .drop-bind-file small { color: var(--warn); font-size: 11px; line-height: 1.35; }
-.drop-bind-row select { padding: 6px 8px; font-size: 12px; }
+.drop-bind-row .select-field { width: 100%; min-width: 0; }
+.drop-bind-row .select-trigger { min-height: 30px; padding: 5px 8px; font-size: 12px; }
 @media (max-width: 760px) {
   .drop-bind-row { grid-template-columns: 1fr; }
 }

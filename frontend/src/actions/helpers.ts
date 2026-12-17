@@ -53,12 +53,12 @@ export function paymentAmountSummary(amounts: Array<string | number>): string {
   return `${amounts.map((a) => fmtMoney(a)).join(' + ')} = ${fmtMoney(sumMoneyText(amounts))}`;
 }
 
-export function asErrorMessage(err: unknown): string {
-  if (err instanceof Error) return err.message;
+export function asErrorMessage(err: unknown, fallback = ''): string {
+  if (err instanceof Error) return err.message || fallback;
   if (err && typeof err === 'object' && 'message' in err) {
-    return String((err as { message?: unknown }).message ?? '');
+    return String((err as { message?: unknown }).message ?? '') || fallback;
   }
-  return String(err ?? '');
+  return String(err ?? '') || fallback;
 }
 
 const VERIFICATION_AUTO_TITLES: Record<string, string> = {

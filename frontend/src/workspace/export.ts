@@ -19,7 +19,7 @@ import type {
   SummaryEntry,
   SummaryResponse,
 } from '../transfer/types';
-import { State } from './state';
+import { entryState, profileState, selectionState } from './state';
 import { toast, taskProgress, exportDefaultName } from './common';
 import { openOnce, mkBtn, type ModalMaskElement } from './modal';
 
@@ -54,7 +54,7 @@ const EXPORT_RUNNERS: Record<ExportFormatId, {
 
 // ------------------------------------------------------------------ 汇总 / 绑定包 / 批量
 export async function exportSummary(ids?: string[] | null): Promise<void> {
-  const list = ids || (State.selected.size ? [...State.selected] : State.entries.map((e) => e.id));
+  const list = ids || (selectionState.selected.size ? [...selectionState.selected] : entryState.entries.map((e) => e.id));
   if (!list.length) { toast('没有可汇总的条目', 'err'); return; }
   try {
     const summary = (await Api.buildSummary(list)) as SummaryResponse;
@@ -165,7 +165,7 @@ export function showExportResult(outputs: ExportOutputItem[]): void {
 }
 
 export async function doImport(): Promise<void> {
-  if (!State.currentProfileId) { toast('请先创建报账人', 'err'); return; }
+  if (!profileState.currentProfileId) { toast('请先创建报账人', 'err'); return; }
   try {
     const res = await Api.pickFiles(true, ['绑定包 (*.tidoc)']);
     const paths = res.paths || [];

@@ -34,6 +34,7 @@ export function setupDomEnvironment() {
   });
 
   const { window } = dom;
+  window.HTMLCanvasElement.prototype.getContext = () => null;
 
   window.matchMedia = () => ({
     matches: false,

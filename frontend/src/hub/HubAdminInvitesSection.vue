@@ -2,8 +2,14 @@
 import { ref } from 'vue';
 import { Api } from '../api';
 import { toast } from '../app';
+import SelectField from '../select/SelectField.vue';
 import { copyTextToClipboard } from './state';
 import type { ApiError, HubInvite } from './types';
+
+const inviteRoleOptions = [
+  { value: 'member', label: '队员' },
+  { value: 'admin', label: '管理员' },
+];
 
 const props = defineProps<{
   invites: HubInvite[];
@@ -12,7 +18,7 @@ const props = defineProps<{
   onReload: () => Promise<void>;
 }>();
 
-const invRole = ref<'member' | 'admin'>('member');
+const invRole = ref('member');
 const invUses = ref<number>(20);
 const invNote = ref('');
 
@@ -60,10 +66,12 @@ async function handleRevokeInvite(code: string): Promise<void> {
   >
     <summary>邀请码（{{ invites.length }}）</summary>
     <div class="hub-quick-create" style="margin-bottom:8px">
-      <select id="hubAdmInvRole" v-model="invRole">
-        <option value="member">队员</option>
-        <option value="admin">管理员</option>
-      </select>
+      <SelectField
+        id="hubAdmInvRole"
+        v-model="invRole"
+        :options="inviteRoleOptions"
+        aria-label="邀请角色"
+      />
       <input
         id="hubAdmInvUses"
         v-model.number="invUses"

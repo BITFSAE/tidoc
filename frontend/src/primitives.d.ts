@@ -90,37 +90,9 @@ export interface TidocUIApi {
   setBusy(button: TidocBusyTarget | null | undefined, busy: boolean, busyLabel?: string): void;
 }
 
-export interface SelectOption {
-  value: string;
-  label: string;
-}
-
-export interface SelectRecord {
-  select: HTMLSelectElement;
-  field: HTMLSpanElement;
-  trigger: HTMLButtonElement;
-  labelNode: HTMLElement;
-  options: SelectOption[];
-  observer: MutationObserver;
-  display: string;
-  destroyed: boolean;
-  activeIndex?: number;
-}
-
-export interface CloseMenuOptions {
-  restoreFocus?: boolean;
-}
-
-export interface TidocSelectApi {
-  enhanceSelects(root?: ParentNode | Node | null): SelectRecord[];
-  prune(): void;
-  close(options?: CloseMenuOptions): void;
-}
-
 declare global {
   interface Window {
     TidocIcons: TidocIconsApi;
     TidocUI: TidocUIApi;
-    TidocSelect: TidocSelectApi;
   }
 }

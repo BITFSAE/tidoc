@@ -6,10 +6,10 @@ import {
   droppedFilesToPaths,
   handleSecondaryLaunch,
   PendingLaunchFiles,
-  State,
   taskProgress,
   toast,
 } from '../app';
+import { profileState } from '../workspace/state';
 import {
   applyBatchInspection,
   BindleBatch,
@@ -107,7 +107,7 @@ export function useBindleBatchImport(
   const tags = ref<string[]>([...props.initialTags]);
   const selectedScheme = ref<string>(
     props.initialScheme ||
-      State.scheme?.id ||
+      profileState.scheme?.id ||
       (props.schemes.length > 1 ? props.schemes[0]?.id : '') ||
       '',
   );
@@ -255,7 +255,7 @@ export function useBindleBatchImport(
         try {
           const insp = (await Api.inspectBindle(
             row.path,
-            selectedScheme.value || State.scheme?.id,
+            selectedScheme.value || profileState.scheme?.id,
           )) as BindleInspection;
           if (
             closed.value ||
@@ -305,7 +305,7 @@ export function useBindleBatchImport(
     try {
       const insp = await Api.inspectBindle(
         row.path,
-        selectedScheme.value || State.scheme?.id,
+        selectedScheme.value || profileState.scheme?.id,
       );
       if (closed.value) return;
       await props.onOpenPreview(row.path, insp, {
@@ -447,7 +447,7 @@ export function useBindleBatchImport(
     }
     const moveEx = mode !== 'none' && moveExisting.value;
     const trimmedTag = tag.value.trim();
-    const scheme = selectedScheme.value || State.scheme?.id || '';
+    const scheme = selectedScheme.value || profileState.scheme?.id || '';
     const selectedBatchObj =
       mode === 'existing' ? batches.value.find((b) => b.id === chosenBatchId) : null;
 
@@ -511,7 +511,7 @@ export function useBindleBatchImport(
 
           const result = (await Api.importBindle(
             row.path,
-            State.currentProfileId || '',
+            profileState.currentProfileId || '',
             false,
             importOptions,
           )) as BindleImportResult;

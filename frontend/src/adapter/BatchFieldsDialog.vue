@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import { Api } from '../api';
 import { toast } from '../app';
 import SchemaFormView from '../schema/SchemaFormView.vue';
 import type { SchemaFormExposed } from '../schema/types';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import { errorMessage, normalizeOutputSettingsValues } from './logic';
 import type {
   BatchRecord,
@@ -38,6 +40,16 @@ const props = defineProps<{
 const outputFormRef = ref<SchemaFormExposed | null>(null);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
+const payeeSelections = reactive<Record<string, string>>(
+  Object.fromEntries(props.sections.map((sec) => [sec.id, sec.selectedPayeeId])),
+);
+const payeeOptions = computed<SelectOptionItem[]>(() => [
+  { value: '', label: '沿用方案选择' },
+  ...props.people.map((p) => ({
+    value: p.id,
+    label: `${p.name}${p.account_number ? ' · 尾号 ' + p.account_number.slice(-4) : ''}`,
+  })),
+]);
 
 function setError(error: unknown): void {
   errorMsg.value = errorMessage(error);
@@ -91,17 +103,13 @@ async function saveOutputSettings(): Promise<void> {
     </button>
     <label v-if="sec.hasSinglePayee" class="form-row">
       本批次收款对象
-      <span style="display: contents">
-        <select
-          :value="sec.selectedPayeeId"
-          @change="onPayeeChange(sec.id, ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="">沿用方案选择</option>
-          <option v-for="p in people" :key="p.id" :value="p.id">
-            {{ p.name }}{{ p.account_number ? ' · 尾号 ' + p.account_number.slice(-4) : '' }}
-          </option>
-        </select>
-      </span>
+      <SelectField
+        v-model="payeeSelections[sec.id]"
+        :options="payeeOptions"
+        aria-label="本批次收款对象"
+        block
+        @change="onPayeeChange(sec.id, $event)"
+      />
     </label>
   </div>
 

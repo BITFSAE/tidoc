@@ -1,13 +1,13 @@
 import { reactive } from 'vue';
 import { Api } from '../api';
 import {
-  State,
   isEntryReimbursed,
   mkBtn,
   refreshEntries,
   taskProgress,
   toast,
 } from '../app';
+import { entryState } from '../workspace/state';
 import HubBatchReviewModal from './HubBatchReviewModal.vue';
 import HubReviewDialogModal from './HubReviewDialogModal.vue';
 import {
@@ -312,7 +312,7 @@ async function resolveBatchReviewEntries(ids: string[]): Promise<{
   resolved: Map<string, TidocEntry>;
   hiddenCount: number;
 }> {
-  const visibleEntries = (State.entries || []) as TidocEntry[];
+  const visibleEntries = (typeof entryState !== 'undefined' ? entryState.entries || [] : []) as TidocEntry[];
   const visibleMap = new Map(visibleEntries.map((item) => [item.id, item]));
   const hiddenIds = ids.filter((id) => !visibleMap.has(id));
   const resolved = new Map<string, TidocEntry>();

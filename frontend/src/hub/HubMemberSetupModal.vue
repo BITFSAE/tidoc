@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref } from 'vue';
-import { enhanceSelectsIn } from './state';
+import { reactive } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import type { HubMemberCandidate, HubMemberSetupRow } from './types';
 
 const props = defineProps<{
   rows: HubMemberSetupRow[];
 }>();
 
-const rootRef = ref<HTMLElement | null>(null);
 const choices = reactive<Record<string, string>>(
   Object.fromEntries(props.rows.map((row) => [row.id, row.user_id || ''])),
 );
@@ -23,19 +23,34 @@ function candidateLabel(u: HubMemberCandidate): string {
   return `${parts}${disabledPart} · ${created} 创建${devicePart}`;
 }
 
+function optionsFor(row: HubMemberSetupRow): SelectOptionItem[] {
+  const opts: SelectOptionItem[] = [];
+  if (!row.user_id) {
+    opts.push({
+      value: '',
+      label: row.binding_conflict ? '关联有冲突，请选择' : '有同名账号，请选择',
+    });
+  }
+  for (const u of row.candidates || []) {
+    opts.push({ value: u.id, label: candidateLabel(u) });
+  }
+  opts.push({ value: 'new', label: '新建固定账号' });
+  if (row.bound_user_id) {
+    opts.push({ value: 'unbind', label: '解除当前关联（保留本机报账人与条目）' });
+  }
+  opts.push({ value: 'skip', label: '暂不分配' });
+  return opts;
+}
+
 function getChoices(): Record<string, string> {
   return { ...choices };
 }
-
-onMounted(() => {
-  void nextTick(() => enhanceSelectsIn(rootRef.value));
-});
 
 defineExpose({ getChoices });
 </script>
 
 <template>
-  <div ref="rootRef" class="hub-member-setup">
+  <div class="hub-member-setup">
     <p>确认后将本机报账人与团队固定账号关联，并将表中共享条目交给本人查看、补材料和接收审核意见。</p>
     <div class="hub-member-table-wrap">
       <table class="hub-member-table">
@@ -54,27 +69,14 @@ defineExpose({ getChoices });
               <small v-if="row.conflict_reason" class="hub-conflict-hint">{{ row.conflict_reason }}</small>
             </td>
             <td>
-              <select
+              <SelectField
                 v-model="choices[row.id]"
+                :options="optionsFor(row)"
                 :data-member-profile="row.id"
                 :aria-label="`${row.name}对应的共享账号`"
-              >
-                <option v-if="!row.user_id" value="">
-                  {{ row.binding_conflict ? '关联有冲突，请选择' : '有同名账号，请选择' }}
-                </option>
-                <option
-                  v-for="u in row.candidates || []"
-                  :key="u.id"
-                  :value="u.id"
-                >
-                  {{ candidateLabel(u) }}
-                </option>
-                <option value="new">新建固定账号</option>
-                <option v-if="row.bound_user_id" value="unbind">
-                  解除当前关联（保留本机报账人与条目）
-                </option>
-                <option value="skip">暂不分配</option>
-              </select>
+                block
+                max-width="480px"
+              />
             </td>
             <td>{{ Number(row.entry_count) }} 条</td>
           </tr>

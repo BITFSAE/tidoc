@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import SelectField from '../select/SelectField.vue';
+import type { SelectOptionItem } from '../select/types';
 import type {
   BindlePreviewProfileStats,
   BindleProfile,
   BindleProfileMappingPreview,
 } from './types';
 
-defineProps<{
+const props = defineProps<{
   packageProfiles: BindleProfile[];
   profilesOpen: boolean;
   profileSummaryText: string;
@@ -26,6 +28,17 @@ const emit = defineEmits<{
   updateProfileOverride: [sourceId: string, field: 'name' | 'reviewer', value: string];
   updateProfileMapping: [sourceId: string, value: string];
 }>();
+
+function mappingOptionsFor(sourceId: string): SelectOptionItem[] {
+  const candidates = props.ambiguousIdentity(sourceId)?.candidates || [];
+  return [
+    { value: '', label: '请选择本机同名报账人' },
+    ...candidates.map((p) => ({
+      value: p.id,
+      label: `${p.name} · ${p.reviewer || '无审核人'}`,
+    })),
+  ];
+}
 </script>
 
 <template>
@@ -102,28 +115,15 @@ const emit = defineEmits<{
           "
         />
         <span data-bind-profile-count>{{ profileStats(profile.sourceId).countLabel }}</span>
-        <select
+        <SelectField
           v-if="ambiguousIdentity(profile.sourceId)"
           :data-bind-profile-mapping="profile.sourceId"
           aria-label="选择同名报账人"
-          :value="profileMappings[profile.sourceId] ?? ''"
-          @change="
-            emit(
-              'updateProfileMapping',
-              profile.sourceId,
-              ($event.target as HTMLSelectElement).value,
-            )
-          "
-        >
-          <option value="">请选择本机同名报账人</option>
-          <option
-            v-for="p in ambiguousIdentity(profile.sourceId)!.candidates"
-            :key="p.id"
-            :value="p.id"
-          >
-            {{ p.name }} · {{ p.reviewer || '无审核人' }}
-          </option>
-        </select>
+          :model-value="profileMappings[profile.sourceId] ?? ''"
+          :options="mappingOptionsFor(profile.sourceId)"
+          block
+          @update:model-value="emit('updateProfileMapping', profile.sourceId, $event)"
+        />
       </div>
     </div>
   </details>

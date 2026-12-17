@@ -1,5 +1,6 @@
 import { computed, nextTick, reactive, ref, watch, type Ref } from 'vue';
-import { baseName, openEntryDetail, State, toast } from '../app';
+import { baseName, openEntryDetail, toast } from '../app';
+import { profileState } from '../workspace/state';
 import {
   BindlePreview,
   buildPreviewReviewSummary,
@@ -42,7 +43,6 @@ export interface UseBindleImportPreviewProps {
 }
 
 export interface BindlePreviewTemplateRefs {
-  tamperedCheckRef: Ref<HTMLInputElement | null>;
   reviewBoxRef: Ref<HTMLElement | null>;
 }
 
@@ -50,9 +50,9 @@ export function useBindleImportPreview(
   props: UseBindleImportPreviewProps,
   templateRefs: BindlePreviewTemplateRefs,
 ) {
-  const { tamperedCheckRef, reviewBoxRef } = templateRefs;
+  const { reviewBoxRef } = templateRefs;
   const fallbackProfile = (
-    State.currentProfileId ? State.profileById[State.currentProfileId] : undefined
+    profileState.currentProfileId ? profileState.profileById[profileState.currentProfileId] : undefined
   ) as { name?: string; reviewer?: string } | undefined;
   const entries = props.insp.entries || [];
   const packageProfiles = BindlePreview.profiles(props.insp, fallbackProfile);
@@ -152,7 +152,7 @@ export function useBindleImportPreview(
 
   const selectedScheme = ref<string>(
     props.sourceScheme ||
-      State.scheme?.id ||
+      profileState.scheme?.id ||
       (props.schemes.length > 1 ? props.schemes[0]?.id : '') ||
       '',
   );
@@ -487,8 +487,8 @@ export function useBindleImportPreview(
       toast('请选择要导入的条目', 'err');
       return null;
     }
-    const tamperedEl = tamperedCheckRef.value;
-    if (tamperedEl && !tamperedEl.checked) {
+    const tamperedConfirmed = props.insp.verified === false;
+    if (tamperedConfirmed && !allowTampered.value) {
       toast('请确认完整性异常后再导入', 'err');
       return null;
     }
@@ -609,12 +609,12 @@ export function useBindleImportPreview(
       selected_entry_indexes: selectedIndexes,
       entry_batch_overrides: entryBatchOverrides,
       entry_merge_decisions: entryMergeDecisions,
-      scheme_id: selectedScheme.value || State.scheme?.id || undefined,
+      scheme_id: selectedScheme.value || profileState.scheme?.id || undefined,
       profile_mappings: collectedProfileMappings,
       role_mappings: collectedRoleMappings,
     };
 
-    return { tampered: tamperedEl, options: importOptions };
+    return { tampered: tamperedConfirmed && allowTampered.value, options: importOptions };
   }
 
   function startReview(): void {

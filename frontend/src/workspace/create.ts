@@ -1,7 +1,7 @@
 import { PaymentAiUI } from '../payment-ai-ui';
 import { Api } from '../api';
 import { mountVue } from '../mount';
-import { State } from './state';
+import { batchState, preferenceState, profileState } from './state';
 import {
   TITLE_SHORT,
   el,
@@ -62,23 +62,23 @@ export function entryMaterialRoles(definition?: Partial<SchemeDefinition> | null
 
 // ------------------------------------------------------------------ 新建条目
 export function openNewEntry(): void {
-  if (!State.currentProfileId) {
+  if (!profileState.currentProfileId) {
     toast('请先创建报账人', 'err');
     openProfileManager(true);
     return;
   }
 
-  const schemes = State.schemes || [];
-  const fallbackDefinition = State.scheme?.definition || null;
-  const initialSchemeId = State.scheme?.id || schemes[0]?.id || '';
-  const initialTitle = State.defaultEntryTitle || '';
+  const schemes = profileState.schemes || [];
+  const fallbackDefinition = profileState.scheme?.definition || null;
+  const initialSchemeId = profileState.scheme?.id || schemes[0]?.id || '';
+  const initialTitle = preferenceState.defaultEntryTitle || '';
   const titleChoices: NewEntryTitleChoice[] = [
     ...new Set([...knownTitleValues(), initialTitle].filter(Boolean)),
   ].map((value) => ({
     value,
     label: (TITLE_SHORT as Record<string, string>)[value] || value,
   }));
-  const initialProfileId = State.currentProfileId || State.profiles[0]?.id || '';
+  const initialProfileId = profileState.currentProfileId || profileState.profiles[0]?.id || '';
 
   const body = el('div') as HTMLElement;
   const mounted = mountVue<{ getValues: () => NewEntryFormValues }>(body, NewEntryModal, {
@@ -96,7 +96,7 @@ export function openNewEntry(): void {
     const values = mounted.instance.getValues();
     const picked = values.picks;
     const curBatchId = actualBatchId();
-    const curBatchObj = curBatchId ? State.batches.find((b) => b.id === curBatchId) : null;
+    const curBatchObj = curBatchId ? batchState.batches.find((b) => b.id === curBatchId) : null;
     const focusedReimbursed = !!(curBatchObj && isBatchReimbursed(curBatchObj));
     const targetBatchId = (curBatchId && !focusedReimbursed && !curBatchObj?.archived) ? curBatchId : null;
     window.TidocUI?.setBusy(saveBtn, true, '保存中…');

@@ -163,7 +163,7 @@ let dialogOpts;
 const maskNode = document.createElement('div');
 const modalRoot = document.querySelector('#modalRoot');
 globalThis.AdapterUI = {chooser: () => ''};
-globalThis.enhanceNativeSelects = globalThis.toast = () => {};
+globalThis.toast = () => {};
 modal = options => {
   dialogOpts = options;
   maskNode.replaceChildren(options.body);

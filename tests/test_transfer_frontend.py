@@ -48,21 +48,21 @@ def test_batch_import_choice_dismisses_qr_tip_reactively_and_triggers_pickers():
     scanFiles: async (paths) => ({ groups: [], total_files: paths.length }),
   };
 
-  State.currentProfileId = '';
+  profileState.currentProfileId = '';
   await openBatchImport();
   assert.deepEqual(notices.at(-1), ['请先创建报账人', 'err']);
   assert.deepEqual(profileCalls, [true]);
   assert.equal(document.querySelector('#modalRoot .modal'), null);
 
-  State.currentProfileId = 'p1';
-  State.qrTipDismissed = false;
+  profileState.currentProfileId = 'p1';
+  preferenceState.qrTipDismissed = false;
   await openBatchImport();
 
   const tip = document.querySelector('#biQrTip .qr-tip');
   assert.ok(tip);
   document.querySelector('#biQrTip .qr-tip-close').click();
   await Vue.nextTick();
-  assert.equal(State.qrTipDismissed, true);
+  assert.equal(preferenceState.qrTipDismissed, true);
   assert.equal(document.querySelector('#biQrTip .qr-tip'), null);
   assert.deepEqual(apiCalls, [['pref', 'tidoc.hint.qrTicket.dismissed', '1']]);
 
@@ -100,19 +100,19 @@ def test_batch_import_preview_handles_qr_report_inline_profile_partial_failure_a
   });
   openQuickProfileCreate = (onCreated) => {
     const profile = { id: 'p2', name: '李四', reviewer: '王审' };
-    State.profiles = [...State.profiles, profile];
+    profileState.profiles = [...profileState.profiles, profile];
     onCreated(profile);
   };
 
-  State.profiles = [{ id: 'p1', name: '张三', reviewer: '王审' }];
-  State.currentProfileId = 'p1';
-  State.schemes = [{ id: 's1', name: '方案一' }, { id: 's2', name: '方案二' }];
-  State.scheme = State.schemes[0];
-  State.batches = [
+  profileState.profiles = [{ id: 'p1', name: '张三', reviewer: '王审' }];
+  profileState.currentProfileId = 'p1';
+  profileState.schemes = [{ id: 's1', name: '方案一' }, { id: 's2', name: '方案二' }];
+  profileState.scheme = profileState.schemes[0];
+  batchState.batches = [
     { id: 'b-reimb', name: '已报销批次', archived: false, reimbursement_stage: 'reimbursed', stats: { count: 2 } },
     { id: 'b-open', name: '十月采购', archived: false, stats: { count: 1 } },
   ];
-  State.batchFilter = 'b-reimb';
+  batchState.batchFilter = 'b-reimb';
 
   let createAttempts = 0;
   let retryCalls = 0;
@@ -187,9 +187,29 @@ def test_batch_import_preview_handles_qr_report_inline_profile_partial_failure_a
     },
   });
 
+  const selectTrigger = (host) => (
+    host.matches('button.select-trigger') ? host : host.querySelector('.select-trigger')
+  );
+  const selectLabel = (host) => selectTrigger(host).querySelector('[data-select-value]').textContent.trim();
+  const chooseSelectOption = async (host, value) => {
+    const trigger = selectTrigger(host);
+    assert.ok(trigger, 'expected .select-trigger');
+    trigger.click();
+    await Vue.nextTick();
+    const menu = document.getElementById('selectMenu');
+    assert.ok(menu && !menu.hidden, 'expected #selectMenu open');
+    const option = menu.querySelector(`.select-menu-option[data-value="${encodeURIComponent(value)}"]`);
+    assert.ok(option, `expected option ${value}`);
+    option.click();
+    await Vue.nextTick();
+  };
+
   // Focused reimbursed batch shows notice and keeps batch selection unbatched.
   assert.ok(notices.some(([msg]) => msg.includes('当前批次已报销锁定')));
-  assert.equal(document.querySelector('#biBatchSelect').value, '');
+  assert.equal(document.querySelector('#modalRoot select'), null, 'no native <select> in batch import preview');
+  const batchTrigger = document.querySelector('#biBatchSelect');
+  assert.ok(batchTrigger.classList.contains('select-trigger'), 'id forwarded to SelectTrigger');
+  assert.equal(selectLabel(batchTrigger), '未进批次');
 
   // QR report renders escaped text and handles open + retry failure/success.
   const qrReportEl = document.querySelector('.qr-report');
@@ -210,19 +230,14 @@ def test_batch_import_preview_handles_qr_report_inline_profile_partial_failure_a
   // Inline profile creation selects the new profile reactively.
   document.querySelector('.profile-create-btn').click();
   await Vue.nextTick();
-  assert.equal(document.querySelector('[data-claimant-select]').value, 'p2');
+  assert.equal(selectLabel(document.querySelector('[data-claimant-select]')), '李四 · 王审');
 
   // Select second scheme and switch to new batch creation.
-  const schemeSelect = document.querySelector('[data-import-scheme]');
-  schemeSelect.value = 's2';
-  schemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
-
-  const batchSelect = document.querySelector('#biBatchSelect');
-  batchSelect.value = '__new_batch__';
-  batchSelect.dispatchEvent(new Event('change', { bubbles: true }));
-  await Vue.nextTick();
+  await chooseSelectOption(document.querySelector('[data-import-scheme]'), 's2');
+  await chooseSelectOption(batchTrigger, '__new_batch__');
   const newBatchInput = document.querySelector('#biNewBatchName');
   assert.equal(newBatchInput.classList.contains('hidden'), false);
+  assert.equal(document.activeElement, newBatchInput);
 
   // Empty new batch name blocks submit.
   const primaryBtn = document.querySelector('#modalRoot .modal-foot .btn.primary');

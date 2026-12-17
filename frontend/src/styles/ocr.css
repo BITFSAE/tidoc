@@ -142,7 +142,7 @@ button.ocr-summary-row:hover { border-color: var(--primary); background: var(--p
 .payment-ai-settings .settings-input:focus, .payment-ai-settings textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-ring); }
 .payment-ai-settings .settings-input { width: 280px; }
 .payment-ai-settings .settings-input.narrow { width: 96px; }
-.payment-ai-settings .settings-row-control .select-field, .payment-ai-settings .settings-row-control .settings-select { width: 280px; }
+.payment-ai-settings .settings-row-control .select-field { width: 280px; }
 .payment-ai-key input { width: 180px; }
 .payment-ai-key { gap: 8px; }
 .payment-ai-settings .is-missing { color: var(--warn); }

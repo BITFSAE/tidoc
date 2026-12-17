@@ -39,7 +39,7 @@
 .settings-row-control { display:flex; flex:0 0 auto; align-items:center; gap:10px; }
 .settings-input { width:240px; max-width:100%; padding:7px 10px; border-radius:8px; font-size:13px; }
 .settings-input.wide { width:100%; }
-.settings-row-control .select-field, .settings-row-control .settings-select { min-width:180px; }
+.settings-row-control .select-field { min-width:180px; }
 .chip-group { display:flex; flex-wrap:wrap; gap:8px; }
 .chip-check { display:inline-flex; align-items:center; gap:6px; padding:6px 12px; border:1px solid var(--line); border-radius:999px; background:var(--panel-raised); font-size:12.5px; cursor:pointer; transition:border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, color var(--dur-fast) ease, transform var(--dur-press) var(--ease-out); }
 .chip-check:active:not(.is-disabled) { transform:scale(0.975); }

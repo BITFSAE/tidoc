@@ -1,23 +1,11 @@
 import { railwayBarState } from '../railway/state';
 import { RailwayUI } from '../railway-ui';
 import { HubUI } from '../hub-ui';
-import { profileState, filterState, batchState } from './state';
-import { $$, VIEW_GROUP_BY_KEY, VIEW_GROUP_BY_EXPLICIT_KEY, VIEW_GROUP_BY_MODES } from './common';
-import { persistViewPreference, setProfileChipHidden } from './startup';
+import { filterState, batchState } from './state';
+import { VIEW_GROUP_BY_KEY, VIEW_GROUP_BY_EXPLICIT_KEY, VIEW_GROUP_BY_MODES } from './common';
+import { persistViewPreference } from './startup';
 import { refreshEntries } from './filters';
 import { renderEntries } from './entries';
-
-export function syncGroupingControls(): void {
-  const labels: Record<string, string> = { title: '抬头', profile: '报账人', tag: '标签' };
-  ($$('[data-group-by]') as HTMLElement[]).forEach((button) => {
-    const mode = button.dataset.groupBy || '';
-    const active = filterState.groupBy === mode;
-    const action = `${active ? '取消' : ''}按${labels[mode] || mode}分组`;
-    button.setAttribute('aria-pressed', String(active));
-    button.setAttribute('aria-label', action);
-    button.dataset.tooltip = `点击${action}；右侧下拉框用于筛选`;
-  });
-}
 
 export function setEntryGrouping(mode: string, { persist = true }: { persist?: boolean } = {}): void {
   if (!VIEW_GROUP_BY_MODES.includes(mode)) return;
@@ -28,10 +16,7 @@ export function setEntryGrouping(mode: string, { persist = true }: { persist?: b
     persistViewPreference(VIEW_GROUP_BY_KEY, mode);
     persistViewPreference(VIEW_GROUP_BY_EXPLICIT_KEY, '1');
   }
-  syncGroupingControls();
   if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
-  // 只按报账人分组时即使只有一个报账人也保留筛选下拉，方便直接取消该分组。
-  setProfileChipHidden(profileState.profiles);
   renderEntries();
 }
 
@@ -39,9 +24,8 @@ export function toggleEntryGrouping(mode: string): void {
   setEntryGrouping(filterState.groupBy === mode ? 'none' : mode);
 }
 
-// 自绘下拉和铁路条件使用原生 select，分组、可见性与筛选状态独立。
+// 筛选范围改变后校准铁路排序，按钮外观由工具栏直接绑定。
 export function syncFilterControlStates(): void {
-  syncGroupingControls();
   if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
 }
 

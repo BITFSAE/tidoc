@@ -29,7 +29,6 @@ const props = defineProps<{
   onRegisterActions: (actions: BindlePreviewActions) => void;
 }>();
 
-const tamperedCheckRef = ref<HTMLInputElement | null>(null);
 const reviewBoxRef = ref<HTMLElement | null>(null);
 
 const {
@@ -97,7 +96,7 @@ const {
   updateRoleMapping,
   applyBulkConflictPreset,
   onSchemeChange,
-} = useBindleImportPreview(props, { tamperedCheckRef, reviewBoxRef });
+} = useBindleImportPreview(props, { reviewBoxRef });
 </script>
 
 <template>
@@ -134,7 +133,6 @@ const {
       <span>{{ (insp.tampered || []).join('、') }}</span>
       <label>
         <input
-          ref="tamperedCheckRef"
           type="checkbox"
           id="bindleAllowTampered"
           v-model="allowTampered"

@@ -1,3 +1,4 @@
+import { replaceSelection } from './selection';
 import { createVNode, render } from 'vue';
 import { RailwayUI, type RailwayEntry } from '../railway-ui';
 import { HubUI } from '../hub-ui';
@@ -14,7 +15,7 @@ import type {
   WorkspaceBatch,
   WorkspaceEntry,
 } from '../entries/types';
-import { State } from './state';
+import { filterState, entryState, batchState } from './state';
 import { $, uiIcon, fmtMoney, iconNote } from './common';
 import { syncHorizontalScrollers } from './startup';
 import { ARCHIVED_BATCH_ID, actualBatchId, inArchivedShelf, refreshEntries } from './filters';
@@ -30,8 +31,7 @@ interface CheckCategoryCounts {
 }
 
 export function jumpToArchivedMatches(mode: 'keep' | 'clear'): void {
-  State.selected.clear();
-  State.lastSelectedId = null;
+  replaceSelection();
   if (mode === 'clear') resetNonBatchFilters({ keepKeyword: true });
   focusBatch(ARCHIVED_BATCH_ID);
 }
@@ -41,7 +41,7 @@ export function buildArchivedMatchBarModel(
   { inEmpty = false }: { inEmpty?: boolean } = {},
 ): ArchivedMatchBarModel | null {
   if (!matches || inArchivedShelf()) return null;
-  const kw = (matches.keyword || (State.keyword || '')).trim();
+  const kw = (matches.keyword || (filterState.keyword || '')).trim();
   if (!kw) return null;
   const withFilters = Number(matches.matched_with_filters || 0);
   const keywordOnly = Number(matches.matched_keyword_only || 0);
@@ -55,9 +55,9 @@ export function buildArchivedMatchBarModel(
 }
 
 function buildEntryStatsModel(): EntryStatsViewModel {
-  const entries: WorkspaceEntry[] = State.entries;
-  const batches: WorkspaceBatch[] = State.batches;
-  const currentBatch = State.currentBatch as WorkspaceBatch | null;
+  const entries: WorkspaceEntry[] = entryState.entries;
+  const batches: WorkspaceBatch[] = batchState.batches;
+  const currentBatch = batchState.currentBatch as WorkspaceBatch | null;
   let sum = 0;
   let paidSum = 0;
   let modifiedCount = 0;
@@ -88,7 +88,7 @@ function buildEntryStatsModel(): EntryStatsViewModel {
   }
   const refundFees = typeof RailwayUI !== 'undefined' ? RailwayUI.feeTotal(entries as unknown as RailwayEntry[]) : 0;
   const byPersonRows = batch?.stats?.by_person || [];
-  const profileValue = State.profileFilter || '';
+  const profileValue = filterState.profileFilter || '';
   const byPerson: EntryStatsPersonModel[] = byPersonRows.map((person) => {
     const active = profileValue === person.profile_id;
     const duplicate = byPersonRows.some((other) => other !== person && other.name === person.name);
@@ -144,7 +144,7 @@ export function updateListSummary(): void {
 }
 
 export function toggleStatsProfile(profileId: string): Promise<void> {
-  State.profileFilter = State.profileFilter === profileId ? '' : profileId;
+  filterState.profileFilter = filterState.profileFilter === profileId ? '' : profileId;
   syncFilterControlStates();
   return refreshEntries();
 }
@@ -152,10 +152,10 @@ export function toggleStatsProfile(profileId: string): Promise<void> {
 function buildEmptyStateModel(): EntryEmptyStateViewModel {
   const hasFilter = hasAnyFilter();
   const hasNonBatchFilter = hasNonBatchFilters();
-  const batches: WorkspaceBatch[] = State.batches;
+  const batches: WorkspaceBatch[] = batchState.batches;
   const hasArchivedEntries = batches.some((batch) => batch.archived && (batch.stats?.count || 0) > 0);
-  const checkCategoryCounts = State.checkCategoryCounts as CheckCategoryCounts | null;
-  const archivedMatch = buildArchivedMatchBarModel(State.archivedSearchMatches as ArchivedSearchMatches | null, { inEmpty: true });
+  const checkCategoryCounts = filterState.checkCategoryCounts as CheckCategoryCounts | null;
+  const archivedMatch = buildArchivedMatchBarModel(entryState.archivedSearchMatches as ArchivedSearchMatches | null, { inEmpty: true });
 
   if (inArchivedShelf()) {
     if (hasNonBatchFilter) {
@@ -184,7 +184,7 @@ function buildEmptyStateModel(): EntryEmptyStateViewModel {
       archivedMatch,
     };
   }
-  if (State.quickView === 'warning' && !State.checkCategory && checkCategoryCounts?.reviewed) {
+  if (filterState.quickView === 'warning' && !filterState.checkCategory && checkCategoryCounts?.reviewed) {
     return {
       kind: 'warning-all-reviewed',
       title: '提醒都已核对',

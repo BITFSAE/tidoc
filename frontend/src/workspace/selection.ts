@@ -1,5 +1,5 @@
 import type { EntrySelectionGroup, WorkspaceEntry } from '../entries/types';
-import { State } from './state';
+import { entryState, selectionState } from './state';
 import { entryCardNodes, entryCardOrder, entryCardPositions, entrySelectionGroups, $ } from './common';
 import { focusEntryCard } from './entries';
 
@@ -9,16 +9,16 @@ export function toggleSelect(id: string, range = false): void {
 }
 
 export function selectEntryFromCard(id: string, range = false): void {
-  const selectedSet = State.selected;
+  const selectedSet = selectionState.selected;
   const cardOrder = entryCardOrder;
   const cardPositions = entryCardPositions;
   const groupMap = entrySelectionGroups;
 
   const changedIds: string[] = [];
   let selectedRange = false;
-  if (range && State.lastSelectedId) {
+  if (range && selectionState.lastSelectedId) {
     // 范围按屏幕上的卡片顺序计算；分组浏览时与数据顺序不同。
-    const start = cardPositions.get(State.lastSelectedId);
+    const start = cardPositions.get(selectionState.lastSelectedId);
     const end = cardPositions.get(id);
     if (start !== undefined && end !== undefined) {
       const [from, to] = start < end ? [start, end] : [end, start];
@@ -37,14 +37,14 @@ export function selectEntryFromCard(id: string, range = false): void {
     else selectedSet.add(id);
     changedIds.push(id);
   }
-  State.lastSelectedId = id;
+  selectionState.lastSelectedId = id;
   syncVisibleSelectionState(changedIds);
 }
 
 export function syncVisibleSelectionState(changedIds: string[] | null = null): void {
   const nodeMap = entryCardNodes;
   const groupMap = entrySelectionGroups;
-  const selectedSet = State.selected;
+  const selectedSet = selectionState.selected;
 
   const cards: Iterable<HTMLElement> = changedIds
     ? changedIds.map((id) => nodeMap.get(id)).filter((card): card is HTMLElement => Boolean(card))
@@ -70,27 +70,49 @@ export function syncVisibleSelectionState(changedIds: string[] | null = null): v
 }
 
 export async function selectAllVisible(): Promise<void> {
-  const entries: WorkspaceEntry[] = State.entries;
-  const selectedSet = State.selected;
+  const entries: WorkspaceEntry[] = entryState.entries;
+  const selectedSet = selectionState.selected;
   const changedIds = entries.filter((entry) => !selectedSet.has(entry.id)).map((entry) => entry.id);
   entries.forEach((e) => selectedSet.add(e.id));
-  State.lastSelectedId = entries.length ? entries[entries.length - 1].id : null;
+  selectionState.lastSelectedId = entries.length ? entries[entries.length - 1].id : null;
   syncVisibleSelectionState(changedIds);
+}
+
+// 同步更新当前卡片，即使随后的列表请求失败，也不会留下旧选中态。
+export function replaceSelection(ids: readonly string[] = []): void {
+  const { selected } = selectionState;
+  const next = new Set(ids);
+  const changed: string[] = [];
+  for (const id of selected) {
+    if (!next.has(id)) {
+      selected.delete(id);
+      changed.push(id);
+    }
+  }
+  for (const id of next) {
+    if (!selected.has(id)) {
+      selected.add(id);
+      changed.push(id);
+    }
+  }
+  selectionState.lastSelectedId = null;
+  syncVisibleSelectionState(changed);
+}
+
+export function removeFromSelection(id: string): void {
+  if (selectionState.lastSelectedId === id) selectionState.lastSelectedId = null;
+  if (selectionState.selected.delete(id)) syncVisibleSelectionState([id]);
 }
 
 export function clearEntrySelection(): void {
   const restoreCardFocus = document.activeElement === $('#clearSelBtn');
-  const selectedSet = State.selected;
-  const changedIds = [...selectedSet];
-  selectedSet.clear();
-  State.lastSelectedId = null;
-  syncVisibleSelectionState(changedIds);
-  if (restoreCardFocus) focusEntryCard(State.focusedEntryId, false);
+  replaceSelection();
+  if (restoreCardFocus) focusEntryCard(selectionState.focusedEntryId, false);
 }
 
 export function toggleSelectAllVisible(): void {
-  const entries: WorkspaceEntry[] = State.entries;
-  const selectedSet = State.selected;
+  const entries: WorkspaceEntry[] = entryState.entries;
+  const selectedSet = selectionState.selected;
   const allSelected = entries.length > 0 && entries.every((entry) => selectedSet.has(entry.id));
   if (allSelected) {
     const ids = entries.map((entry) => entry.id);

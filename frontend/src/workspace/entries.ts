@@ -23,7 +23,7 @@ import type {
   WorkspaceBatch,
   WorkspaceEntry,
 } from '../entries/types';
-import { State } from './state';
+import { profileState, filterState, entryState, selectionState, batchState, preferenceState } from './state';
 import {
   $,
   entryCardNodes,
@@ -90,7 +90,7 @@ let activeListProps: EntryListViewProps | null = null;
 
 const groupHandlers: EntryGroupHandlers = {
   onSelectGroup(group: EntrySelectionGroup): void {
-    const selectedSet = State.selected;
+    const selectedSet = selectionState.selected;
     if (group.selectedCount === group.size) group.items.forEach((entry) => selectedSet.delete(entry.id));
     else group.items.forEach((entry) => selectedSet.add(entry.id));
     syncVisibleSelectionState(group.items.map((entry) => entry.id));
@@ -116,7 +116,7 @@ function syncRenderedListIndices(orderedIds: string[], groups: EntryGroupViewMod
   const liveNodes = new Map<string, HTMLElement>();
   entryCardOrder.length = 0;
   entryCardPositions.clear();
-  const selectedSet = State.selected;
+  const selectedSet = selectionState.selected;
   for (const id of orderedIds) {
     const card = entryCardNodes.get(id);
     if (!card) continue;
@@ -168,11 +168,11 @@ export function renderEntries(): void {
   const activeCard = document.activeElement?.closest?.('.entry-card') as HTMLElement | null | undefined;
   const restoreFocusId = activeCard?.dataset.entryId || null;
   const restoreDetailFocus = activeCard?.classList.contains('detail-return-focus') ?? false;
-  list.dataset.density = State.density;
+  list.dataset.density = preferenceState.density;
   if (focusedEntryCard) focusedEntryCard.tabIndex = -1;
   focusedEntryCard = null;
   const empty = $('#emptyState') as HTMLElement;
-  const entries: WorkspaceEntry[] = State.entries;
+  const entries: WorkspaceEntry[] = entryState.entries;
   const emptyAll = entries.length === 0;
 
   const liveIds = new Set(entries.map((entry) => entry.id));
@@ -180,12 +180,12 @@ export function renderEntries(): void {
     if (!liveIds.has(cachedId)) entryCardCache.delete(cachedId);
   }
 
-  const grouped = !emptyAll && State.groupBy !== 'none';
+  const grouped = !emptyAll && filterState.groupBy !== 'none';
   const groups = grouped ? buildEntryGroupViewModels(entries) : [];
   const items = grouped ? [] : entries.map(buildEntryCardItem);
   const nextProps = {
     empty: emptyAll, grouped, items, groups, groupHandlers,
-    archivedMatch: emptyAll ? null : buildArchivedMatchBarModel(State.archivedSearchMatches),
+    archivedMatch: emptyAll ? null : buildArchivedMatchBarModel(entryState.archivedSearchMatches),
     onJumpArchived: jumpToArchivedMatches,
   };
   render(createVNode(EntryListView, nextProps), list);
@@ -201,10 +201,10 @@ export function renderEntries(): void {
   empty.hidden = !emptyAll;
   if (emptyAll) renderEmptyState();
   const visibleCards = entryCards();
-  if (!visibleCards.some((card) => card.dataset.entryId === State.focusedEntryId)) {
-    State.focusedEntryId = visibleCards[0]?.dataset.entryId || null;
+  if (!visibleCards.some((card) => card.dataset.entryId === selectionState.focusedEntryId)) {
+    selectionState.focusedEntryId = visibleCards[0]?.dataset.entryId || null;
   }
-  syncEntryCardFocus(State.focusedEntryId ? entryCardNodes.get(State.focusedEntryId) : undefined);
+  syncEntryCardFocus(selectionState.focusedEntryId ? entryCardNodes.get(selectionState.focusedEntryId) : undefined);
   if (restoreFocusId) {
     if (restoreDetailFocus) restoreEntryDetailFocus(restoreFocusId, false);
     else focusEntryCard(restoreFocusId, false);
@@ -218,13 +218,13 @@ export async function refreshEntryCard(
   const detail = currentDetail || await Api.getEntry(entryId);
   if (!detail) return;
   const entry = listEntryFromDetail(detail);
-  const entries: WorkspaceEntry[] = State.entries;
+  const entries: WorkspaceEntry[] = entryState.entries;
   const index = entries.findIndex((item) => item.id === entryId);
   if (index < 0) return;
-  const removedByView = (State.quickView === 'incomplete' && (entry.completeness?.status || entry.status) === 'complete')
-    || (State.quickView === 'modified' && !entryHasManualChanges(entry))
-    || (State.quickView === 'ocr_pending' && !entry.ocr_pending);
-  const hubScopeEntries = State.hubScopeEntries as WorkspaceEntry[] | null;
+  const removedByView = (filterState.quickView === 'incomplete' && (entry.completeness?.status || entry.status) === 'complete')
+    || (filterState.quickView === 'modified' && !entryHasManualChanges(entry))
+    || (filterState.quickView === 'ocr_pending' && !entry.ocr_pending);
+  const hubScopeEntries = batchState.hubScopeEntries as WorkspaceEntry[] | null;
   if (Array.isArray(hubScopeEntries) && hubScopeEntries !== entries) {
     const scopeIdx = hubScopeEntries.findIndex((item) => item.id === entryId);
     if (scopeIdx >= 0) {
@@ -236,11 +236,11 @@ export async function refreshEntryCard(
 
   if (removedByView) {
     entries.splice(index, 1);
-    State.entries = State.entries.slice();
+    entryState.entries = entryState.entries.slice();
     renderEntries();
     return;
   }
-  if (State.groupBy !== 'none') {
+  if (filterState.groupBy !== 'none') {
     // 换了报账人或抬头才需要重新分组；否则就地替换卡片，只更新所在组的合计。
     const group = entrySelectionGroups.get(entryId);
     const position = group ? group.items.findIndex((item) => item.id === entryId) : -1;
@@ -300,8 +300,8 @@ export async function refreshEntryCard(
   render(createVNode(EntryListView, nextProps), mountedListHost);
   activeListProps = nextProps;
   const replacement = entryCardNodes.get(entryId) || current;
-  replacement.tabIndex = entryId === State.focusedEntryId ? 0 : -1;
-  const isSelected = State.selected.has(entryId);
+  replacement.tabIndex = entryId === selectionState.focusedEntryId ? 0 : -1;
+  const isSelected = selectionState.selected.has(entryId);
   if (replacement.classList.contains('selected') !== isSelected) {
     replacement.classList.toggle('selected', isSelected);
   }
@@ -330,15 +330,15 @@ export async function syncEntryAfterChange(
   } = {},
   detail: EntryDetail | WorkspaceEntry | null = null,
 ): Promise<void> {
-  const keywordActive = !!State.keyword;
-  const derivedViewActive = ['incomplete', 'warning', 'hub_needs_fix', 'hub_updated'].includes(State.quickView);
-  const hubReviewActive = !!State.reviewFilter;
+  const keywordActive = !!filterState.keyword;
+  const derivedViewActive = ['incomplete', 'warning', 'hub_needs_fix', 'hub_updated'].includes(filterState.quickView);
+  const hubReviewActive = !!filterState.reviewFilter;
   if (
     relist
     || (typeof RailwayUI !== 'undefined' && RailwayUI.active())
     || (searchable && keywordActive)
-    || (notes && State.notesFilter)
-    || (affectsStatus && (State.checkFilter || derivedViewActive || hubReviewActive || State.paymentCountFilter))
+    || (notes && filterState.notesFilter)
+    || (affectsStatus && (filterState.checkFilter || derivedViewActive || hubReviewActive || filterState.paymentCountFilter))
   ) {
     await refreshEntries();
     return;
@@ -382,7 +382,7 @@ export async function reopenEntryDetail(
   const detail = await Api.getEntry(entryId);
   await syncEntryAfterChange(entryId, options, detail);
   // 保存完成前，用户可能已经关窗或翻到别的条目；只刷新数据，不抢回详情。
-  if (sequence !== detailOpenSequence || !modalRef.mask?.isConnected || State.activeDetailModal !== modalRef) return;
+  if (sequence !== detailOpenSequence || !modalRef.mask?.isConnected || entryState.activeDetailModal !== modalRef) return;
   await openEntryDetail(entryId, detail, { replaceModal: modalRef });
 }
 
@@ -539,7 +539,7 @@ function buildEntryCardItem(e: WorkspaceEntry): EntryCardItem {
 export function entryCards(): HTMLElement[] {
   const cardOrder = entryCardOrder;
   const groupMap = entrySelectionGroups;
-  return State.groupBy === 'none'
+  return filterState.groupBy === 'none'
     ? cardOrder
     : cardOrder.filter((card) => !groupMap.get(card.dataset.entryId || '')?.collapsed);
 }
@@ -549,7 +549,7 @@ export function syncEntryCardFocus(card: HTMLElement | null | undefined): void {
   if (!card || groupMap.get(card.dataset.entryId || '')?.collapsed || card === focusedEntryCard) return;
   if (focusedEntryCard) focusedEntryCard.tabIndex = -1;
   focusedEntryCard = card;
-  State.focusedEntryId = card.dataset.entryId || null;
+  selectionState.focusedEntryId = card.dataset.entryId || null;
   card.tabIndex = 0;
 }
 
@@ -579,7 +579,7 @@ export function moveEntryFocus(currentId: string, targetIndex: number, extendSel
   const bounded = Math.max(0, Math.min(cards.length - 1, targetIndex));
   const targetId = cards[bounded].dataset.entryId || '';
   if (extendSelection) {
-    if (!State.lastSelectedId) State.lastSelectedId = currentId;
+    if (!selectionState.lastSelectedId) selectionState.lastSelectedId = currentId;
     toggleSelect(targetId, true);
   }
   focusEntryCard(targetId);
@@ -609,7 +609,7 @@ export function handleEntryCardKeydown(ev: KeyboardEvent, entry: WorkspaceEntry)
   if (ev.target !== ev.currentTarget) return;
   const cards = entryCards();
   const cardPositions = entryCardPositions;
-  const index = State.groupBy === 'none'
+  const index = filterState.groupBy === 'none'
     ? (cardPositions.get(entry.id) ?? -1)
     : cards.indexOf(ev.currentTarget as HTMLElement);
   const key = ev.key;
@@ -637,7 +637,7 @@ export function handleEntryCardKeydown(ev: KeyboardEvent, entry: WorkspaceEntry)
     ev.preventDefault();
     ev.stopPropagation();
     void selectAllVisible().then(() => focusEntryCard(entry.id, false));
-  } else if (key === 'Escape' && State.selected.size) {
+  } else if (key === 'Escape' && selectionState.selected.size) {
     ev.preventDefault();
     ev.stopPropagation();
     clearEntrySelection();
@@ -656,44 +656,44 @@ export function toggleEntryGroup(group: EntrySelectionGroup): void {
   else collapsedSet.delete(group.collapseKey);
   group.content.hidden = group.collapsed;
   group.toggle.setAttribute('aria-expanded', String(!group.collapsed));
-  if (group.collapsed && group.items.some((entry) => entry.id === State.lastSelectedId)) {
-    State.lastSelectedId = null;
+  if (group.collapsed && group.items.some((entry) => entry.id === selectionState.lastSelectedId)) {
+    selectionState.lastSelectedId = null;
   }
-  if (group.collapsed && group.items.some((entry) => entry.id === State.focusedEntryId)) {
+  if (group.collapsed && group.items.some((entry) => entry.id === selectionState.focusedEntryId)) {
     if (focusedEntryCard) focusedEntryCard.tabIndex = -1;
     focusedEntryCard = null;
-    State.focusedEntryId = null;
+    selectionState.focusedEntryId = null;
   }
   if (!focusedEntryCard) syncEntryCardFocus(entryCards()[0]);
 }
 
 // 每组独占整行的小标题，卡片放在各自的网格里，折叠不改变选择。
 export function entryGroupKey(entry: WorkspaceEntry): string {
-  if (State.groupBy === 'passenger') {
+  if (filterState.groupBy === 'passenger') {
     const rail = entry as unknown as RailwayEntry;
     if (!RailwayUI.isRailway(rail)) return 'railway:nonrailway';
     // 与筛选、下拉选项同样去掉首尾空白，避免同名乘车人被拆成两组。
     const name = (RailwayUI.facts(rail).passenger_name || '').trim();
     return name ? 'passenger:' + JSON.stringify(name) : 'railway:missing';
   }
-  if (State.groupBy === 'corridor') return RailwayUI.corridorKey(entry as unknown as RailwayEntry);
-  if (State.groupBy === 'tag') {
+  if (filterState.groupBy === 'corridor') return RailwayUI.corridorKey(entry as unknown as RailwayEntry);
+  if (filterState.groupBy === 'tag') {
     return JSON.stringify([...new Set<string>(entry.tags || [])].sort((a, b) => a.localeCompare(b, 'zh-CN')));
   }
-  const profileById = State.profileById as Record<string, Profile | undefined>;
-  return State.groupBy === 'profile'
+  const profileById = profileState.profileById as Record<string, Profile | undefined>;
+  return filterState.groupBy === 'profile'
     ? (profileById[entry.profile_id || '']?.name || '未知报账人')
     : (entry.title || '未标注抬头');
 }
 
 // 分组的显示名；铁路分组把未知项和普通发票单独成组。
 export function entryGroupName(key: string): string {
-  if (State.groupBy === 'passenger') {
+  if (filterState.groupBy === 'passenger') {
     return key === 'railway:nonrailway' ? '非铁路发票'
       : key === 'railway:missing' ? '未识别乘车人' : String(JSON.parse(key.slice('passenger:'.length)));
   }
-  if (State.groupBy === 'corridor') return RailwayUI.corridorLabel(key);
-  if (State.groupBy === 'tag') return (JSON.parse(key) as string[]).join('、') || '未打标签';
+  if (filterState.groupBy === 'corridor') return RailwayUI.corridorLabel(key);
+  if (filterState.groupBy === 'tag') return (JSON.parse(key) as string[]).join('、') || '未打标签';
   return key;
 }
 
@@ -709,9 +709,9 @@ function createEntryGroupViewModel(
 ): EntryGroupViewModel {
   const titleMap = TITLE_CLASS as Record<string, string>;
   const name = entryGroupName(key);
-  const selectedCount = groupEntries.filter((entry) => State.selected.has(entry.id)).length;
-  const titleClass = State.groupBy === 'title' ? (titleMap[name] || '') : '';
-  const collapseKey = JSON.stringify([activeBatchId(), State.groupBy, key]);
+  const selectedCount = groupEntries.filter((entry) => selectionState.selected.has(entry.id)).length;
+  const titleClass = filterState.groupBy === 'title' ? (titleMap[name] || '') : '';
+  const collapseKey = JSON.stringify([activeBatchId(), filterState.groupBy, key]);
   const collapsed = collapsedEntryGroups.has(collapseKey);
   const total = groupEntries.reduce((s, entry) => s + Math.round((Number(entry.total) || 0) * 100), 0) / 100;
   const readyCount = groupEntries.filter((entry) => entry.completeness?.ready).length;
@@ -747,12 +747,12 @@ function buildEntryGroupViewModels(entries: WorkspaceEntry[]): EntryGroupViewMod
     bucket.push(entry);
   });
 
-  const railwayGrouping = State.groupBy === 'passenger' || State.groupBy === 'corridor';
+  const railwayGrouping = filterState.groupBy === 'passenger' || filterState.groupBy === 'corridor';
   // 未知项排在方向组之后，普通发票最后；方向组之间按组名排序，去程与返程自然排在一起。
   const sorted = [...groups.entries()].sort(([a], [b]) => {
     if (!railwayGrouping) return 0;
     const byRank = entryGroupRank(a) - entryGroupRank(b);
-    return byRank || (State.groupBy === 'corridor'
+    return byRank || (filterState.groupBy === 'corridor'
       ? entryGroupName(a).localeCompare(entryGroupName(b), 'zh-CN') : 0);
   });
 

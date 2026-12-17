@@ -1,7 +1,7 @@
 import type { EntrySelectionGroup } from '../entries/types';
 import { notify, beginTask } from '../feedback/notifications';
 import { Api } from '../api';
-import { State } from './state';
+import { profileState, entryState, batchState, preferenceState } from './state';
 
 // 只索引当前列表的节点；重绘时清空，单卡刷新时替换。
 export const entryCardNodes = new Map<string, HTMLElement>();
@@ -10,9 +10,9 @@ export const entryCardPositions = new Map<string, number>();
 export const entrySelectionGroups = new Map<string, EntrySelectionGroup>();
 export const collapsedEntryGroups = new Set<string>();
 
-export const $ = (sel: string, root: ParentNode = document): any => root.querySelector(sel);
-export const $$ = (sel: string, root: ParentNode = document): any[] => [...root.querySelectorAll(sel)];
-export const el = (tag: string, cls?: string | null, html?: string): any => {
+export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel);
+export const $$ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => [...root.querySelectorAll<T>(sel)];
+export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, html?: string): HTMLElementTagNameMap[K] => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
   if (html != null) n.innerHTML = html;
@@ -42,7 +42,7 @@ export const TITLE_SHORT: Record<string, string> = {};
 
 export function configuredTitleNames() {
   // 设置里维护的报账抬头（多学校可用）；为空时列表只显示条目里出现过的抬头。
-  return State.titleProfiles.map((p) => p.name).filter(Boolean);
+  return profileState.titleProfiles.map((p) => p.name).filter(Boolean);
 }
 export const BILIBILI_GUIDE_URL = 'https://www.bilibili.com/video/BV1XN3q69EPi/';
 export const DOC_GUIDE_URL = 'https://www.bitfsae.com/news/tidoc-guide';
@@ -88,7 +88,7 @@ export function applyTheme(mode: string | null | undefined, { persist = false } 
   const resolved = nextMode === 'dark' || (nextMode === 'system' && systemThemeMedia.matches)
     ? 'dark'
     : 'light';
-  State.themeMode = nextMode;
+  preferenceState.themeMode = nextMode;
   document.documentElement.dataset.themeMode = nextMode;
   document.documentElement.dataset.theme = resolved;
   document.documentElement.style.colorScheme = resolved;
@@ -140,8 +140,9 @@ export function syncThemeToggle() {
 }
 
 export async function toggleTheme() {
-  const button = $('#themeToggle');
-  const previousMode = State.themeMode;
+  const button = $<HTMLButtonElement>('#themeToggle');
+  if (!button) return;
+  const previousMode = preferenceState.themeMode;
   const nextMode = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
   button.disabled = true;
   await animateThemeChange(nextMode, button, { persist: true });
@@ -156,7 +157,7 @@ export async function toggleTheme() {
 }
 
 export function handleSystemThemeChange() {
-  if (State.themeMode === 'system') applyTheme('system');
+  if (preferenceState.themeMode === 'system') applyTheme('system');
 }
 
 if (systemThemeMedia.addEventListener) systemThemeMedia.addEventListener('change', handleSystemThemeChange);
@@ -248,11 +249,11 @@ export function filenameTimestamp(date = new Date()) {
 
 export function exportDefaultName(ids: string[]) {
   const selected = new Set(ids);
-  const entries = State.entries.filter(entry => selected.has(entry.id));
+  const entries = entryState.entries.filter(entry => selected.has(entry.id));
   const batchIds = new Set<string | null | undefined>(entries.map(entry => entry.batch_id || entry.batches?.[0]?.id));
   if (entries.length === selected.size && batchIds.size === 1 && !batchIds.has(undefined) && !batchIds.has(null)) {
     const batchId = [...batchIds][0];
-    const batch = batchId ? State.batches.find(batch => batch.id === batchId) : null;
+    const batch = batchId ? batchState.batches.find(batch => batch.id === batchId) : null;
     if (batch?.name) return batch.name;
   }
   return '报账导出-' + filenameTimestamp();

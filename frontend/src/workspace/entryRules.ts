@@ -2,7 +2,7 @@ import { AdapterUI } from '../adapter-ui';
 import { type EntryDetail, type ReimbursementStage } from '../api';
 import type { TidocEntry } from '../hub/types';
 import type { CheckLine, EntryAttachment, EntryCardCheckBadge, MaterialRole, WorkspaceBatch, WorkspaceEntry, WorkspaceEntryBatch } from '../entries/types';
-import { State } from './state';
+import { entryState, batchState } from './state';
 import { CHECK_LABEL, CHECK_CATEGORY_LABEL, historyFieldLabel, fmtMoney } from './common';
 
 export const REIMB_STAGE_LABELS: Record<string, string> = {
@@ -26,9 +26,9 @@ export function isBatchReimbursed(batch?: { reimbursement_stage?: string } | nul
 
 export function entryReimbursedBatch(entry?: WorkspaceEntry | TidocEntry | null): WorkspaceBatch | WorkspaceEntryBatch | null {
   if (!entry) return null;
-  const entries: WorkspaceEntry[] = State.entries;
-  const batchesCache: WorkspaceBatch[] = State.batches || [];
-  const currentBatch = State.currentBatch as WorkspaceBatch | null;
+  const entries: WorkspaceEntry[] = entryState.entries;
+  const batchesCache: WorkspaceBatch[] = batchState.batches || [];
+  const currentBatch = batchState.currentBatch as WorkspaceBatch | null;
   const batches = (Array.isArray(entry.batches)
     ? entry.batches
     : (entries.find((item) => item.id === entry.id)?.batches || null)) as WorkspaceEntryBatch[] | null;
@@ -62,8 +62,8 @@ export function isEntryReimbursed(entry?: WorkspaceEntry | TidocEntry | null): b
 }
 
 export function selectionHasReimbursed(ids?: string[] | null): boolean {
-  const entries: WorkspaceEntry[] = State.entries || [];
-  const scopeEntries: WorkspaceEntry[] = (State.hubScopeEntries as WorkspaceEntry[] | null) || [];
+  const entries: WorkspaceEntry[] = entryState.entries || [];
+  const scopeEntries: WorkspaceEntry[] = (batchState.hubScopeEntries as WorkspaceEntry[] | null) || [];
   return (ids || []).some((id) => {
     const entry = entries.find((item) => item.id === id)
       || scopeEntries.find((item) => item.id === id);

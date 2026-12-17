@@ -78,8 +78,10 @@ export function detectOverlayScrollbars(): void {
   // 下一帧再改样式：在回调里直接改尺寸会触发 ResizeObserver 循环提示，被全局错误处理当成 JS 错误。
   // 观察 border-box：经典滚动条出现时只增高边框盒，内容盒尺寸不变。
   const observer = new ResizeObserver(() => requestAnimationFrame(syncHorizontalScrollers));
-  observer.observe($('#stats'), { box: 'border-box' });
-  observer.observe($('#batchFolders'));
+  const stats = $('#stats');
+  const folders = $('#batchFolders');
+  if (stats) observer.observe(stats, { box: 'border-box' });
+  if (folders) observer.observe(folders);
 }
 
 export function syncHorizontalScrollers(): void {
@@ -139,7 +141,7 @@ export async function handleSecondaryLaunch(): Promise<void> {
     }
     if (!PendingLaunchFiles.length) return;
     const activeBatch = window.ActiveBindleBatch;
-    if (activeBatch && $('#modalRoot').lastChild === activeBatch.mask) {
+    if (activeBatch && $('#modalRoot')?.lastChild === activeBatch.mask) {
       if (activeBatch.isBusy()) {
         toast(`已收到 ${PendingLaunchFiles.length} 个绑定包，请等待当前导入结束后再处理`, 'ok');
         return;
@@ -147,7 +149,7 @@ export async function handleSecondaryLaunch(): Promise<void> {
       activeBatch.addPaths(PendingLaunchFiles.splice(0));
       return;
     }
-    if ($('#modalRoot').lastChild) {
+    if ($('#modalRoot')?.lastChild) {
       toast(PendingLaunchFiles.length > 1
         ? `已收到 ${PendingLaunchFiles.length} 个绑定包，关闭当前弹窗后将打开批量导入`
         : '已收到绑定包，关闭当前弹窗后将打开导入预览', 'ok');
@@ -406,7 +408,7 @@ export async function maybeAutoCheckUpdates(showCurrent = false): Promise<void> 
 
 export function showCompletedUpdateWhenFree(data: StartupUpdateState): void {
   const show = (): void => {
-    if ($('#modalRoot').lastChild) {
+    if ($('#modalRoot')?.lastChild) {
       setTimeout(show, 600);
       return;
     }

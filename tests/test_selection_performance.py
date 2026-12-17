@@ -334,3 +334,22 @@ renderEntries();
 assert.equal(entrySelectionGroups.size, 0);
 assert.deepEqual(entryCards().map((card) => card.dataset.entryId), ['a1', 'b1', 'a2']);
 """)
+
+
+def test_replace_selection_updates_only_changed_cards_and_resets_range_anchor():
+    run_selection(r"""
+selectEntryFromCard('entry-3');
+selectEntryFromCard('entry-7');
+resetReads();
+replaceSelection(['entry-7', 'entry-9', 'entry-9']);
+assert.equal(readCount(), 2);
+assert.deepEqual([...State.selected], ['entry-7', 'entry-9']);
+assert.equal(State.lastSelectedId, null);
+assert.equal(entryCardNodes.get('entry-3').classList.contains('selected'), false);
+assert.equal(entryCardNodes.get('entry-9').classList.contains('selected'), true);
+State.lastSelectedId = 'entry-9';
+removeFromSelection('entry-9');
+assert.equal(State.lastSelectedId, null);
+assert.deepEqual([...State.selected], ['entry-7']);
+assert.equal(entryCardNodes.get('entry-9').classList.contains('selected'), false);
+""")

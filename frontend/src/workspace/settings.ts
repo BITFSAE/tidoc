@@ -2,7 +2,7 @@ import { reactive } from 'vue';
 import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
-import { State } from './state';
+import { profileState, filterState, preferenceState, updateState } from './state';
 import {
   toast,
   configuredTitleNames,
@@ -37,7 +37,7 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
   let settingsData: SettingsData;
   let printStatus: PrintComponentStatus;
   let ocrStatus: OcrComponentStatus;
-  const themeMode = State.themeMode;
+  const themeMode = preferenceState.themeMode;
   try {
     const [data, print, ocr] = await Promise.all([
       Api.settingsData(),
@@ -60,12 +60,12 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
     payment_ai: paymentAi,
   } = settingsData;
   const preferences = settingsData.preferences || {};
-  const multiMode = (preferences[MULTI_CLAIMANT_KEY] || (State.multiClaimantMode ? '1' : '0')) === '1';
+  const multiMode = (preferences[MULTI_CLAIMANT_KEY] || (profileState.multiClaimantMode ? '1' : '0')) === '1';
   const autoUpdateMode = preferences[AUTO_UPDATE_KEY] === '1';
   const showCreatedAtMode = preferences[SHOW_CREATED_AT_KEY] === '1';
   const betaChannel = settingsData.channel === 'beta';
 
-  const titleOptions = State.titleOptions.length ? [...State.titleOptions] : configuredTitleNames();
+  const titleOptions = filterState.titleOptions.length ? [...filterState.titleOptions] : configuredTitleNames();
   const savedTitle = localStorage.getItem('tidoc.defaultTitle') || '';
   const initialDefaultTitle = titleOptions.includes(savedTitle) ? savedTitle : '';
 
@@ -92,7 +92,7 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
     verificationCaptchaCost: verificationPrefs.captcha_cost || 0,
     autoUpdateMode,
     betaChannel,
-    schemeName: State.scheme?.name || '未选择',
+    schemeName: profileState.scheme?.name || '未选择',
     maintenance: null,
     maintenanceError: false,
   });
@@ -125,9 +125,9 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
 
   (m.mask as HTMLElement & { _onResume?: (closed: HTMLElement) => Promise<void> | void })._onResume = async (closed) => {
     if (closed.dataset.modalKey === 'scheme-page') {
-      dialogState.schemeName = State.scheme?.name || '未选择';
+      dialogState.schemeName = profileState.scheme?.name || '未选择';
       dialogState.usesPayee = AdapterUI.usesPayee();
-      const nextTitles = State.titleOptions.length ? [...State.titleOptions] : configuredTitleNames();
+      const nextTitles = filterState.titleOptions.length ? [...filterState.titleOptions] : configuredTitleNames();
       dialogState.titleOptions = nextTitles;
       if (!nextTitles.includes(dialogState.defaultTitle)) {
         dialogState.defaultTitle = '';
@@ -139,7 +139,7 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
       dialogState.hubConnected = HubUI.isConnected();
     }
     if (closed.dataset.modalKey === 'profiles') {
-      dialogState.multiMode = State.multiClaimantMode;
+      dialogState.multiMode = profileState.multiClaimantMode;
     }
     if (closed.dataset.modalKey === 'update') {
       try {
@@ -148,7 +148,7 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
           Api.ocrComponentStatus(),
         ]);
         if (!m.mask.isConnected) return;
-        State.ocrStatus = ocr;
+        updateState.ocrStatus = ocr;
         applyOcrUiVisibility();
         updateOcrSuggestBar();
         dialogState.printStatus = print as PrintComponentStatus;

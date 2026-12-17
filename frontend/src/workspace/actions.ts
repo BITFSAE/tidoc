@@ -1,7 +1,8 @@
+import { replaceSelection, removeFromSelection } from './selection';
 import { Api, type ApiError, type EntryFieldValue } from '../api';
 import type { ModalApi } from '../adapter/types';
 import type { PaymentAiProgressHandle } from '../payment/types';
-import { State } from './state';
+import { profileState, entryState, selectionState, batchState, preferenceState } from './state';
 import { el, toast, taskProgress, fmtMoney } from './common';
 import { actualBatchId, refreshEntries } from './filters';
 import {
@@ -98,7 +99,7 @@ export async function quickPaidFlow(e: ActionEntryLike): Promise<void> {
       mkBtn('保存', 'primary', async () => {
         try {
           const val = mounted.instance.getValue();
-          await Api.updateField(e.id, 'paid_amount', val, State.currentProfileId);
+          await Api.updateField(e.id, 'paid_amount', val, profileState.currentProfileId);
           m.close();
           await syncEntryAfterChange(e.id, { affectsStatus: true });
           toast('实付金额已保存', 'ok');
@@ -184,7 +185,7 @@ export async function addAttachmentWithInspectionConfirmation(
 }
 
 export async function quickAddAttachment(entryId: string, type: string): Promise<void> {
-  const cachedEntry = (State.entries as ActionEntryLike[]).find((item) => item.id === entryId);
+  const cachedEntry = (entryState.entries as ActionEntryLike[]).find((item) => item.id === entryId);
   if (cachedEntry && isEntryReimbursed(cachedEntry as WorkspaceEntry)) {
     toast('已报销锁定，如需补充材料请先撤回已报销', 'err');
     return;
@@ -195,7 +196,7 @@ export async function quickAddAttachment(entryId: string, type: string): Promise
     const paths = res.paths || [];
     if (!paths.length) return;
     progress = taskProgress(type === 'payment_screenshot'
-      ? (State.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
+      ? (preferenceState.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
       : '正在校验并添加材料…');
     if (type === 'payment_screenshot') {
       const activeProgress = progress;
@@ -225,7 +226,7 @@ export async function quickAddAttachment(entryId: string, type: string): Promise
 }
 
 export async function onlineVerificationFlow(entryId: string): Promise<void> {
-  const cachedEntry = (State.entries as ActionEntryLike[]).find((item) => item.id === entryId);
+  const cachedEntry = (entryState.entries as ActionEntryLike[]).find((item) => item.id === entryId);
   if (cachedEntry && isEntryReimbursed(cachedEntry as WorkspaceEntry)) {
     toast('已报销锁定，如需查验请先撤回已报销', 'err');
     return;
@@ -241,8 +242,8 @@ export async function onlineVerificationFlow(entryId: string): Promise<void> {
   const body = el('div', 'verification-flow') as HTMLElement;
   const mounted = mountVue<VerificationModalHandle>(body, OnlineVerificationModal, {
     info,
-    watchDirectory: State.verificationWatchDirectory,
-    trashSource: !!State.verificationTrashSource,
+    watchDirectory: preferenceState.verificationWatchDirectory,
+    trashSource: !!preferenceState.verificationTrashSource,
   });
 
   let sessionId = '';
@@ -395,13 +396,13 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
     return;
   }
   const wanted = new Set(ids);
-  const entries = (State.entries as ActionEntryLike[]).filter((entry) => wanted.has(entry.id) && verificationVisible(entry));
+  const entries = (entryState.entries as ActionEntryLike[]).filter((entry) => wanted.has(entry.id) && verificationVisible(entry));
   if (!entries.length) {
     toast('所选条目的方案没有开放在线查验', 'err');
     return;
   }
 
-  const aiReady = !!State.paymentAiAvailable;
+  const aiReady = !!preferenceState.paymentAiAvailable;
   const body = el('div', 'verification-batch') as HTMLElement;
   let jobId = '';
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -513,7 +514,7 @@ export async function maybeSetPaidFromInvoice(entryId: string): Promise<void> {
   if (paid && !sameMoney(paid, entry.total)) return;
   if (await askUseInvoiceTotal(entry.total, !!paid)) {
     if (paid) return;
-    await Api.updateField(entryId, 'paid_amount', entry.total, State.currentProfileId);
+    await Api.updateField(entryId, 'paid_amount', entry.total, profileState.currentProfileId);
   } else {
     await quickPaidFlow(entry);
   }
@@ -556,12 +557,12 @@ export async function settlePaymentAmountAfterAdd(entryId: string, paymentInfos:
   const paidField = (entry.fields?.paid_amount || {}) as Partial<EntryFieldValue>;
   const paid = paidField.current || '';
   const total = entry.total || '';
-  if (!State.paymentAiEnabled) {
-    if (State.defaultPaidToInvoice && total && !paid) {
-      await Api.updateField(entryId, 'paid_amount', total, State.currentProfileId);
+  if (!preferenceState.paymentAiEnabled) {
+    if (preferenceState.defaultPaidToInvoice && total && !paid) {
+      await Api.updateField(entryId, 'paid_amount', total, profileState.currentProfileId);
       return `已按发票金额填写实付 ${fmtMoney(total)}`;
     }
-    if (State.defaultPaidToInvoice && total && sameMoney(paid, total)) {
+    if (preferenceState.defaultPaidToInvoice && total && sameMoney(paid, total)) {
       return `付款截图已添加，实付保持 ${fmtMoney(total)}`;
     }
     return paid ? `付款截图已添加，保留当前实付 ${fmtMoney(paid)}` : '付款截图已添加';
@@ -658,7 +659,7 @@ export function openEntryMenu(x: number, y: number, e: ActionEntryLike, options?
     reviewAllLines: async (entry) => {
       const texts = (entry.check_lines || []).filter((line) => !line.reviewed).map((line) => line.text);
       try {
-        const detail = await Api.reviewCheckLines(entry.id, texts, true, State.currentProfileId);
+        const detail = await Api.reviewCheckLines(entry.id, texts, true, profileState.currentProfileId);
         await syncEntryAfterChange(entry.id, { affectsStatus: true }, detail);
         toast(`已核对 ${texts.length} 条提醒`, 'ok');
       } catch (err) {
@@ -672,7 +673,7 @@ export function openEntryMenu(x: number, y: number, e: ActionEntryLike, options?
           if (!(await HubUI.confirmAndWithdrawBeforeBatchLeave([entry.id], ''))) return;
         }
         const r = await Api.removeEntriesFromBatch(actualBatchId(), [entry.id]);
-        State.selected.delete(entry.id);
+        removeFromSelection(entry.id);
         await refreshEntries();
         toast(r.removed ? '已移出当前批次' : '条目已不在当前批次', 'ok');
       } catch (err) {
@@ -694,7 +695,7 @@ export function openCheckMenu(x: number, y: number, e: ActionEntryLike): void {
   const run = async (texts: string[], reviewed: boolean): Promise<void> => {
     closeEntryMenu({ restoreFocus: true });
     try {
-      const detail = await Api.reviewCheckLines(e.id, texts, reviewed, State.currentProfileId);
+      const detail = await Api.reviewCheckLines(e.id, texts, reviewed, profileState.currentProfileId);
       await syncEntryAfterChange(e.id, { affectsStatus: true }, detail);
       toast(reviewed ? `已核对 ${texts.length} 条提醒` : '已撤销核对', 'ok');
     } catch (err) {
@@ -709,15 +710,15 @@ export function openCheckMenu(x: number, y: number, e: ActionEntryLike): void {
 
 // 「识别提醒」视图里多选后一起核对：所选条目当前的提醒全部标为已核对，有严重问题的跳过。
 export async function batchReviewChecks(): Promise<void> {
-  const ids = Array.from(State.selected);
+  const ids = Array.from(selectionState.selected);
   if (!ids.length) return;
   if (selectionHasReimbursed(ids)) {
     toast('所选条目包含已报销条目，不可核对修改；如需调整请先撤回已报销', 'err');
     return;
   }
   try {
-    const result = await Api.reviewAllCheckLines(ids, State.currentProfileId);
-    State.selected.clear();
+    const result = await Api.reviewAllCheckLines(ids, profileState.currentProfileId);
+    replaceSelection();
     await refreshEntries();
     if (result.lines) toast(`已核对 ${result.entries} 个条目的 ${result.lines} 条提醒`, 'ok');
     else toast('所选条目没有待核对的提醒');
@@ -741,7 +742,7 @@ export function showContextMenu(
 }
 
 export async function batchEntryNoteFlow(e: ActionEntryLike): Promise<void> {
-  const batch = State.currentBatch || await Api.getBatch(actualBatchId());
+  const batch = batchState.currentBatch || await Api.getBatch(actualBatchId());
   const body = el('div') as HTMLElement;
   const mounted = mountVue<{ getValue: () => string }>(body, BatchEntryNoteModal, {
     initialValue: batch?.entry_notes?.[e.id] || '',
@@ -785,7 +786,7 @@ export async function quickNoteFlow(e: ActionEntryLike): Promise<void> {
       mkBtn('保存', 'primary', async () => {
         try {
           const val = mounted.instance.getValue();
-          await Api.updateField(e.id, 'notes', val, State.currentProfileId);
+          await Api.updateField(e.id, 'notes', val, profileState.currentProfileId);
           m.close();
           await syncEntryAfterChange(e.id, { searchable: true, notes: true });
           toast('备注已保存', 'ok');
@@ -801,8 +802,7 @@ export async function quickDelete(e: ActionEntryLike): Promise<void> {
   if (!confirm(`确认删除「${e.seller || '该条目'}」？此操作不可撤销。`)) return;
   try {
     const result = await Api.deleteEntry(e.id);
-    State.selected.delete(e.id);
-    if (State.lastSelectedId === e.id) State.lastSelectedId = null;
+    removeFromSelection(e.id);
     await refreshEntries();
     toast(result.cleanup_warning || '已删除', result.cleanup_warning ? 'err' : 'ok');
   } catch (err) {

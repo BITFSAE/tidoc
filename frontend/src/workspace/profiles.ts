@@ -1,6 +1,6 @@
 import { type Profile } from '../api';
 import { HubUI } from '../hub-ui';
-import { State } from './state';
+import { profileState } from './state';
 import { modal, mkBtn } from './modal';
 import ProfileManagerDialog from '../settings/ProfileManagerDialog.vue';
 import EditProfileDialog from '../settings/EditProfileDialog.vue';
@@ -21,7 +21,7 @@ export function openProfileManager(forceCreate = false) {
     wide: true,
     body,
     footer: [
-      ...(forceCreate && !State.profiles.length
+      ...(forceCreate && !profileState.profiles.length
         ? [mkBtn('已有个人登录码，直接登录', 'ghost', () => {
             m.close();
             HubUI.openSettings();

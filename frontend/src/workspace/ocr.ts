@@ -1,14 +1,15 @@
+import { replaceSelection } from './selection';
 import { reactive } from 'vue';
 import { PaymentAiUI, type PaymentAiConfig, type PaymentAiJobState } from '../payment-ai-ui';
 import type { ModalApi } from '../adapter/types';
 import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { mountVue, type MountedVue } from '../mount';
-import { State } from './state';
+import { filterState, entryState, selectionState, updateState } from './state';
 import { $, el, toast, taskProgress, OCR_CONSOLE_URL } from './common';
 import { refreshOcrStatus, cloudRecognitionVisible, ocrReady } from './startup';
 import { refreshEntries } from './filters';
-import { renderEntries, isEntryReimbursed, selectionHasReimbursed, reopenEntryDetail } from './entries';
+import { isEntryReimbursed, selectionHasReimbursed, reopenEntryDetail } from './entries';
 import { modal, mkBtn } from './modal';
 import { openSettings } from './settings';
 import { openUpdateDialog } from './help';
@@ -65,8 +66,8 @@ let mountedSuggestHost: HTMLElement | null = null;
 export function updateOcrSuggestBar(): void {
   const bar = $('#ocrSuggestBar') as HTMLElement | null;
   if (!bar) return;
-  const applicable = State.quickView === 'warning'
-    ? State.entries.filter((entry) =>
+  const applicable = filterState.quickView === 'warning'
+    ? entryState.entries.filter((entry) =>
         entry.invoice_type !== 'railway' && entry.attachment_types?.invoice_pdf && !entry.attachment_types?.invoice_xml && !entry.ocr_recognized && !isEntryReimbursed(entry))
     : [];
   if (!applicable.length || !ocrReady()) {
@@ -89,10 +90,7 @@ export function updateOcrSuggestBar(): void {
       state: suggestBarState,
       onRun: () => {
         const ids = [...suggestBarState.ids];
-        State.selected.clear();
-        ids.forEach(id => State.selected.add(id));
-        State.lastSelectedId = null;
-        renderEntries();
+        replaceSelection(ids);
         void openOcrDialog(ids);
       },
     });
@@ -117,7 +115,7 @@ export async function openOcrDialog(ids: string[]): Promise<void> {
       Api.paymentAiSettings() as Promise<PaymentAiConfig>,
     ]);
   } catch (error) { toast(errMsg(error), 'err'); return; }
-  State.ocrStatus = status;
+  updateState.ocrStatus = status;
   const invoiceAllowed = AdapterUI.settings()['assist.cloud_ocr_visible'] !== false;
   const payment: PaymentRecognitionPreview = recognition.payment || {};
   const entries: OcrPreviewEntry[] = preview.entries || [];
@@ -194,7 +192,7 @@ export async function openOcrDialog(ids: string[]): Promise<void> {
     }
     progress.close();
     m.close();
-    State.selected.clear();
+    replaceSelection();
     await refreshEntries();
     refreshOcrStatus();
     if (targets.length || paymentJob?.entries?.length) {
@@ -219,12 +217,12 @@ export function showOcrSummary(
 ): void {
   const entryLabels: Record<string, string> = {};
   for (const row of rows || []) {
-    const entry = State.entries.find((it) => it.id === row.entry_id);
+    const entry = entryState.entries.find((it) => it.id === row.entry_id);
     if (entry) entryLabels[row.entry_id] = entry.invoice_no ? `发票 ${entry.invoice_no}` : (entry.seller || '未识别销售方');
   }
   for (const item of skipped || []) {
     if (entryLabels[item.entry_id]) continue;
-    const entry = State.entries.find((it) => it.id === item.entry_id);
+    const entry = entryState.entries.find((it) => it.id === item.entry_id);
     if (entry) entryLabels[item.entry_id] = entry.invoice_no ? `发票 ${entry.invoice_no}` : (entry.seller || '未识别销售方');
   }
 
@@ -264,7 +262,7 @@ export function showOcrSummary(
 }
 
 export async function runOcrFromDetail(mm: ModalApi, entryId: string): Promise<void> {
-  const entry = State.entries.find((it) => it.id === entryId);
+  const entry = entryState.entries.find((it) => it.id === entryId);
   const xmlNote = entry?.attachment_types?.invoice_xml
     ? '该条目已有 XML 权威数据，本次结果仅作比对。' : '';
   let pageCount = 1;
@@ -331,7 +329,7 @@ export async function loadOcrDetail(
 }
 
 export async function batchDelete(): Promise<void> {
-  const ids = [...State.selected];
+  const ids = [...selectionState.selected];
   if (!ids.length) return;
   if (selectionHasReimbursed(ids)) {
     toast('所选条目包含已报销条目，不可删除；如需删除请先撤回已报销', 'err');
@@ -340,7 +338,7 @@ export async function batchDelete(): Promise<void> {
   if (!confirm(`确认删除所选 ${ids.length} 条？此操作不可撤销。`)) return;
   try {
     const result = await Api.deleteEntries(ids) as { cleanup_warning?: string };
-    State.selected.clear();
+    replaceSelection();
     await refreshEntries();
     toast(result.cleanup_warning || '已删除', result.cleanup_warning ? 'err' : 'ok');
   } catch (e) { toast(errMsg(e), 'err'); }
@@ -370,14 +368,14 @@ export function openReparseFailures(failures: ReparseFailure[], labels: Map<stri
 
 export async function batchReparse(entryIds?: string[] | MouseEvent | null, fromNotice = false): Promise<void> {
   const explicitIds = Array.isArray(entryIds);
-  const ids = explicitIds ? [...entryIds] : [...State.selected];
+  const ids = explicitIds ? [...entryIds] : [...selectionState.selected];
   if (!ids.length) return;
   if (selectionHasReimbursed(ids)) {
     toast('所选条目包含已报销条目，不可重新识别；如需调整请先撤回已报销', 'err');
     return;
   }
   // 刷新后条目可能被当前筛选移走，先保留可辨认的名称供失败明细使用。
-  const labels = new Map(State.entries.map((entry) => [entry.id,
+  const labels = new Map(entryState.entries.map((entry) => [entry.id,
     entry.invoice_no ? `发票 ${entry.invoice_no}` : (entry.seller || '')]));
   let preview: RecognitionPreviewResponse;
   try { preview = await Api.recognitionPreview(ids) as RecognitionPreviewResponse; }
@@ -428,7 +426,7 @@ export async function batchReparse(entryIds?: string[] | MouseEvent | null, from
         }
       }
       m.close();
-      if (!explicitIds) State.selected.clear();
+      if (!explicitIds) replaceSelection();
       await refreshEntries();
       const parts: string[] = [];
       const succeeded = Math.max(0, result.processed - result.failed.length);

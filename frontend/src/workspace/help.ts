@@ -1,6 +1,6 @@
 import { reactive } from 'vue';
 import { Api } from '../api';
-import { State } from './state';
+import { profileState, updateState } from './state';
 import { $, toast, DOCS_SITE_URL, MOD_KEY, USAGE_GUIDE_SEEN_KEY, baseName } from './common';
 import { refreshOcrStatus, setUpdateNotice, renderCoreUpdateAction } from './startup';
 import { modal, openOnce, mkBtn } from './modal';
@@ -91,7 +91,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     if (!m.mask.isConnected) return;
     setUpdateNotice(status);
     try {
-      State.coreUpdateRuntime = await Api.coreUpdateStatus();
+      updateState.coreUpdateRuntime = await Api.coreUpdateStatus();
     } catch (e) {}
     await show(status, message);
   };
@@ -201,7 +201,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     const cached = (await Api.cachedUpdateStatus()) as UpdateStatus;
     if (m.mask.isConnected && cached.checked_at && cached.updates?.length) {
       try {
-        State.coreUpdateRuntime = await Api.coreUpdateStatus();
+        updateState.coreUpdateRuntime = await Api.coreUpdateStatus();
       } catch (e) {}
       await show(cached, '', true);
     }
@@ -216,7 +216,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
 }
 
 export async function maybeShowFirstUseGuide(): Promise<void> {
-  if (!State.profiles.length || localStorage.getItem(USAGE_GUIDE_SEEN_KEY) || $('#modalRoot').lastChild) return;
+  if (!profileState.profiles.length || localStorage.getItem(USAGE_GUIDE_SEEN_KEY) || $('#modalRoot')?.lastChild) return;
   try {
     if (await Api.appPreference(USAGE_GUIDE_SEEN_KEY, '')) {
       localStorage.setItem(USAGE_GUIDE_SEEN_KEY, '1');
@@ -224,7 +224,7 @@ export async function maybeShowFirstUseGuide(): Promise<void> {
     }
   } catch (e) {}
   setTimeout(() => {
-    if (!$('#modalRoot').lastChild && !localStorage.getItem(USAGE_GUIDE_SEEN_KEY)) openUsageGuide(true);
+    if (!$('#modalRoot')?.lastChild && !localStorage.getItem(USAGE_GUIDE_SEEN_KEY)) openUsageGuide(true);
   }, 450);
 }
 

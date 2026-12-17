@@ -6,7 +6,7 @@ import { AdapterUI } from '../adapter-ui';
 import { Api, type AttachmentType, type Entry, type EntryAttachment } from '../api';
 import type { ModalApi } from '../adapter/types';
 import { expandQrTicketImages, reportQrOutcome, qrSourceLabel, type ExpandQrResult } from '../qr-ticket';
-import { State } from './state';
+import { profileState, entryState, preferenceState } from './state';
 import { mountVue } from '../mount';
 import AttachDroppedFilesDialog from '../dialogs/AttachDroppedFilesDialog.vue';
 import AddAttachmentDialog from '../dialogs/AddAttachmentDialog.vue';
@@ -167,7 +167,7 @@ export async function openInboundBindle(
   if (packages.length !== list.length) {
     throw new Error('请将绑定包与发票、材料分开导入。多个 .tidoc 文件可以一起导入。');
   }
-  if (!State.currentProfileId) throw new Error('请先创建报账人，再导入绑定包。');
+  if (!profileState.currentProfileId) throw new Error('请先创建报账人，再导入绑定包。');
   const activeBatch = window.ActiveBindleBatch;
   if (activeBatch && $('#modalRoot')?.lastChild === activeBatch.mask) {
     if (activeBatch.isBusy()) {
@@ -184,7 +184,7 @@ export async function openInboundBindle(
   }
   progress?.update('正在检查绑定包完整性…');
   const info = packages[0];
-  const insp = (await Api.inspectBindle(info.path, State.scheme?.id)) as BindleInspection;
+  const insp = (await Api.inspectBindle(info.path, profileState.scheme?.id)) as BindleInspection;
   await openBindleImportPreview(info.path, insp, {
     onClose: () => cleanupDroppedPaths(cleanupPaths || [info.path]),
   });
@@ -201,7 +201,7 @@ export async function addDroppedMaterialFiles(
   const paths = await droppedFilesToPaths(files, { dropped: true });
   let cleanupDeferred = false, added = false;
   try {
-    progress?.update(State.paymentAiEnabled ? '正在识别文件类型和付款金额…' : '正在识别文件类型…');
+    progress?.update(preferenceState.paymentAiEnabled ? '正在识别文件类型和付款金额…' : '正在识别文件类型…');
     const infos = await materialInfosForPaths(paths, progress);
     if (await openInboundBindle(infos, paths, progress)) {
       cleanupDeferred = true;
@@ -493,7 +493,7 @@ export function setupGlobalDrop(): void {
         return;
       }
       if (materialInfos.length) {
-        progress.update(State.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
+        progress.update(preferenceState.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
         await handleLooseMaterialInfos(materialInfos, paths);
         reportQrOutcome(qr);
         return;
@@ -542,7 +542,7 @@ export function setupClipboardUpload(): void {
     const files = filesFromClipboard(ev);
     if (!files.length) return;
     ev.preventDefault();
-    const activeEntryId = State.activeDetailEntryId as string | null;
+    const activeEntryId = entryState.activeDetailEntryId as string | null;
     const progress = taskProgress('正在读取剪切板材料…');
     let paths: string[] = [];
     let cleanupDeferred = false;
@@ -569,17 +569,17 @@ export function setupClipboardUpload(): void {
         return;
       }
       if (activeEntryId) {
-        const activeEntry = (State.entries || []).find((item) => item.id === activeEntryId);
+        const activeEntry = (entryState.entries || []).find((item) => item.id === activeEntryId);
         if (activeEntry && isEntryReimbursed(activeEntry as WorkspaceEntry)) {
           await cleanupDroppedPaths(paths);
           toast('该条目所属批次已报销锁定，如需补充材料请先撤回已报销', 'err');
           return;
         }
-        progress.update(State.paymentAiEnabled ? '正在添加材料并识别付款金额…' : '正在添加材料…');
+        progress.update(preferenceState.paymentAiEnabled ? '正在添加材料并识别付款金额…' : '正在添加材料…');
         const result = await addMaterialInfosToEntry(activeEntryId, infos);
         await cleanupDroppedPaths(paths);
-        const detailModal = State.activeDetailModal as ModalApi | null;
-        if (detailModal?.mask?.isConnected && $('#modalRoot').lastChild === detailModal.mask) {
+        const detailModal = entryState.activeDetailModal as ModalApi | null;
+        if (detailModal?.mask?.isConnected && $('#modalRoot')?.lastChild === detailModal.mask) {
           progress.update('正在刷新材料状态和校验结果…');
           await reopenEntryDetail(detailModal, activeEntryId, { affectsStatus: true });
         } else {
@@ -599,7 +599,7 @@ export function setupClipboardUpload(): void {
           qrReport: qr?.report,
         });
       } else if (materialInfos.length) {
-        progress.update(State.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
+        progress.update(preferenceState.paymentAiEnabled ? '正在识别金额并匹配对应条目…' : '正在准备手动绑定付款截图…');
         await handleLooseMaterialInfos(materialInfos, paths);
         reportQrOutcome(qr);
       } else {
@@ -666,7 +666,7 @@ export async function openAttachDroppedFiles(
     type_label: attachTypeLabel(classifyAttachmentByName(path)),
   }));
   const cleanupPaths = options.cleanupPaths || paths;
-  if (!State.currentProfileId) {
+  if (!profileState.currentProfileId) {
     await cleanupDroppedPaths(cleanupPaths);
     toast('请先创建报账人', 'err');
     return;
@@ -787,7 +787,7 @@ export async function addAttachmentFlow(
           const paths = res.paths || [];
           if (!paths.length) return;
           progress = taskProgress(type === 'payment_screenshot'
-            ? (State.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
+            ? (preferenceState.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
             : '正在校验并添加材料…');
           if (type === 'payment_screenshot') {
             const infos = (await materialInfosForPaths(paths, progress)).map((info) => ({ ...info, type }));

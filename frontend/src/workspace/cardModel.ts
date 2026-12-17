@@ -4,7 +4,7 @@ import { type Profile } from '../api';
 import { HubUI } from '../hub-ui';
 import type { TidocEntry } from '../hub/types';
 import type { EntryCardBatchBadge, EntryCardViewModel, WorkspaceBatch, WorkspaceEntry } from '../entries/types';
-import { State } from './state';
+import { profileState, filterState, selectionState, batchState, preferenceState } from './state';
 import { uiIcon, TITLE_CLASS, fmtMoney, dateShort, fmtCreatedMinute, iconPencil, iconNote } from './common';
 import { actualBatchId } from './filters';
 import { batchSharedInfo } from './batches';
@@ -24,7 +24,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
   const railway = typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e as unknown as RailwayEntry);
   const titleMap = TITLE_CLASS as Record<string, string>;
   const tcls = titleMap[e.title || ''] || '';
-  const selectedSet = State.selected;
+  const selectedSet = selectionState.selected;
   const selected = selectedSet.has(e.id);
   const fields = e.fields || {};
   const notesCur = fields.notes ? (fields.notes.current || '') : '';
@@ -34,9 +34,9 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
   const hasManualChanges = entryHasManualChanges(e);
   const modifiedTooltip = hasManualChanges ? entryModifiedTooltip(e) : '';
 
-  const profiles = State.profiles as Profile[];
-  const profileById = State.profileById as Record<string, Profile | undefined>;
-  const filterProfileVal = State.profileFilter || '';
+  const profiles = profileState.profiles as Profile[];
+  const profileById = profileState.profileById as Record<string, Profile | undefined>;
+  const filterProfileVal = filterState.profileFilter || '';
   const ownerProfile = (profiles.length > 1 && !filterProfileVal) ? profileById[e.profile_id || ''] : undefined;
   const owner = ownerProfile
     ? {
@@ -49,7 +49,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
   const reimbLocked = isEntryReimbursed(e);
   const focusedBatchId = actualBatchId();
   const allBatches = e.batches || [];
-  const cachedBatches: WorkspaceBatch[] = State.batches || [];
+  const cachedBatches: WorkspaceBatch[] = batchState.batches || [];
   const otherBatches = allBatches.filter((batch) => batch.id !== focusedBatchId);
   const batchBadges: EntryCardBatchBadge[] = otherBatches.map((batch) => {
     const shared = !!batchSharedInfo(batch);
@@ -73,7 +73,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
   });
 
   const itemTitle = actualCur || (e.items && e.items[0] && (e.items[0].actual_name || e.items[0].name)) || '未填物资名称';
-  const currentBatch = State.currentBatch as WorkspaceBatch | null;
+  const currentBatch = batchState.currentBatch as WorkspaceBatch | null;
   const batchNote = currentBatch?.entry_notes?.[e.id] || '';
 
   const hasRoles = !!e.material_roles?.length;
@@ -93,7 +93,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     ? e.paid_required
     : (e.diagnostics || []).some((d) => d.code === 'RULE_FIELD_REQUIRED' && ['entry.paid_amount', 'invoice.paid_amount'].includes(d.target || ''));
   const physicalRole = entryMaterialRole(e, 'physical_image');
-  const materialReqs = State.materialRequirements as Record<string, boolean | undefined>;
+  const materialReqs = preferenceState.materialRequirements as Record<string, boolean | undefined>;
   const showPhysicalAction = hasRoles
     ? !!physicalRole && physicalRole.presentation !== 'hidden'
       && (!!e.has_physical || !!physicalRole.quick_action || (typeof physicalRole.required === 'boolean' ? physicalRole.required : (physicalRole.min_count || 0) > 0))
@@ -114,7 +114,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     selected,
     ariaLabel: `${itemCardLabel(e)}，${e.title ? `${e.title}，` : ''}${fmtMoney(e.total)}`,
     titleTooltip: entryTitleTooltip(e),
-    showTitleDot: State.groupBy !== 'title' && !State.activeTitle,
+    showTitleDot: filterState.groupBy !== 'title' && !filterState.activeTitle,
     hasTitle: !!e.title,
     itemTitle,
     owner,
@@ -131,7 +131,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     sellerTooltip: e.seller || '',
     invoiceNoText: e.invoice_no || '无发票号',
     invoiceDateText: dateShort(e.invoice_date || ''),
-    createdAtText: State.showCreatedAt && e.created_at ? fmtCreatedMinute(e.created_at) : '',
+    createdAtText: preferenceState.showCreatedAt && e.created_at ? fmtCreatedMinute(e.created_at) : '',
     notesCur,
     tags: Array.isArray(e.tags) ? e.tags : [],
     batchNote,
@@ -171,7 +171,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
 export function entryTitleTooltip(entry: Pick<WorkspaceEntry, 'title' | 'title_profile'>): string {
   const name = entry.title || '';
   if (!name) return '抬头：未填写';
-  const titleProfiles = State.titleProfiles as Array<{ name?: string }>;
+  const titleProfiles = profileState.titleProfiles as Array<{ name?: string }>;
   const configured = !!entry.title_profile || titleProfiles.some((title) => title.name === name);
   return configured ? `抬头：${name}` : `抬头：${name}（方案里没有这个抬头）`;
 }

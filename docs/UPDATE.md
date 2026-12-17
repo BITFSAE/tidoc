@@ -120,7 +120,7 @@ Windows 原生打印回归可运行 `python tests/verification_windows_smoke.py`
 
 ## 发布
 
-构建核心前，在仓库根目录运行 `npm --prefix frontend ci` 和 `python -m scripts.build_frontend --typecheck`。使用 Node.js 22，按 `frontend/package-lock.json` 安装依赖。确认 `tidoc/web/dist/tidoc.js` 和 `tidoc/web/dist/tidoc.css` 随入口页面一起进入核心包。更新前端源码或切换分支后重新构建，避免打入旧脚本。
+构建核心前，在仓库根目录运行 `npm --prefix frontend ci`、`npm --prefix frontend test` 和 `python -m scripts.build_frontend --typecheck`。使用 Node.js 22，按 `frontend/package-lock.json` 安装依赖。确认 `tidoc/web/dist/tidoc.js` 和 `tidoc/web/dist/tidoc.css` 随入口页面一起进入核心包。更新前端源码或切换分支后重新构建，避免打入旧脚本。
 
 打印组件 `0.1.24` 增加查验单空白尾页筛选能力，通过 `--capabilities` 的 `pdf_features: ["skip_blank_inspection_tails"]` 声明。核心在预检和调用组件前核对能力，旧组件可以照常生成保留全部页面的材料 PDF，启用筛选时需更新组件。打印窗口在组件支持时默认勾选该功能，用户可取消。历史任务仍沿用当时的选择，不改写原记录。本次选择按各材料 PDF 输出分别保存在输出定义中，历史任务重新生成时沿用；无需数据库迁移或新增依赖。用户操作见[打印与 Word](/guide/export#打印与-word)。
 

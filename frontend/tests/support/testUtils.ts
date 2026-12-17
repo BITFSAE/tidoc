@@ -1,8 +1,9 @@
-import { createApp, nextTick, type App, type Component } from 'vue';
+import { createApp, nextTick, toRaw, type App, type Component } from 'vue';
 import type { Batch, Entry, EntryDetail, Profile } from '@/api';
 import type { WorkspaceEntry } from '@/entries/types';
 import { collapsedEntryGroups, entryCardNodes, entryCardOrder, entryCardPositions, entrySelectionGroups } from '@/workspace/common';
-import { State } from '@/workspace/state';
+import { batchState, entryState, filterState, preferenceState, profileState, selectionState, updateState } from '@/workspace/state';
+import { railwayBarState } from '@/railway/state';
 
 export interface BridgeCallRecord {
   method: string;
@@ -120,64 +121,16 @@ export function resetDom(): { app: HTMLElement; modalRoot: HTMLElement; toastRoo
   return { app, modalRoot, toastRoot };
 }
 
+// Keep the same reactive objects mounted components observe. Capture defaults before
+// the first suite mutates them, including nested railway options and preferences.
+const domains = [batchState, entryState, filterState, preferenceState, profileState, updateState, railwayBarState];
+const defaults = domains.map(domain => structuredClone(toRaw(domain)));
+
 export function resetWorkspaceState(): void {
-  State.scheme = null;
-  State.schemes = [];
-  State.profiles = [];
-  State.profilesLoaded = false;
-  State.profileById = {};
-  State.currentProfileId = null;
-  State.activeTitle = '';
-  State.profileFilter = '';
-  State.reviewFilter = '';
-  State.trainFilter = '';
-  State.keyword = '';
-  State.amountMin = '';
-  State.amountMax = '';
-  State.dateFrom = '';
-  State.dateTo = '';
-  State.checkFilter = '';
-  State.sortField = 'updated';
-  State.sortDir = 'desc';
-  State.titleOptions = [];
-  State.titleProfiles = [];
-  State.quickView = 'all';
-  State.checkCategory = '';
-  State.checkCategoryCounts = null;
-  State.entries = [];
-  State.selected.clear();
-  State.lastSelectedId = null;
-  State.focusedEntryId = null;
-  State.density = 'comfortable';
-  State.hasRailway = false;
-  State.hasGeneral = true;
-  State.viewTypesKnown = false;
-  State.viewHasRailway = false;
-  State.viewHasGeneral = false;
-  State.scopeOptions = null;
-  State.railwayOptions = null;
-  State.groupBy = 'none';
-  State.groupByExplicit = false;
-  State.tagFilter = '';
-  State.notesFilter = '';
-  State.paymentCountFilter = '';
-  State.batchFilter = '';
-  State.batches = [];
-  State.unbatchedCount = 0;
-  State.currentBatch = null;
-  State.hubScopeBatchId = '';
-  State.hubScopeEntries = null;
-  State.allTags = [];
-  State.multiClaimantMode = false;
-  State.paymentAiEnabled = false;
-  State.paymentAiAvailable = false;
-  State.defaultPaidToInvoice = true;
-  State.defaultEntryTitle = '';
-  State.materialRequirements = {};
-  State.activeDetailEntryId = null;
-  State.activeDetailModal = null;
-  State.invoiceRecognitionNotice = null;
-  State.archivedSearchMatches = null;
+  domains.forEach((domain, i) => Object.assign(domain, structuredClone(defaults[i])));
+  selectionState.selected.clear();
+  selectionState.lastSelectedId = null;
+  selectionState.focusedEntryId = null;
 
   entryCardNodes.clear();
   entryCardOrder.length = 0;

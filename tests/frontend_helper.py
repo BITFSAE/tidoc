@@ -27,7 +27,7 @@ def require_node_and_ts() -> str:
 
 
 def run_node_script(script: str, *args: str, timeout: int = 15, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """Execute a Node script with TS_VM_PATH injected via process.env or argv."""
+    """Execute a Node script with TS_VM_PATH injected as the first argument."""
     node = require_node_and_ts()
     return subprocess.run(
         [node, "-e", script, str(TS_VM), *args],
@@ -37,26 +37,6 @@ def run_node_script(script: str, *args: str, timeout: int = 15, check: bool = Tr
         timeout=timeout,
         check=check,
     )
-
-
-def app_workspace_files() -> list[Path]:
-    """Return ./workspace/*.ts paths in the exact export order declared in frontend/src/app.ts."""
-    node = require_node_and_ts()
-    script = "const { resolveAppExports } = require(process.argv[1]); console.log(JSON.stringify(resolveAppExports()));"
-    result = subprocess.run(
-        [node, "-e", script, str(TS_VM)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    import json
-    return [Path(p) for p in json.loads(result.stdout)]
-
-
-def read_app_sources() -> str:
-    """Concatenate raw TypeScript source of all workspace segments in app.ts export order."""
-    return "\n".join(path.read_text("utf-8") for path in app_workspace_files())
 
 
 def style_files() -> list[Path]:
@@ -70,23 +50,3 @@ def style_files() -> list[Path]:
 def read_styles_source() -> str:
     """Concatenate raw CSS source of all modules in frontend/src/styles/index.css order."""
     return "\n".join(path.read_text("utf-8") for path in style_files())
-
-
-def transpile_ts_source(rel_path: str) -> str:
-    """Transpile a single TS file (relative to frontend/src) to ESNext JS with imports/exports stripped."""
-    node = require_node_and_ts()
-    target = FRONTEND_SRC / rel_path
-    script = (
-        "const fs = require('node:fs');"
-        "const { transpileAndStripModule } = require(process.argv[1]);"
-        "const src = fs.readFileSync(process.argv[2], 'utf8');"
-        "process.stdout.write(transpileAndStripModule(src, process.argv[2]).code);"
-    )
-    result = subprocess.run(
-        [node, "-e", script, str(TS_VM), str(target)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    return result.stdout

@@ -87,7 +87,6 @@ const TOP_LEVEL_STEMS = new Set([
   'qr-ticket.ts',
   'railway-ui.ts',
   'schema-form.ts',
-  'select.ts',
   'ui-primitives.ts',
 ]);
 
@@ -109,7 +108,7 @@ function resolveImportPath(fromFile, specifier) {
   return null;
 }
 
-function resolveAppExports(appPath = path.join(FRONTEND_SRC, 'app.ts')) {
+function resolveAppExports(appPath) {
   const src = fs.readFileSync(appPath, 'utf8');
   const cacheKey = hashKey(['app-exports', getVersionsKey(), appPath, src]);
   const cached = readCache(cacheKey);
@@ -451,14 +450,14 @@ function createTsSandbox(extraGlobals = {}, { prelude = '', html = '<!doctype ht
     }
   }
 
-  function loadTsFile(filePath, { preTransform, scoped = false } = {}) {
+  function loadTsFile(filePath, { scoped = false } = {}) {
     const absPath = path.resolve(filePath);
     if (path.relative(FRONTEND_SRC, absPath).replace(/\\/g, '/') === 'app.ts') {
       const segments = resolveAppExports(absPath);
       const chunks = [];
       for (const seg of segments) {
         const src = fs.readFileSync(seg, 'utf8');
-        const parsed = transpileAndStripModule(preTransform ? preTransform(src, seg) : src, seg);
+        const parsed = transpileAndStripModule(src, seg);
         bindSubImportsToSandbox(parsed.imports, seg);
         chunks.push(`// --- ${path.basename(seg)} ---\n${parsed.code}`);
       }
@@ -476,7 +475,7 @@ function createTsSandbox(extraGlobals = {}, { prelude = '', html = '<!doctype ht
     }
 
     const src = fs.readFileSync(absPath, 'utf8');
-    const parsed = transpileAndStripModule(preTransform ? preTransform(src, absPath) : src, absPath);
+    const parsed = transpileAndStripModule(src, absPath);
     bindSubImportsToSandbox(parsed.imports, absPath);
     vm.runInContext(parsed.code, sandbox, { filename: absPath });
   }
@@ -499,7 +498,6 @@ module.exports = {
   TS_DIR,
   JSDOM_DIR,
   VUE_RUNTIME_PATH,
-  resolveAppExports,
   transpileAndStripModule,
   compileVueSfc,
   createTsSandbox,

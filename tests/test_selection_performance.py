@@ -53,6 +53,8 @@ doc.querySelector = (selector) => {
   if (!controls.has(selector)) controls.set(selector, makeNode());
   return controls.get(selector);
 };
+const lookupId = doc.getElementById.bind(doc);
+doc.getElementById = id => lookupId(id) ?? doc.querySelector('#' + id);
 for (const name of ['qr-ticket.ts', 'bindle-ui.ts', 'payment-ai-ui.ts', ...(process.argv[3] === 'railway' ? ['railway-ui.ts'] : []), 'app.ts']) {
   ctx.loadTsFile(path.join(FRONTEND_SRC, name));
 }

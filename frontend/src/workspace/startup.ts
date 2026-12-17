@@ -149,12 +149,12 @@ export function detectOverlayScrollbars(): void {
 }
 
 export function syncHorizontalScrollers(): void {
-  [$('#stats'), $('#batchFolders .batch-folder-track')].forEach((node) => {
+  const stats = $('#stats');
+  [stats, $('#batchFolders')?.querySelector('.batch-folder-track')].forEach((node) => {
     if (!node) return;
     const scrollable = node.scrollWidth > node.clientWidth;
     if (node.classList.contains('is-scrollable') !== scrollable) node.classList.toggle('is-scrollable', scrollable);
   });
-  const stats = $('#stats');
   if (stats && document.documentElement.dataset.scrollbars === 'classic') {
     const bar = stats.classList.contains('is-scrollable') ? stats.offsetHeight - stats.clientHeight : 0;
     stats.style.setProperty('--hscroll-h', `${bar}px`);

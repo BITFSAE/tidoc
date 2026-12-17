@@ -10,7 +10,12 @@ export const entryCardPositions = new Map<string, number>();
 export const entrySelectionGroups = new Map<string, EntrySelectionGroup>();
 export const collapsedEntryGroups = new Set<string>();
 
-export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector<T>(sel);
+export const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => {
+  if (root === document && /^#[a-zA-Z_][\w-]*$/.test(sel)) {
+    return document.getElementById(sel.slice(1)) as T | null;
+  }
+  return root.querySelector<T>(sel);
+};
 export const $$ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => [...root.querySelectorAll<T>(sel)];
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string | null, html?: string): HTMLElementTagNameMap[K] => {
   const n = document.createElement(tag);

@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import { iconCheck } from '../workspace/common';
+import type { BatchDestinationItem } from './types';
+
+const props = defineProps<{
+  options: BatchDestinationItem[];
+  total: number;
+  isBusy: () => boolean;
+  onSelect: (option: BatchDestinationItem) => void;
+}>();
+
+const initialSelected = props.options.find((opt) => opt.currentCount === props.total)?.id ?? null;
+const selectedId = ref<string | null>(initialSelected);
+const syncAfterMove = ref(true);
+const syncCheckboxRef = ref<HTMLInputElement | null>(null);
+
+const selectedOption = computed(() => (
+  selectedId.value === null
+    ? null
+    : (props.options.find((opt) => opt.id === selectedId.value) || null)
+));
+
+const canSyncSelected = computed(() => !!selectedOption.value?.canSync);
+
+const destinationHint = computed(() => (
+  selectedOption.value && selectedOption.value.isShared && !selectedOption.value.canSync
+    ? '当前未连接此共享批次，移动后请连接对应账号并同步。'
+    : ''
+));
+
+const checkIconHtml = iconCheck(14);
+
+function isSelected(opt: BatchDestinationItem): boolean {
+  return selectedId.value !== null && selectedId.value === opt.id;
+}
+
+function handleSelect(opt: BatchDestinationItem): void {
+  if (props.isBusy()) return;
+  selectedId.value = opt.id;
+  props.onSelect(opt);
+}
+
+function getSelection(): { targetId: string | null; syncAfterMove: boolean } {
+  return {
+    targetId: selectedId.value,
+    syncAfterMove: !!(syncCheckboxRef.value?.checked ?? syncAfterMove.value),
+  };
+}
+
+defineExpose({ getSelection });
+</script>
+
+<template>
+  <div class="batch-destination-list" role="radiogroup" aria-label="目标批次">
+    <button
+      v-for="opt in options"
+      :key="opt.id"
+      type="button"
+      class="batch-destination"
+      :class="{
+        current: opt.currentCount === total,
+        'is-selected': isSelected(opt),
+      }"
+      :data-batch-destination="opt.id"
+      role="radio"
+      :aria-checked="isSelected(opt) ? 'true' : 'false'"
+      @click="handleSelect(opt)"
+    >
+      <span class="batch-destination-copy">
+        <span class="batch-destination-title">
+          <b>{{ opt.name }}</b>
+          <span
+            v-if="opt.sharedMarkHtml"
+            style="display: contents"
+            v-html="opt.sharedMarkHtml"
+          />
+        </span>
+        <small>{{ opt.meta }}</small>
+      </span>
+      <span class="batch-destination-state">
+        {{ opt.currentCount === total ? '当前' : opt.currentCount > 0 ? `${opt.currentCount}/${total} 条在这里` : '' }}
+      </span>
+      <span class="batch-destination-check" aria-hidden="true" v-html="checkIconHtml" />
+    </button>
+  </div>
+  <div id="batchDestinationSync" :hidden="!canSyncSelected">
+    <label class="hub-inline-check">
+      <input id="batchSyncAfterMove" ref="syncCheckboxRef" v-model="syncAfterMove" type="checkbox" />
+      移动后同步目标共享批次
+    </label>
+    <p class="hub-inline-note">
+      同步会处理目标批次全部条目；未勾选时按原同步设置处理，手动同步的批次请稍后点击「立即同步」。
+    </p>
+  </div>
+  <p id="batchDestinationHint" class="hub-inline-note" role="status">{{ destinationHint }}</p>
+</template>

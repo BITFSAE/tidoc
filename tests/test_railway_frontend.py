@@ -51,22 +51,34 @@ assert.equal(entryGroupKey({...sale, railway:{...sale.railway, passenger_name:' 
 assert.equal(RailwayUI.feeTotal([sale, refund, ordinary]), 49);
 assert.ok(entryGroupMeta([sale, refund]).includes('¥541.50'));
 assert.ok(entryGroupMeta([sale, refund]).includes('含 1 笔退票费'));
-const html = RailwayUI.cardMain(sale, {titleDot:'', badges:'', notes:''});
+const RailwayCardMain = loadComponent('railway/RailwayCardMain');
+const RailwayDetailSummary = loadComponent('railway/RailwayDetailSummary');
+function renderTicket(component, entry) {
+  const host = document.createElement('div');
+  Vue.render(Vue.h(component, { entry }), host);
+  const html = host.innerHTML;
+  Vue.render(null, host);
+  return html;
+}
+const html = renderTicket(RailwayCardMain, sale);
 assert.ok(html.includes('合肥南 → 北京南'));
 assert.ok(html.includes('示例旅客') && html.includes('2026-11-23') && html.includes('11:41'));
 assert.ok(html.includes('G56') && html.includes('二等座'));
 assert.ok(!html.includes('开票') && !html.includes('2026-11-27'));
 // 乘车票本身不再重复标「铁路」，只有退票费和类型待核对需要标记。
 assert.ok(!html.includes('railway-kind'));
-assert.ok(RailwayUI.cardMain(refund, {titleDot:'', badges:'', notes:''}).includes('铁路·退票费'));
+assert.ok(renderTicket(RailwayCardMain, refund).includes('铁路·退票费'));
 // 「乘车人」只作为提示，不出现在可见文字里。
 assert.equal(html.split('乘车人').length - 1, 1);
 assert.ok(html.includes('data-tooltip="乘车人：示例旅客"'));
 assert.ok(html.includes('data-tooltip="乘车时间"'));
-assert.ok(RailwayUI.detailSummary(refund, '').includes('不代表原票价或退款金额'));
-assert.ok(RailwayUI.detailSummary(sale, '').includes('乘车人') && RailwayUI.detailSummary(sale, '').includes('乘车时间'));
+assert.ok(renderTicket(RailwayDetailSummary, refund).includes('不代表原票价或退款金额'));
+assert.ok(renderTicket(RailwayDetailSummary, sale).includes('乘车人') && renderTicket(RailwayDetailSummary, sale).includes('乘车时间'));
 const unsafe = {...sale, railway:{...sale.railway, passenger_name:'<img src=x onerror=bad()>'}};
-assert.ok(!RailwayUI.cardMain(unsafe, {titleDot:'', badges:'', notes:''}).includes('<img'));
+const passengerCard = document.createElement('div');
+passengerCard.innerHTML = renderTicket(RailwayCardMain, unsafe);
+assert.equal(passengerCard.querySelector('img, [onerror]'), null);
+assert.equal(passengerCard.querySelector('.railway-passenger b').textContent, unsafe.railway.passenger_name);
 """, railway=True)
 
 
@@ -242,21 +254,6 @@ State.currentBatch = null;
 globalThis.Api = {};
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
 globalThis.HubUI = { badgeHtml: () => '', cardNoteHtml: () => '' };
-globalThis.document.createElement = () => {
-  const node = {
-    className: '', innerHTML: '', dataset: {}, style: {}, tabIndex: -1, children: [],
-    attributes: new Map(),
-    setAttribute(k, v) { this.attributes.set(k, v); },
-    getAttribute(k) { return this.attributes.get(k) ?? null; },
-    append(...items) { items.forEach((c) => { if (c && typeof c === 'object') this.children.push(c); }); },
-    appendChild(child) { this.children.push(child); return child; },
-    insertAdjacentHTML() {},
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    addEventListener() {},
-  };
-  return node;
-};
 const roles = (reqPay) => [
   { id: 'invoice', label: '发票', quick_action: true, presentation: 'visible', min_count: 1, required: true },
   { id: 'payment_screenshot', label: '付款截图', quick_action: true, presentation: 'visible', min_count: 0, required: reqPay },
@@ -272,7 +269,7 @@ const railEntry = {
   batches: [], tags: [],
 };
 const railCard = entryCard(railEntry);
-const railCardHtml = railCard.children.map((c) => c.innerHTML).join('');
+const railCardHtml = railCard.innerHTML;
 assert.ok(railCardHtml.includes('data-card-action="invoice"'));
 assert.ok(!railCardHtml.includes('data-card-action="paid"'));
 assert.ok(!railCardHtml.includes('data-card-action="pay"'));
@@ -294,7 +291,7 @@ const genEntry = {
   fields: { paid_amount: { current: '88.00', origin: '88.00' } },
   batches: [], tags: [],
 };
-const genActions = entryCard(genEntry).children.map((c) => c.innerHTML).join('');
+const genActions = entryCard(genEntry).innerHTML;
 assert.ok(genActions.includes('data-card-action="invoice"'));
 assert.ok(genActions.includes('data-card-owner="owner"'));
 assert.ok(genActions.includes('张三'));

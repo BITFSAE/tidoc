@@ -17,7 +17,9 @@ from pathlib import Path
 
 WEB_DIR = Path(__file__).resolve().parents[2] / "tidoc" / "web"
 CONTENT_TYPES = {
-    ".html": "text/html; charset=utf-8", ".css": "text/css", ".js": "application/javascript",
+    ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
     ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ttf": "font/ttf",
 }
 # 1×1 透明 GIF：/ready 返回它，图片加载完成后 Chrome 才会触发 load 事件。
@@ -29,6 +31,11 @@ READY_IMAGE = (
 # 页面加载时执行：设主题、跳过首次使用指南、接上 Api，再按 ?dialog= 打开对应界面。
 # 带 sprite 参数时，把指定的几张卡片搬到一个无背景的容器里，按指定高度紧挨着叠放。
 SHIM = """<script>(function () {
+  function reportError(error) {
+    fetch("/scene-error", { method: "POST", body: String(error?.stack || error) });
+  }
+  window.addEventListener("error", function (event) { reportError(event.error || event.message); });
+  window.addEventListener("unhandledrejection", function (event) { reportError(event.reason); });
   var query = new URLSearchParams(location.search);
   try {
     localStorage.setItem("tidoc.themeMode", query.get("theme") || "dark");
@@ -62,6 +69,10 @@ SHIM = """<script>(function () {
       if (value) return done(value);
       setTimeout(poll, 80);
     })();
+  }
+  // 多个场景共用同一份数据，启动时可能已恢复目标批次。再次点击会取消筛选。
+  async function showBatch(id) {
+    if (State.batchFilter !== id) await focusBatch(id);
   }
   function cards() { return [].slice.call(document.querySelectorAll(".entry-card")); }
   // 关掉入场动画和过渡：截图不应停在弹窗淡入、卡片放大的中间状态。
@@ -162,7 +173,7 @@ SHIM = """<script>(function () {
     "hub-batch-settings": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         await HubUI.openBatchSharing(State.currentBatch);
         until(function () { return document.querySelector("#hubBatchAutoSync"); }, settle);
       });
@@ -170,14 +181,14 @@ SHIM = """<script>(function () {
     "hub-shared-batch": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         until(function () { return document.querySelector("[data-hub-batch-mark]"); }, settle);
       });
     },
     "hub-batch-move": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         await addSelectionToBatch(hubShot.entryIds.slice(0, 2));
         until(function () { return document.querySelector('[data-batch-destination]'); }, function () {
           var target = State.batches.find(function (batch) { return batch.name === '12 月报账'; });
@@ -237,7 +248,7 @@ SHIM = """<script>(function () {
     "hub-member-returned": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         await HubUI.syncBatch(State.currentBatch);
         until(function () {
           return !document.querySelector(".hub-batch-bar.is-syncing")
@@ -250,7 +261,7 @@ SHIM = """<script>(function () {
     "hub-admin-review": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         await HubUI.syncBatch(State.currentBatch);
         until(function () {
           return !document.querySelector(".hub-batch-bar.is-syncing")
@@ -263,7 +274,7 @@ SHIM = """<script>(function () {
     "hub-batch-review": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         await HubUI.syncBatch(State.currentBatch);
         until(function () {
           return !document.querySelector(".hub-batch-bar.is-syncing")
@@ -281,7 +292,7 @@ SHIM = """<script>(function () {
     "hub-account-mismatch": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         await HubUI.syncBatch(State.currentBatch);
         until(function () {
           return document.querySelector("#hubBatchBar")?.textContent.includes("审核状态未同步");
@@ -296,7 +307,7 @@ SHIM = """<script>(function () {
     "hub-batch-menu": function () {
       hubReady(async function () {
         await HubUI.refreshState();
-        await focusBatch(hubShot.batchId);
+        await showBatch(hubShot.batchId);
         openBatchMenu(24, 24, State.currentBatch);
         until(function () { return document.querySelector(".entry-context-menu"); }, function (menu) {
           var copy = menu.cloneNode(true);
@@ -369,7 +380,7 @@ SHIM = """<script>(function () {
       until(function () { return cards().length && State.batches.length; }, function () {
         var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
         setEntryGrouping("profile");
-        focusBatch(batch.id).then(function () { settle(); });
+        showBatch(batch.id).then(function () { settle(); });
       });
     },
     "bindle-batch": function () {
@@ -427,7 +438,7 @@ SHIM = """<script>(function () {
         if (!payment) throw new Error('截图场景缺少付款截图');
         await openEntryDetail(id);
         var remove = document.querySelector('[data-del-att="' + payment.id + '"]');
-        await remove.onclick();
+        remove.click();
         until(function () {
           var amount = document.querySelector('input[data-edit="paid_amount"]');
           return amount && Number(amount.value) === 90 && !document.querySelector('[data-del-att="' + payment.id + '"]');
@@ -470,7 +481,7 @@ SHIM = """<script>(function () {
     "batch-reimbursement": function () {
       until(function () { return State.batches.length; }, async function () {
         var batch = State.batches.find(function (item) { return item.name === "9 月第一批"; });
-        await focusBatch(batch.id);
+        await showBatch(batch.id);
         await openBatchReimbursementDialog(State.currentBatch || batch);
         until(function () { return document.getElementById("reimbHistoryDetails"); }, function (details) {
           details.open = true;
@@ -611,7 +622,7 @@ SHIM = """<script>(function () {
     until(function () {
       return State.batches.find(function (batch) { return batch.name === "11 月差旅报账"; });
     }, async function (batch) {
-      await focusBatch(batch.id);
+      await showBatch(batch.id);
       until(function () {
         return State.entries.some(function (entry) { return entry.invoice_type === "railway"; });
       }, function () {
@@ -722,6 +733,7 @@ def make_server(api, sprite_titles, sprite_heights, sprite_width, *, bindle_path
     names = sorted(name for name in dir(api) if not name.startswith("_"))
     update_status = _update_status(__version__, print_version, ocr_version)
     scene_ready = threading.Event()
+    scene_errors: list[str] = []
     shim = SHIM % {
         "names": json.dumps(names),
         "titles": json.dumps(sprite_titles, ensure_ascii=False),
@@ -764,6 +776,10 @@ def make_server(api, sprite_titles, sprite_heights, sprite_width, *, bindle_path
             self._send(200, CONTENT_TYPES.get(path.suffix, "application/octet-stream"), body)
 
         def do_POST(self):
+            if self.path == "/scene-error":
+                message = self.rfile.read(min(4096, int(self.headers.get("Content-Length", 0))))
+                scene_errors.append(message.decode("utf-8", "replace"))
+                return self._send(200, "text/plain", b"ok")
             name = self.path.rsplit("/", 1)[-1]
             if name not in names:
                 return self._send(404, "text/plain", b"")
@@ -786,5 +802,6 @@ def make_server(api, sprite_titles, sprite_heights, sprite_width, *, bindle_path
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     # 同一服务会连续为多张截图提供页面；每次截图前清掉上一次的就绪信号。
     server.scene_ready = scene_ready
+    server.scene_errors = scene_errors
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

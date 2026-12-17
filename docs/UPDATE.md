@@ -120,6 +120,8 @@ Windows 原生打印回归可运行 `python tests/verification_windows_smoke.py`
 
 ## 发布
 
+构建核心前，在仓库根目录运行 `npm --prefix frontend ci` 和 `python -m scripts.build_frontend --typecheck`。使用 Node.js 22，按 `frontend/package-lock.json` 安装依赖。确认 `tidoc/web/dist/tidoc.js` 随入口页面一起进入核心包。更新前端源码或切换分支后重新构建，避免打入旧脚本。
+
 打印组件 `0.1.24` 增加查验单空白尾页筛选能力，通过 `--capabilities` 的 `pdf_features: ["skip_blank_inspection_tails"]` 声明。核心在预检和调用组件前核对能力，旧组件可以照常生成保留全部页面的材料 PDF，启用筛选时需更新组件。打印窗口在组件支持时默认勾选该功能，用户可取消。历史任务仍沿用当时的选择，不改写原记录。本次选择按各材料 PDF 输出分别保存在输出定义中，历史任务重新生成时沿用；无需数据库迁移或新增依赖。用户操作见[打印与 Word](/guide/export#打印与-word)。
 
 查验单可包含用 ICCBased 色彩空间和填充矩形绘制的空备注栏残页，不能只凭存在非白绘制指令判断有内容。筛选按前页备注标签、尾页文字、裁剪后边框位置与粗细共同确认；未知色彩空间、绘制指令或实际正文均保留。回归使用虚构模板，真实附件仅在本机只读验证，不收入仓库或文档截图。
@@ -204,7 +206,7 @@ tidoc/ocr/macos/tidoc-ocr-macos-v<ocr_version>.zip
 
 团队适配资源、迁移和成品核对要求见下节。用户安装的方案、包资源、修订和导出任务位于用户数据目录，核心升级不覆盖这些目录。
 
-核心 `--self-test` 检查前端入口、适配包 Schema、共享 context Schema 和两个内置包是否可加载，并现场生成一个虚构二维码、经 PNG 和 JPEG 往返识别，确认二维码识别库能加载。该检查确认资源能读取，不会执行办公软件界面检查。CI 和发布测试配置运行旧 IPC 转换、新 IPC、内置包、示例和适配 CLI 测试，并安装 `requirements-print.txt`，使打印用例具备真实依赖。真实 Windows / macOS 发布包和办公软件验收需要另行执行并记录。
+核心 `--self-test` 检查前端入口、非空的前端脚本、适配包 Schema、共享 context Schema 和两个内置包是否可加载，并现场生成一个虚构二维码、经 PNG 和 JPEG 往返识别，确认二维码识别库能加载。该检查确认资源能读取，不会执行办公软件界面检查。CI 和发布测试配置运行旧 IPC 转换、新 IPC、内置包、示例和适配 CLI 测试，并安装 `requirements-print.txt`，使打印用例具备真实依赖。真实 Windows / macOS 发布包和办公软件验收需要另行执行并记录。
 
 打印组件 `--self-test` 在临时目录通过正式 IPC v2 实际渲染一份中文／金额 DOCX，以及一份包含样例发票 PDF、图片和编号的材料 PDF。它核对 DOCX 文本及金额和材料 PDF 的两页结果，然后清理临时目录。成功结果包含 `smoke_outputs: ["docx", "pdf_bundle"]`；依赖实际加载或渲染失败时报告 `COMPONENT_SELF_TEST_FAILED`，退出码为 1。能找到依赖模块但无法加载其运行库的情况也会被此流程发现。
 

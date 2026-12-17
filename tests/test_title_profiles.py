@@ -79,9 +79,37 @@ def test_launch_bindle_path_picked_from_argv(monkeypatch, tmp_path):
 
 
 def test_web_api_surface_has_title_profile_methods():
-    source = (Path(__file__).resolve().parents[1] / "tidoc" / "web" / "api.js").read_text("utf-8")
+    import json
+    from tests.frontend_helper import run_node_script
 
-    assert "titleProfiles: () => call('title_profiles')" in source
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+const calls = [];
+const bridge = new Proxy({}, {
+  get: (_, name) => async (...args) => {
+    calls.push([String(name), args]);
+    return { ok: true, data: null };
+  },
+});
+const ctx = createTsSandbox({ window: { pywebview: { api: bridge }, addEventListener() {}, setInterval, clearInterval } });
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'api.ts'));
+(async () => {
+  await ctx.run('Api.titleProfiles()');
+  await ctx.run("Api.updateScheme('s1', 'r1')");
+  await ctx.run("Api.updateScheme('s1', 'r1', { titles: [] })");
+  await ctx.run('Api.takeLaunchFile()');
+  const hasSetTitleProfiles = ctx.run("'setTitleProfiles' in Api");
+  console.log(JSON.stringify({ calls, hasSetTitleProfiles }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    result = run_node_script(script)
+    data = json.loads(result.stdout)
+    assert data["calls"] == [
+        ["title_profiles", []],
+        ["update_scheme", ["s1", "r1", {}]],
+        ["update_scheme", ["s1", "r1", {"titles": []}]],
+        ["take_launch_file", []],
+    ]
     # 抬头随方案一起保存（updateScheme），界面不再单独保存抬头。
-    assert "updateScheme: (id,revision,changes) => call('update_scheme',id,revision,changes||{})" in source
-    assert "takeLaunchFile: () => call('take_launch_file')" in source
+    assert data["hasSetTitleProfiles"] is False

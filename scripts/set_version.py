@@ -29,7 +29,7 @@ def main() -> int:
     index = Path("tidoc/web/index.html")
     text = index.read_text("utf-8")
     text = re.sub(
-        r'([\w-]+\.(?:css|js)\?v=)[^"\']+',
+        r'((?:[\w.-]+/)*[\w-]+\.(?:css|js)\?v=)[^"\']+',
         rf'\g<1>{args.version}',
         text,
     )

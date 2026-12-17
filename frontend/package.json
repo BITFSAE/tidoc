@@ -1,0 +1,26 @@
+{
+  "name": "tidoc-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Tidoc 前端（Vue 3 + TypeScript + Vite）",
+  "scripts": {
+    "dev": "vite build --watch",
+    "build": "vite build",
+    "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.node.json --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vue-tsc": "^3.4.3"
+  }
+}

@@ -6,14 +6,16 @@ import re
 import subprocess
 from pathlib import Path
 
+from tests.frontend_helper import FRONTEND_SRC, WEB_DIR, run_node_script
+
 ROOT = Path(__file__).resolve().parents[1]
-WEB = ROOT / "tidoc" / "web"
+WEB = WEB_DIR
 
 
 def test_ui_primitives_floating_flip_shift_origin_and_busy():
     script = """
-    const fs = require('node:fs');
-    const vm = require('node:vm');
+    const path = require('node:path');
+    const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
 
     const styles = {};
     const floating = {
@@ -32,15 +34,14 @@ def test_ui_primitives_floating_flip_shift_origin_and_busy():
       getBoundingClientRect() { return { width: 200, height: 160 }; },
     };
 
-    const sandbox = {
+    const ctx = createTsSandbox({
       window: { innerWidth: 800, innerHeight: 600 },
-      document: { querySelectorAll: () => [] },
       getComputedStyle: () => ({ zIndex: '55' }),
-    };
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
+    });
+    ctx.sandbox.document.querySelectorAll = () => [];
+    ctx.loadTsFile(path.join(FRONTEND_SRC, 'ui-primitives.ts'));
 
-    const { TidocIcons, TidocUI } = sandbox.window;
+    const { TidocIcons, TidocUI } = ctx.sandbox.window;
     // 1. Normal bottom-start placement
     const r1 = TidocUI.positionFloating(floating, { x: 100, y: 100, width: 120, height: 34 }, {
       placement: 'bottom-start', offset: 6, padding: 8, zIndexBase: 400,
@@ -75,13 +76,7 @@ def test_ui_primitives_floating_flip_shift_origin_and_busy():
       idleSnap,
     }));
     """
-    result = subprocess.run(
-        ["node", "-e", script, str(WEB / "ui-primitives.js")],
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-    )
+    result = run_node_script(script)
     payload = json.loads(result.stdout)
     assert 'viewBox="0 0 24 24"' in payload["iconCheck"]
     assert 'stroke-width="1.75"' in payload["iconCheck"]
@@ -111,4 +106,6 @@ def test_styles_avoid_shorthand_transition_all_and_define_core_tokens():
 
 def test_index_loads_ui_primitives_before_select_and_app():
     html = (WEB / "index.html").read_text("utf-8")
-    assert html.index("ui-primitives.js") < html.index("select.js") < html.index("app.js")
+    assert "dist/tidoc.js" in html
+    main_ts = (FRONTEND_SRC / "main.ts").read_text("utf-8")
+    assert main_ts.index("./ui-primitives") < main_ts.index("./select") < main_ts.index("./app")

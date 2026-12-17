@@ -89,7 +89,7 @@ def test_set_version_updates_frontend_asset_cache_keys(tmp_path):
         '<link href="styles.css?v=0.1.0"><script src="api.js?v=0.1.0"></script>'
         '<script src="schema-form.js?v=0.1.0"></script>'
         '<script src="adapter-ui.js?v=0.1.0"></script>'
-        '<script src="app.js?v=0.1.0"></script>',
+        '<script src="dist/tidoc.js?v=0.1.0"></script>',
         "utf-8",
     )
     script = Path(__file__).resolve().parents[1] / "scripts" / "set_version.py"
@@ -103,7 +103,7 @@ def test_set_version_updates_frontend_asset_cache_keys(tmp_path):
     assert "api.js?v=9.8.7" in updated
     assert "schema-form.js?v=9.8.7" in updated
     assert "adapter-ui.js?v=9.8.7" in updated
-    assert "app.js?v=9.8.7" in updated
+    assert "dist/tidoc.js?v=9.8.7" in updated
     release_info = (tmp_path / "tidoc" / "release_info.py").read_text("utf-8")
     assert "RELEASE_VERSION = '9.8.7'" in release_info
     assert '"修复更新说明。"' in release_info

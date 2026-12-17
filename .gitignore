@@ -38,3 +38,7 @@ docs/.vitepress/cache/
 docs/.vitepress/dist/
 docs/.vitepress/.temp/
 
+# 前端（Vue 3 + TypeScript + Vite）
+frontend/node_modules/
+frontend/.vite/
+tidoc/web/dist/

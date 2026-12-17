@@ -1,56 +1,59 @@
 """Exercise shared-batch controls and the local scheduler in the real frontend."""
 
-import shutil
-import subprocess
-from pathlib import Path
-
 import pytest
 
+from tests.frontend_helper import run_node_script
 from tests.test_selection_performance import run_selection
 
 
 def run_hub(script):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("需要 Node 执行前端源码")
-    source = Path(__file__).resolve().parents[1] / "tidoc/web/hub-ui.js"
     harness = r"""
-const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
 let dialog, refreshed = 0, nextId = 0;
 const timers = new Map(), calls = [], notices = [];
 let settings = {connected: true, server_url: 'http://local.test', user_id: 'member', role: 'member'};
 let links = {}, tick = {batches: {}, generation: 0};
-function el(_tag, _className, html = '') {
-  const children = new Map();
-  return {classList: {toggle() {}, add() {}, remove() {}}, disabled: false, checked: false, value: '', innerHTML: html,
-    textContent: '', appendChild() {}, focus() {}, addEventListener() {},
-    querySelector(selector) {
-      if (!children.has(selector)) children.set(selector, el());
-      return children.get(selector);
-    },
-    querySelectorAll() { return []; },
-  };
+let doc = null;
+
+function el(tag = 'div', className = '', html = '') {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (html != null) node.innerHTML = html;
+  return node;
 }
-const barEl = Object.assign(el(), {
-  className: 'hub-batch-bar hidden',
-});
-const context = vm.createContext({
-  assert, console, el, esc: value => String(value), uiIcon: () => '<svg></svg>',
-  window: {},
-  $: (selector) => (selector === '#hubBatchBar' ? barEl : null), document: {querySelectorAll: () => []},
-  State: {batches: [{id: 'batch', name: '采购'}], profiles: [], batchFilter: 'batch'},
+
+const ctx = createTsSandbox({
+  assert,
   setTimeout(fn) { const id = ++nextId; timers.set(id, fn); return id; },
-  clearTimeout(id) {timers.delete(id);},
-  toast: (message) => notices.push(message), confirm: () => true,
+  clearTimeout(id) { timers.delete(id); },
+  confirm: () => true,
+  esc: (value) => String(value),
+  uiIcon: () => '<svg></svg>',
+  State: {
+    batches: [{id: 'batch', name: '采购'}],
+    profiles: [],
+    batchFilter: 'batch',
+    currentBatch: null,
+    entries: [],
+  },
+  toast: (message) => notices.push(message),
   taskProgress: () => ({close() {}}),
-  refreshEntries: async () => {refreshed++;}, loadBatches: async () => {}, loadProfiles: async () => {},
-  mkBtn: (textContent, _style, onclick) => ({...el(), textContent, onclick}),
-  modal(options) {dialog = {...options, close() {if (this.closed) return; this.closed = true; options.onClose?.();}}; return dialog;},
+  refreshEntries: async () => { refreshed++; },
+  loadBatches: async () => {},
+  loadProfiles: async () => {},
+  fmtMoney: (value) => String(value),
+  isBatchReimbursed: (batch) => batch?.reimbursement_stage === 'reimbursed',
+  isEntryReimbursed: () => false,
+  closeEntryMenu: () => {},
+  showContextMenu: () => {},
   Api: {
     hubSettings: async () => settings,
     hubBatchLinks: async () => ({batches: links}),
-    hubSyncTick: async () => {calls.push('tick'); return tick;},
-    hubSyncBatch: async (id) => {calls.push(['sync', id]);},
+    hubSyncTick: async () => { calls.push('tick'); return tick; },
+    hubSyncBatch: async (id) => { calls.push(['sync', id]); },
     hubStopBatchSync: async (id) => {
       calls.push(['stop', id]);
       const stopped = {space_id: 'nov', state: 'stopped', can_resume: true, message: '已停止同步'};
@@ -72,21 +75,69 @@ const context = vm.createContext({
         },
       };
     },
-    hubDetachOtherSpaceEntries: async (id) => {calls.push(['detach', id]); links.batch.other_space_count = 0;},
-    hubSetBatchAutoSync: async (id, enabled) => {calls.push(['auto', id, enabled]);},
-    hubUnlinkBatch: async (id) => {calls.push(['unlink', id]); links = {};},
+    hubDetachOtherSpaceEntries: async (id) => { calls.push(['detach', id]); links.batch.other_space_count = 0; },
+    hubSetBatchAutoSync: async (id, enabled) => { calls.push(['auto', id, enabled]); },
+    hubUnlinkBatch: async (id) => { calls.push(['unlink', id]); links = {}; },
     hubListSpaces: async () => ({spaces: [{id: 'nov', name: '十一月', status: 'active'}]}),
-    hubLinkBatch: async (...args) => {calls.push(['link', ...args]); return {batch_id: 'batch'};},
+    hubLinkBatch: async (...args) => { calls.push(['link', ...args]); return {batch_id: 'batch'}; },
   },
+}, {
+  html: '<!doctype html><html><body><div id="hubBatchBar" class="hub-batch-bar hidden"></div><div id="modalRoot"></div><div id="toastRoot"></div></body></html>',
 });
-vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
-const run = code => vm.runInContext(code, context);
-const flush = () => new Promise(resolve => setImmediate(resolve));
+
+const context = ctx.sandbox;
+doc = context.document;
+const barEl = doc.querySelector('#hubBatchBar');
+context.el = el;
+context.$ = (selector) => (selector === '#hubBatchBar' ? barEl : doc.querySelector(selector));
+context.mkBtn = (textContent, _style, onclick) => Object.assign(el('button'), {textContent, onclick});
+context.modal = (options) => {
+  const mask = el('div', 'modal-mask');
+  const box = el('div', 'modal');
+  const bodyWrap = el('div', 'modal-body');
+  if (typeof options.body === 'string') {
+    bodyWrap.innerHTML = options.body;
+  } else if (options.body) {
+    bodyWrap.appendChild(options.body);
+  }
+  box.appendChild(bodyWrap);
+  mask.appendChild(box);
+  doc.querySelector('#modalRoot').appendChild(mask);
+  dialog = {
+    ...options,
+    mask,
+    body: bodyWrap,
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      mask.remove();
+      options.onClose?.();
+    },
+  };
+  return dialog;
+};
+
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'hub-ui.ts'));
+const run = (code) => ctx.run(code);
+const flush = async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+  if (context.Vue?.nextTick) await context.Vue.nextTick();
+  await new Promise((resolve) => setImmediate(resolve));
+};
+const setValue = (node, value) => {
+  node.value = value;
+  node.dispatchEvent(new context.Event('input', { bubbles: true }));
+  node.dispatchEvent(new context.Event('change', { bubbles: true }));
+};
+const setChecked = (node, checked) => {
+  if (!!node.checked !== !!checked) node.click();
+};
 (async () => {
 """
-    result = subprocess.run(
-        [node, "-e", harness + script + "\n})().catch(e => {console.error(e); process.exitCode = 1;});", str(source)],
-        capture_output=True, text=True, encoding="utf-8", timeout=15,
+    result = run_node_script(
+        harness + script + "\n})().catch(e => {console.error(e); process.exitCode = 1;});",
+        timeout=15,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
 
@@ -145,6 +196,7 @@ await flush();
 assert.match(dialog.body.innerHTML, /移到「下一批」/);
 assert.match(dialog.body.innerHTML, /需同步目标批次/);
 await dialog.footer[1].onclick();
+await flush();
 assert.equal(dialog.closed, undefined);
 assert.match(dialog.body.querySelector('#hubLeaveWithdrawStatus').textContent, /已撤回 1\/2 条，本地条目尚未移动/);
 await dialog.footer[1].onclick();
@@ -186,23 +238,17 @@ def test_moving_to_shared_destination_syncs_only_after_move_and_honors_opt_out()
 (async () => {
   const calls = [];
   let currentDialog, destinationBody;
-  const options = ['', 'local', 'shared'].map(id => {
-    const node = makeNode(); node.dataset.batchDestination = id; return node;
-  });
-  const nodes = new Map();
-  document.createElement = () => {
-    const body = makeNode();
-    body.querySelectorAll = () => options;
-    body.querySelector = selector => {
-      if (selector === '[data-batch-destination].is-selected') return options.find(o => o.classList.contains('is-selected'));
-      if (!nodes.has(selector)) nodes.set(selector, {...makeNode(), checked: true});
-      return nodes.get(selector);
-    };
-    destinationBody = body;
-    return body;
+  const flush = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (globalThis.Vue?.nextTick) await globalThis.Vue.nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  mkBtn = (text, _style, onclick) => ({...makeNode(), textContent: text, onclick});
-  modal = opts => (currentDialog = {...opts, close() {}});
+  mkBtn = (text, _style, onclick) => Object.assign(makeNode(), {textContent: text, onclick});
+  modal = opts => {
+    currentDialog = {...opts, close() { opts.onClose?.(); }};
+    destinationBody = opts.body;
+    return currentDialog;
+  };
   toast = () => {};
   loadBatches = async () => {};
   refreshEntries = async () => {};
@@ -222,20 +268,27 @@ def test_moving_to_shared_destination_syncs_only_after_move_and_honors_opt_out()
   await addSelectionToBatch(['e1']);
   assert.match(destinationBody.innerHTML, /共享批次/);
   assert.match(destinationBody.innerHTML, /本地批次/);
-  options[2].onclick();
-  assert.equal(nodes.get('#batchDestinationSync').hidden, false);
+  let options = [...destinationBody.querySelectorAll('[data-batch-destination]')];
+  options[2].click();
+  await flush();
+  assert.equal(destinationBody.querySelector('#batchDestinationSync').hidden, false);
   await currentDialog.footer[2].onclick();
   assert.deepEqual(calls, ['withdraw', ['move','e1','shared'], ['sync','shared']]);
   calls.length = 0;
   await addSelectionToBatch(['e2']);
-  options[2].onclick();
-  nodes.get('#batchSyncAfterMove').checked = false;
+  options = [...destinationBody.querySelectorAll('[data-batch-destination]')];
+  options[2].click();
+  await flush();
+  destinationBody.querySelector('#batchSyncAfterMove').click();
+  await flush();
   await currentDialog.footer[2].onclick();
   assert.deepEqual(calls, ['withdraw', ['move','e2','shared']]);
   calls.length = 0;
   HubUI.confirmAndWithdrawBeforeBatchLeave = async () => false;
   await addSelectionToBatch(['e3']);
-  options[2].onclick();
+  options = [...destinationBody.querySelectorAll('[data-batch-destination]')];
+  options[2].click();
+  await flush();
   await currentDialog.footer[2].onclick();
   assert.deepEqual(calls, []);
   // Changing options while the destination check is pending must not start another move.
@@ -243,15 +296,18 @@ def test_moving_to_shared_destination_syncs_only_after_move_and_honors_opt_out()
   HubUI.validateBatchDestination = () => new Promise(resolve => {release = resolve;});
   HubUI.confirmAndWithdrawBeforeBatchLeave = async () => true;
   await addSelectionToBatch(['e4']);
-  options[2].onclick();
+  options = [...destinationBody.querySelectorAll('[data-batch-destination]')];
+  options[2].click();
+  await flush();
   const pending = currentDialog.footer[2].onclick();
   assert.equal(currentDialog.guard(), false);
-  options[1].onclick();
+  options[1].click();
+  await flush();
   await currentDialog.footer[2].onclick();
   assert.deepEqual(calls, []);
   release(true);
   await pending;
-  assert.deepEqual(calls, [['move', 'e4', 'shared']]);
+  assert.deepEqual(calls, [['move', 'e4', 'shared'], ['sync', 'shared']]);
   assert.equal(currentDialog.guard(), true);
 })().catch(error => {console.error(error); process.exitCode = 1;});
 """)
@@ -282,14 +338,16 @@ context.Api.hubLogin = async (...args) => {
 };
 await run('HubUI.openSettings()');
 assert.match(dialog.body.innerHTML, /个人登录码/);
-dialog.body.querySelector('[name="hubJoinMode"]:checked').value = 'login';
-dialog.body.querySelector('#hubServerUrl').value = 'http://local.test';
-dialog.body.querySelector('#hubLoginName').value = '示例成员';
-dialog.body.querySelector('#hubLoginCode').value = 'TD-TEST-CODE';
-dialog.body.querySelector('#hubLoginAutoReceive').checked = false;
-await dialog.body.querySelector('#hubConnectBtn').onclick();
+assert.equal(dialog.body.querySelector('[name="hubJoinMode"]:checked').value, 'login');
+setValue(dialog.body.querySelector('#hubServerUrl'), 'http://local.test');
+setValue(dialog.body.querySelector('#hubLoginName'), '示例成员');
+setValue(dialog.body.querySelector('#hubLoginCode'), 'TD-TEST-CODE');
+setChecked(dialog.body.querySelector('#hubLoginAutoReceive'), false);
+dialog.body.querySelector('#hubConnectBtn').click();
+await flush();
 assert.deepEqual(calls[0], ['login', 'http://local.test', '示例成员', 'TD-TEST-CODE', false]);
-assert.equal(dialog.body.querySelector('#hubLoginCode').value, '');
+assert.equal(dialog.body.querySelector('#hubLoginCode'), null);
+assert.doesNotMatch(dialog.body.innerHTML, /TD-TEST-CODE/);
 assert.match(dialog.body.innerHTML, /自动接收我的新共享批次/);
 assert.equal(refreshed, 1);
 assert.equal(notices.some(message => /不正确|失败/.test(message)), false);
@@ -308,18 +366,18 @@ context.Api.hubInitializeMembers = async (apply, choices) => {
 await run('HubUI.openMemberSetup()');
 assert.match(dialog.body.innerHTML, /有同名账号，请选择/);
 assert.match(dialog.body.innerHTML, /查看、补材料和接收审核意见/);
-let choice = '';
-dialog.body.querySelectorAll = () => [{dataset: {memberProfile: 'profile'}, get value() {return choice;}}];
 await dialog.footer[1].onclick();
 assert.equal(calls.filter(item => item[0] === 'initialize').length, 1);
 assert.match(notices[0], /同名账号/);
-choice = 'existing';
+setValue(dialog.body.querySelector('[data-member-profile="profile"]'), 'existing');
+await flush();
 await dialog.footer[1].onclick();
 const apply = calls.find(item => item[0] === 'initialize' && item[1]);
 assert.equal(apply[2].profile, 'existing');
 assert.equal(dialog.title, '报账人账号已分配');
 context.Api.hubExportMemberAccounts = async () => ({path: '/fictional/member-accounts.xlsx', count: 1, missing_codes: 0});
 await dialog.footer[1].onclick();
+await flush();
 assert.equal(dialog.title, '账号表格已导出');
 assert.match(dialog.body.innerHTML, /表格含个人登录码/);
 """)
@@ -332,8 +390,8 @@ await run('HubUI.refreshState()');
 await run("HubUI.openBatchSharing({id:'batch',name:'采购'})");
 assert.equal(dialog.title, '共享设置');
 const toggle = dialog.body.querySelector('#hubBatchAutoSync');
-toggle.checked = true;
-await toggle.onchange();
+setChecked(toggle, true);
+await flush();
 assert.deepEqual(calls[0], ['auto', 'batch', true]);
 assert.match(dialog.body.querySelector('[role="status"]').textContent, /已开启/);
 await dialog.footer[0].onclick();
@@ -350,8 +408,8 @@ context.Api.hubSetBatchAutoSync = async () => {throw new Error('保存失败');}
 await run('HubUI.refreshState()');
 await run("HubUI.openBatchSharing({id:'batch',name:'采购'})");
 const toggle = dialog.body.querySelector('#hubBatchAutoSync');
-toggle.checked = true;
-await toggle.onchange();
+setChecked(toggle, true);
+await flush();
 assert.equal(toggle.checked, false);
 assert.equal(toggle.disabled, false);
 assert.deepEqual(notices, ['保存失败']);
@@ -385,25 +443,22 @@ globalThis.HubUI = {
   openBatchSharing: batch => {sharedBatch = batch.id;},
   syncBatch: batch => {syncedBatch = batch.id;}, openBatchChanges() {},
 };
-document.createElement = () => ({innerHTML:'', children: [],
-  appendChild(node) {this.children.push(node);}, setAttribute() {},
-});
 showContextMenu = node => {menu = node;};
 closeEntryMenu = () => {};
 State.selected = new Set(['unrelated']);
 State.entries = [{id:'filtered-visible'}];
 (async () => {
   openBatchMenu(0, 0, {id:'clicked', name:'采购'});
-  await menu.children.find(node => node.innerHTML.includes('共享此批次')).onclick();
+  await [...menu.children].find(node => node.innerHTML.includes('共享此批次')).onclick();
   assert.equal(sharedBatch, 'clicked');
   assert.deepEqual([...State.selected], ['unrelated']);
   shared = {space_id:'nov'};
   openBatchMenu(0, 0, {id:'clicked', name:'采购'});
-  await menu.children.find(node => node.innerHTML.includes('立即同步')).onclick();
+  await [...menu.children].find(node => node.innerHTML.includes('立即同步')).onclick();
   assert.equal(syncedBatch, 'clicked');
   connected = false;
   openBatchMenu(0, 0, {id:'clicked', name:'采购'});
-  assert.equal(menu.children.some(node => /共享|同步/.test(node.innerHTML)), false);
+  assert.equal([...menu.children].some(node => /共享|同步/.test(node.innerHTML)), false);
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)
 
@@ -423,7 +478,8 @@ await run("HubUI.openBatchChanges({id:'batch',name:'采购'})");
 assert.equal(dialog.title, '共享设置');
 assert.match(dialog.body.innerHTML, /十一月/);
 const detachBtn = dialog.body.querySelector('#hubDetachOtherSpaceBtn');
-await detachBtn.onclick();
+detachBtn.click();
+await flush();
 assert.deepEqual(calls[0], ['detach', 'batch']);
 assert.deepEqual(calls[1], ['sync', 'batch']);
 assert.equal(dialog.closed, true);
@@ -439,11 +495,13 @@ links = {
   },
 };
 await run('HubUI.refreshState()');
+await flush();
 assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /待核对 2/);
 assert.match(barEl.innerHTML, /2 条未上传（锁定或冲突）/);
 assert.match(barEl.innerHTML, /查看明细 \(2\)/);
 
 await run("HubUI.openBatchReport({id:'batch',name:'采购'})");
+await flush();
 assert.ok(calls.some(c => Array.isArray(c) && c[0] === 'report' && c[1] === 'batch'));
 assert.match(barEl.innerHTML, /条目已被审核锁定/);
 assert.match(barEl.innerHTML, /北理工/);
@@ -453,10 +511,12 @@ links.batch = {
   can_stop: true, message: '正在上传第 1 / 3 条',
 };
 await run('HubUI.refreshState()');
+await flush();
 assert.match(run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})"), /同步中/);
 assert.match(barEl.innerHTML, /正在上传第 1 \/ 3 条/);
 assert.match(barEl.innerHTML, /停止/);
 await run("HubUI.stopBatchSync({id:'batch'})");
+await flush();
 assert.ok(calls.some(c => Array.isArray(c) && c[0] === 'stop' && c[1] === 'batch'));
 assert.match(barEl.innerHTML, /继续同步/);
 
@@ -466,7 +526,9 @@ run(`globalThis.__reportErrCalls = 0; Api.hubBatchSyncReport = async () => {
 }`);
 links.batch = { space_id: 'nov', space_name: '采购', auto_sync: true, state: 'synced', message: '已是最新', last_sync: '2026-11-28T16:00:00Z' };
 await run("HubUI.refreshState()");
+await flush();
 await run("HubUI.openBatchReport({id:'batch',name:'采购'})");
+await flush();
 assert.equal(run("globalThis.__reportErrCalls"), 1, '失败后不应无限重拉同步明细');
 assert.match(barEl.innerHTML, /网络忙，请重试/);
 assert.match(barEl.innerHTML, /重试/);
@@ -480,15 +542,6 @@ links = { batch: { space_id: 'nov', space_name: '十一月', auto_sync: false } 
 await run('HubUI.refreshState()');
 const unbatched = { id: 'e-local', seller: '商店', batches: [], hub: null };
 assert.equal(run(`HubUI.detailBannerHtml(${JSON.stringify(unbatched)})`), '');
-run(`globalThis.document.createElement = () => {
-  const attrs = new Map();
-  return {
-    type: '', className: '', innerHTML: '', dataset: {},
-    setAttribute(k, v) { attrs.set(k, v); },
-    getAttribute(k) { return attrs.get(k) ?? null; },
-    onclick: null,
-  };
-}`);
 // Entry outside any shared batch gets no single-entry upload icon.
 assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(unbatched)}, () => {})`), null);
 
@@ -514,11 +567,10 @@ links = {
   },
 };
 await run('HubUI.refreshState()');
+await flush();
 assert.match(barEl.innerHTML, /共享进度需升级服务端/);
 
 // 1. openRosterSync blocks unresolved conflicts and applies explicit choices.
-const selA = Object.assign(el(), {dataset: {rosterUser: 'u1'}, value: ''});
-const selB = Object.assign(el(), {dataset: {rosterUser: 'u2'}, value: 'create'});
 context.Api.hubPreviewRosterSync = async () => ({
   preview_id: 'pv-1',
   local_profiles: [{id: 'p1', name: '王伟', reviewer: '甲'}],
@@ -531,29 +583,19 @@ context.Api.hubApplyRosterSync = async (choices, pid) => {
   calls.push(['rosterApply', choices, pid]);
   return {created: 1, updated: 0, bound: 1, unbound: 0};
 };
-const origModal = context.modal;
-context.modal = (opts) => {
-  opts.body.querySelectorAll = (sel) => {
-    if (sel === '[data-roster-user]') return [selA, selB];
-    if (sel === '[data-member-profile]') return context.__mpSels || [];
-    return [];
-  };
-  return origModal(opts);
-};
 await run('HubUI.openRosterSync()');
 assert.match(dialog.body.innerHTML, /映射冲突/);
 await dialog.footer[1].onclick();
 assert.equal(calls.some(c => c[0] === 'rosterApply'), false);
 assert.match(notices.at(-1), /请先处理/);
 
-selA.value = 'bind:p1';
+setValue(dialog.body.querySelector('[data-roster-user="u1"]'), 'bind:p1');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['rosterApply', {u1: 'bind:p1', u2: 'create'}, 'pv-1']));
 assert.equal(dialog.closed, true);
 
 // 2. openMemberSetup shows conflict hint and unbind option for already-bound profiles.
-const mpSel = Object.assign(el(), {dataset: {memberProfile: 'p1'}, value: ''});
-context.__mpSels = [mpSel];
 context.Api.hubInitializeMembers = async (apply, choices) => {
   if (!apply) {
     return {
@@ -570,7 +612,8 @@ context.Api.hubInitializeMembers = async (apply, choices) => {
 await run('HubUI.openMemberSetup()');
 assert.match(dialog.body.innerHTML, /hub-conflict-hint/);
 assert.match(dialog.body.innerHTML, /value="unbind"/);
-mpSel.value = 'unbind';
+setValue(dialog.body.querySelector('[data-member-profile="p1"]'), 'unbind');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['initMembers', {p1: 'unbind'}]));
 
@@ -582,13 +625,12 @@ context.Api.hubUpdateUser = async (uid, fields) => {
 run(`HubUI.openEditUserDialog({id: 'u2', name: '赵敏', reviewer: '队长', role: 'member'})`);
 const roleSel = dialog.body.querySelector('#hubEditUserRole');
 const warnEl = dialog.body.querySelector('#hubRoleChangeWarn');
-const toggleCalls = [];
-warnEl.classList = {toggle(name, force) { toggleCalls.push([name, force]); }};
-roleSel.value = 'admin';
-roleSel.onchange();
-assert.deepEqual(toggleCalls.at(-1), ['hidden', true]);
-dialog.body.querySelector('#hubEditUserName').value = '赵敏改';
-dialog.body.querySelector('#hubEditUserReviewer').value = '新队长';
+setValue(roleSel, 'admin');
+await flush();
+assert.equal(warnEl.classList.contains('hidden'), true);
+setValue(dialog.body.querySelector('#hubEditUserName'), '赵敏改');
+setValue(dialog.body.querySelector('#hubEditUserReviewer'), '新队长');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['updateUser', 'u2', {name: '赵敏改', reviewer: '新队长', role: 'admin'}]));
 assert.match(notices.at(-1), /已保存「赵敏改」/);
@@ -596,12 +638,11 @@ assert.match(notices.at(-1), /已保存「赵敏改」/);
 run(`HubUI.openEditUserDialog({id: 'u3', name: '张无忌', reviewer: '', role: 'admin'})`);
 const demoteSel = dialog.body.querySelector('#hubEditUserRole');
 const demoteWarn = dialog.body.querySelector('#hubRoleChangeWarn');
-const demoteToggles = [];
-demoteWarn.classList = {toggle(name, force) { demoteToggles.push([name, force]); }};
-demoteSel.value = 'member';
-demoteSel.onchange();
-assert.deepEqual(demoteToggles.at(-1), ['hidden', false]);
-dialog.body.querySelector('#hubEditUserName').value = '张无忌';
+setValue(demoteSel, 'member');
+await flush();
+assert.equal(demoteWarn.classList.contains('hidden'), false);
+setValue(dialog.body.querySelector('#hubEditUserName'), '张无忌');
+await flush();
 await dialog.footer[1].onclick();
 assert.match(notices.at(-1), /撤销原登录码与会话/);
 
@@ -633,11 +674,12 @@ links = {
   },
 };
 await run('HubUI.refreshState()');
+await flush();
 const indicator = run("HubUI.batchIndicatorHtml({id:'batch',name:'采购'})");
 assert.doesNotMatch(indicator, /<span>.*待修改|<span>.*待复核/);
 assert.match(indicator, /title="[^"]*待修改 2 · 待复核 3/);
-assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 2</);
-assert.match(barEl.innerHTML, /data-hub-updated[^>]*>待复核 3</);
+assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>\s*待修改 2\s*</);
+assert.match(barEl.innerHTML, /data-hub-updated[^>]*>\s*待复核 3\s*</);
 assert.doesNotMatch(barEl.innerHTML, /hub-batch-bar-meta[^<]*(待修改|待复核)/);
 assert.match(barEl.innerHTML, /待审核 1/);
 assert.match(barEl.innerHTML, /已审核 4/);
@@ -648,29 +690,28 @@ context.setHubReviewFilter = (val) => {
   calls.push(['setHubFilter', val]);
   activeFilter = val;
 };
+const filterSelectEl = el('select');
+Object.defineProperty(filterSelectEl, 'value', {
+  configurable: true,
+  get() { return activeFilter; },
+  set(v) { activeFilter = v; },
+});
 context.$ = (selector) => {
   if (selector === '#hubBatchBar') return barEl;
-  if (selector === '#filterHubReview') return {value: activeFilter};
-  return null;
-};
-let updatedClick = null;
-const origQsa = barEl.querySelector.bind(barEl);
-barEl.querySelector = (sel) => {
-  const node = origQsa(sel);
-  if (sel === '[data-hub-updated]') {
-    return {addEventListener(_ev, fn) { updatedClick = fn; }};
-  }
-  return node;
+  if (selector === '#filterHubReview') return filterSelectEl;
+  return doc.querySelector(selector);
 };
 links.batch = { ...links.batch, updated_count: 3 };
 barEl.dataset.renderKey = '';
 await run('HubUI.renderBatchBar()');
-updatedClick();
+await flush();
+barEl.querySelector('[data-hub-updated]').click();
 assert.deepEqual(calls.at(-1), ['setHubFilter', 'updated']);
 barEl.dataset.renderKey = '';
 await run('HubUI.renderBatchBar()');
-assert.match(barEl.innerHTML, /data-hub-updated aria-pressed="true"[^>]*>待复核 3</);
-updatedClick();
+await flush();
+assert.match(barEl.innerHTML, /data-hub-updated(?:="")?\s+aria-pressed="true"[^>]*>\s*待复核 3\s*</);
+barEl.querySelector('[data-hub-updated]').click();
 assert.deepEqual(calls.at(-1), ['setHubFilter', '']);
 
 // When State.hubScopeEntries is populated for the active batch, sync bar counts follow the filtered scope.
@@ -683,16 +724,15 @@ context.State.hubScopeEntries = [
 ];
 barEl.dataset.renderKey = '';
 await run('HubUI.renderBatchBar()');
+await flush();
 assert.match(barEl.innerHTML, /待审核 1/);
 assert.match(barEl.innerHTML, /已审核 1/);
-assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 1</);
+assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>\s*待修改 1\s*</);
 assert.doesNotMatch(barEl.innerHTML, /data-hub-updated/);
 context.State.hubScopeBatchId = '';
 context.State.hubScopeEntries = null;
 
 // openReviewDialog handles review_unconfirmed with same submissionId and avoids double refresh.
-const origModal = context.modal;
-context.modal = (opts) => origModal(opts);
 let reviewAttempts = 0;
 const seenSubIds = [];
 context.Api.hubReviewEntry = async (_eid, _st, _note, _push, subId) => {
@@ -709,16 +749,19 @@ context.__onDoneCalls = 0;
 await run(`HubUI.openReviewDialog({id:'e1', hub:{remote_entry_id:'r1', server_url:'http://local.test', review_state:'updated', review_note:''}}, {onDone: async () => { globalThis.__onDoneCalls++; }})`);
 assert.match(dialog.body.innerHTML, /审核通过并锁定/);
 // Selecting needs_fix without reason is blocked before hitting API.
-dialog.body.querySelector('#hubReviewState').value = 'needs_fix';
-dialog.body.querySelector('#hubReviewNote').value = '   ';
+setValue(dialog.body.querySelector('#hubReviewState'), 'needs_fix');
+setValue(dialog.body.querySelector('#hubReviewNote'), '   ');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(reviewAttempts, 0);
 assert.match(notices.at(-1), /退回原因/);
 // Selecting locked submits and handles review_unconfirmed with same submissionId.
-dialog.body.querySelector('#hubReviewState').value = 'locked';
-dialog.body.querySelector('#hubReviewNote').value = '';
+setValue(dialog.body.querySelector('#hubReviewState'), 'locked');
+setValue(dialog.body.querySelector('#hubReviewNote'), '');
+await flush();
 const statusEl = dialog.body.querySelector('#hubReviewStatusMsg');
 await dialog.footer[1].onclick();
+await flush();
 assert.notEqual(dialog.closed, true);
 assert.equal(dialog.footer[1].textContent, '重试确认');
 assert.match(statusEl.textContent, /未确认/);
@@ -811,21 +854,15 @@ assert.equal(currentFilters().hub_review_state, undefined);
 def test_quick_single_review_return_revert_and_member_isolation():
     run_hub(r"""
 // 1. Member sees no admin review actions and batch review button stays hidden.
-const approveBtnEl = Object.assign(el(), {
-  hidden: true,
-  classList: {
-    toggle(cls, force) { if (cls === 'hidden') approveBtnEl.hidden = !!force; },
-    add() {}, remove() {},
-  },
-});
+const approveBtnEl = el('button', 'hidden');
 context.$ = (selector) => {
   if (selector === '#hubBatchBar') return barEl;
   if (selector === '#batchHubReviewBtn') return approveBtnEl;
-  return null;
+  return doc.querySelector(selector);
 };
 settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', role: 'member'};
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.hidden, true);
+assert.equal(approveBtnEl.classList.contains('hidden'), true);
 const subEntry = {id: 'e1', seller: '商店A', hub: {remote_entry_id: 'r1', server_url: 'http://local.test', review_state: 'submitted', review_note: '旧意见'}};
 assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(subEntry)})`), false);
 assert.equal(run(`HubUI.canQuickReturn(${JSON.stringify(subEntry)})`), false);
@@ -836,19 +873,19 @@ settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', r
 // 本地批次未关联共享区时批量审核按钮同样隐藏。
 links = {};
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.hidden, true);
+assert.equal(approveBtnEl.classList.contains('hidden'), true);
 // 切到共享批次后恢复显示。
 links = {batch: {space_id: 'nov', space_name: '十一月'}};
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.hidden, false);
+assert.equal(approveBtnEl.classList.contains('hidden'), false);
 // 「未进批次」看板没有可审核的共享条目，隐藏按钮。
 context.State.batchFilter = 'unbatched';
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.hidden, true);
+assert.equal(approveBtnEl.classList.contains('hidden'), true);
 // 回到共享批次继续核对单条快捷审核条件。
 context.State.batchFilter = 'batch';
 await run('HubUI.refreshState()');
-assert.equal(approveBtnEl.hidden, false);
+assert.equal(approveBtnEl.classList.contains('hidden'), false);
 const lockedEntry = {id: 'e2', seller: '商店B', hub: {remote_entry_id: 'r2', server_url: 'http://local.test', review_state: 'locked'}};
 const withdrawnEntry = {id: 'e3', seller: '商店C', hub: {remote_entry_id: 'r3', server_url: 'http://local.test', review_state: 'withdrawn'}};
 const otherServerEntry = {id: 'e4', seller: '商店D', hub: {remote_entry_id: 'r4', server_url: 'http://other.test', review_state: 'submitted'}};
@@ -901,10 +938,12 @@ const entryWithChecks = {
 };
 await run(`HubUI.openReturnDialog(${JSON.stringify(entryWithChecks)})`);
 assert.equal(dialog.title, '退回修改');
-dialog.body.querySelector('#hubReturnNote').value = '  ';
+setValue(dialog.body.querySelector('#hubReturnNote'), '  ');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(reviewCalls.filter(c => c.eid === 'e5').length, 0);
-dialog.body.querySelector('#hubReturnNote').value = '付款截图模糊，请重拍';
+setValue(dialog.body.querySelector('#hubReturnNote'), '付款截图模糊，请重拍');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(reviewCalls.at(-1).eid, 'e5');
 assert.equal(reviewCalls.at(-1).st, 'needs_fix');
@@ -929,19 +968,6 @@ const entries = [
 // e3 is outside current filtered State.entries to verify hidden-selected resolution.
 context.State.entries = entries.filter(e => e.id !== 'e3');
 context.Api.getEntry = async (id) => entries.find(e => e.id === id) || null;
-
-// Support radio mode inputs in lightweight DOM harness.
-const origModal = context.modal;
-let radioNodes = [];
-context.modal = (opts) => {
-  radioNodes = [
-    {value: 'locked', checked: true, disabled: false, onchange: null},
-    {value: 'needs_fix', checked: false, disabled: false, onchange: null},
-    {value: 'submitted', checked: false, disabled: false, onchange: null},
-  ];
-  opts.body.querySelectorAll = (sel) => (sel === '[name="hubBatchReviewAction"]' ? radioNodes : []);
-  return origModal(opts);
-};
 
 // 1. Batch approve: partial success + conflict + review_unconfirmed, single refresh, retry only non-ok with reused submissionId.
 const seen = [];
@@ -972,6 +998,7 @@ assert.equal(dialog.footer[1].textContent, '通过 3 条');
 
 // First round: e1 ok, e2 unconfirmed, e3 conflict; single refresh at end.
 await dialog.footer[1].onclick();
+await flush();
 assert.equal(refreshed, 1, '批量审核结束后应只全表刷新一次');
 assert.notEqual(dialog.closed, true);
 assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /未确认/);
@@ -1000,10 +1027,12 @@ context.Api.hubReviewEntry = async (eid, st, note, _push, subId) => {
 };
 await run("HubUI.openBatchReviewDialog(['e1','e4','e5'], {initialAction: 'needs_fix'})");
 assert.equal(dialog.footer[1].textContent, '退回 1 条');
-dialog.body.querySelector('#hubBatchReturnNote').value = '  ';
+setValue(dialog.body.querySelector('#hubBatchReturnNote'), '  ');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(seen.length, 0, '批量退回缺少原因时不应调用 API');
-dialog.body.querySelector('#hubBatchReturnNote').value = '请补充付款截图';
+setValue(dialog.body.querySelector('#hubBatchReturnNote'), '请补充付款截图');
+await flush();
 await dialog.footer[1].onclick();
 assert.equal(dialog.closed, true);
 assert.equal(seen.length, 1);
@@ -1039,6 +1068,7 @@ assert.equal(dispatched.length, 3, '最多 3 并发');
 dialog.footer[0].onclick(); // click 停止
 while (resolvers.length) resolvers.shift()();
 await runPromise;
+await flush();
 assert.equal(dispatched.length, 3, '停止后未开始的条目不应再发送');
 assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /已停止/);
 assert.match(dialog.footer[1].textContent, /继续通过（2 条）/);
@@ -1056,6 +1086,7 @@ settings = {connected: false};
 await run('HubUI.refreshState()');
 while (switchResolvers.length) switchResolvers.shift()();
 await pSwitch;
+await flush();
 assert.equal(refreshed, 0, '切号/断开后旧批量结果不应刷新新界面');
 assert.match(dialog.body.querySelector('#hubBatchApproveStatus').textContent, /已变更|已停止/);
 """)
@@ -1151,8 +1182,9 @@ context.State.hubScopeEntries = [
 ];
 barEl.dataset.renderKey = '';
 await run('HubUI.renderBatchBar()');
-assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>待修改 1</);
-assert.match(barEl.innerHTML, /data-hub-updated[^>]*>待复核 1</);
+await flush();
+assert.match(barEl.innerHTML, /data-hub-needs-fix[^>]*>\s*待修改 1\s*</);
+assert.match(barEl.innerHTML, /data-hub-updated[^>]*>\s*待复核 1\s*</);
 
 // Direct push from detail banner uploads directly to entry.hub.space_id without opening space picker.
 let modalOpened = 0;
@@ -1171,7 +1203,8 @@ context.__linkedEntry = {
   id: 'e1',
   hub: {remote_entry_id: 'r1', server_url: 'http://local.test', space_id: 'nov', space_name: '十一月', review_state: 'needs_fix'},
 };
-context.__pushBtn = Object.assign(el(), {textContent: '上传更新', disabled: false});
+context.__pushBtn = Object.assign(el('button'), {textContent: '上传更新', disabled: false});
+doc.body.appendChild(context.__pushBtn);
 context.__onDoneCount = 0;
 const ok = await run("HubUI.pushEntryUpdate(__linkedEntry, { button: __pushBtn, onDone: async () => { __onDoneCount++; } })");
 assert.equal(ok, true);
@@ -1214,22 +1247,11 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
 (async () => {
   window.TidocIcons = { icon: (name) => `<svg data-icon="${name}"></svg>` };
   let destinationBody;
-  document.createElement = () => {
-    const body = Object.assign(makeNode(), {
-      innerHTML: '',
-      style: {},
-      children: [],
-      append(...items) { items.forEach((c) => { if (c && typeof c === 'object') this.children.push(c); }); },
-      appendChild(child) { this.children.push(child); return child; },
-      insertAdjacentHTML() {},
-      querySelectorAll: () => [],
-      querySelector: () => makeNode(),
-    });
-    destinationBody = body;
-    return body;
+  mkBtn = (text, _style, onclick) => Object.assign(makeNode(), {textContent: text, onclick});
+  modal = (opts) => {
+    destinationBody = opts.body;
+    return {close() { opts.onClose?.(); }};
   };
-  mkBtn = (text, _style, onclick) => ({...makeNode(), textContent: text, onclick});
-  modal = () => ({close() {}});
   loadBatches = async () => {};
   State.batches = [
     {id: 'local', name: '本地待办', stats: {count: 2}},
@@ -1252,13 +1274,21 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
   };
 
   await addSelectionToBatch(['e1']);
-  assert.match(destinationBody.innerHTML, /<b>团队待办<\/b><span class="batch-shared-mark"><svg data-icon="cloud"><\/svg><\/span>/);
-  assert.match(destinationBody.innerHTML, /<b>本地待办<\/b><\/span>/);
+  assert.match(
+    destinationBody.querySelector('[data-batch-destination="shared"] .batch-destination-title').innerHTML,
+    /<b>团队待办<\/b>.*<span class="batch-shared-mark"><svg data-icon="cloud"><\/svg><\/span>/,
+  );
+  const localTitle = destinationBody.querySelector('[data-batch-destination="local"] .batch-destination-title');
+  assert.match(localTitle.innerHTML, /<b>本地待办<\/b>/);
+  assert.equal(localTitle.querySelector('.batch-shared-mark'), null);
 
   // Fallback cloud mark when HubUI.batchIndicatorHtml is unavailable (e.g., offline cache).
   HubUI.batchIndicatorHtml = () => '';
   await addSelectionToBatch(['e1']);
-  assert.match(destinationBody.innerHTML, /<b>团队待办<\/b><span class="batch-shared-mark"[^>]*><svg data-icon="cloud"><\/svg><\/span>/);
+  assert.match(
+    destinationBody.querySelector('[data-batch-destination="shared"] .batch-destination-title').innerHTML,
+    /<b>团队待办<\/b>.*<span class="batch-shared-mark"[^>]*><svg data-icon="cloud"><\/svg><\/span>/,
+  );
 
   // Card batch badge distinguishes shared batches with a cloud icon via State.batches lookup.
   State.batchFilter = '';
@@ -1267,16 +1297,16 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
     total: 100,
     batches: [{id: 'shared', name: '团队待办'}, {id: 'local', name: '本地待办'}],
   });
-  const cardHtml = sharedCard.children.map((c) => c.innerHTML).join('');
-  assert.match(cardHtml, /class="badge batch badge-action is-shared"[^>]*data-tooltip="共享批次：团队待办"><svg data-icon="cloud"><\/svg><span class="badge-batch-name">团队待办<\/span>/);
-  assert.match(cardHtml, /class="badge batch badge-action"[^>]*data-tooltip="报账批次：本地待办"><span class="badge-batch-name">本地待办<\/span>/);
+  const cardHtml = [...sharedCard.children].map((c) => c.innerHTML).join('');
+  assert.match(cardHtml, /class="badge batch badge-action is-shared"[^>]*data-tooltip="共享批次：团队待办"[^>]*><svg data-icon="cloud"><\/svg>(?:<!--v-if-->)?<span class="badge-batch-name">团队待办<\/span>/);
+  assert.match(cardHtml, /class="badge batch badge-action"[^>]*data-tooltip="报账批次：本地待办"[^>]*>(?:<!--v-if-->)*<span class="badge-batch-name">本地待办<\/span>/);
 
   // Entry context menu uses cloudUpload for sharing upload so it stays distinct from cloud OCR.
   let menuNode;
   showContextMenu = (menu) => { menuNode = menu; };
   State.ocrStatus = {available: true};
   openEntryMenu(0, 0, {id: 'e_shared', batches: [{id: 'shared', name: '团队待办'}]});
-  const menuHtml = menuNode.children.map((c) => c.innerHTML).join('');
+  const menuHtml = [...menuNode.children].map((c) => c.innerHTML).join('');
   assert.match(menuHtml, /<svg data-icon="cloud"><\/svg><span>云识别<\/span>/);
   assert.match(menuHtml, /<svg data-icon="cloudUpload"><\/svg><span>上传到当前共享区<\/span>/);
 })().catch(error => {console.error(error); process.exitCode = 1;});

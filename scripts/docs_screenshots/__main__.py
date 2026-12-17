@@ -272,7 +272,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--chrome", help="Chrome 或 Edge 可执行文件路径")
     parser.add_argument("--only", nargs="+", choices=[shot.name for shot in SHOTS + HUB_SHOTS + INSPECT_SHOTS], help="只生成指定的图")
     parser.add_argument("--no-og", action="store_true", help="不重新生成 docs/public/og-image.png")
+    parser.add_argument("--skip-frontend-build", action="store_true", help="跳过构建 frontend/ 到 tidoc/web/dist/")
     args = parser.parse_args(argv)
+    if not args.skip_frontend_build and (ROOT_DIR / "frontend" / "src" / "main.ts").is_file():
+        sys.path.insert(0, str(ROOT_DIR))
+        from scripts.build_frontend import build_frontend
+
+        print("构建前端资源…")
+        build_frontend()
     chrome = find_chrome(args.chrome)
     all_shots = SHOTS + HUB_SHOTS + INSPECT_SHOTS
     shots = [shot for shot in all_shots if shot.name in args.only] if args.only else SHOTS + [
@@ -337,8 +344,11 @@ def main(argv: list[str] | None = None) -> None:
                     for attempt in range(3):
                         raw = temp / f"{shot.name}-{attempt}.png"
                         target_server.scene_ready.clear()
+                        target_server.scene_errors.clear()
                         capture(chrome, url, shot, raw, browser_env, temp / f"chrome-{shot.name}-{attempt}")
                         try:
+                            if target_server.scene_errors:
+                                raise CaptureRace(target_server.scene_errors[0])
                             width, height = save(raw, final, shot)
                         except CaptureRace as error:
                             if attempt == 2:

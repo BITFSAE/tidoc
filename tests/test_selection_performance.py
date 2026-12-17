@@ -1,54 +1,62 @@
 """Selection behavior and work bounds, using the real frontend in Node."""
 
-import shutil
-import subprocess
-from pathlib import Path
-
-import pytest
+from tests.frontend_helper import FRONTEND_SRC, run_node_script
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "tidoc/web/app.js"
+SOURCE = FRONTEND_SRC / "app.ts"
 
 
 def run_selection(script, *, railway=False, prelude=""):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("需要 Node 执行前端源码")
     harness = r"""
-const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
+const path = require('node:path'), assert = require('node:assert/strict');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
 let selectionReads = 0;
+let origCreateElement = null;
 function makeNode(id = '') {
-  const classes = new Set(), attrs = new Map();
-  const node = {dataset: {entryId: id}, textContent: '', disabled: false, tabIndex: -1,
-    classList: {
-      contains(name) { if (name === 'selected') selectionReads++; return classes.has(name); },
-      toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
-      add(name) { classes.add(name); },
-      remove(name) { classes.delete(name); },
+  const node = origCreateElement('div');
+  node.dataset.entryId = id;
+  node.disabled = false;
+  node.tabIndex = -1;
+  const origContains = node.classList.contains.bind(node.classList);
+  Object.defineProperty(node.classList, 'contains', {
+    configurable: true,
+    value(name) {
+      if (name === 'selected') selectionReads++;
+      return origContains(name);
     },
-    setAttribute(name, value) { attrs.set(name, value); },
-    getAttribute(name) { return attrs.get(name) ?? null; },
-    addEventListener() {},
-    querySelector() { return this.label ??= makeNode(); },
-    querySelectorAll() { return []; },
+  });
+  const origNodeQS = node.querySelector.bind(node);
+  node.querySelector = (sel) => {
+    try {
+      const found = origNodeQS(sel);
+      if (found) return found;
+    } catch {}
+    return (node.label ??= makeNode());
   };
   return node;
 }
+const ctx = createTsSandbox({
+  assert,
+  makeNode,
+  resetReads: () => { selectionReads = 0; },
+  readCount: () => selectionReads,
+}, { prelude: process.argv[4] || '' });
+const doc = ctx.sandbox.document;
+origCreateElement = doc.createElement.bind(doc);
 const controls = new Map();
-const document = {documentElement: {dataset: {}}, querySelector(selector) {
+const origDocQS = doc.querySelector.bind(doc);
+doc.querySelector = (selector) => {
+  try {
+    const real = origDocQS(selector);
+    if (real) return real;
+  } catch {}
   if (!controls.has(selector)) controls.set(selector, makeNode());
   return controls.get(selector);
-}};
-const sandbox = {document, assert, makeNode, setTimeout, clearTimeout, console, process,
-  resetReads: () => { selectionReads = 0; }, readCount: () => selectionReads,
-  window: {matchMedia: () => ({}), addEventListener() {}},
 };
-vm.createContext(sandbox);
-vm.runInContext(process.argv[4] || '', sandbox);
-for (const name of ['qr-ticket.js', 'bindle-ui.js', 'payment-ai-ui.js', ...(process.argv[3] === 'railway' ? ['railway-ui.js'] : []), 'app.js']) {
-  vm.runInContext(fs.readFileSync(require('path').join(require('path').dirname(process.argv[1]), name), 'utf8'), sandbox, {filename: name});
+for (const name of ['qr-ticket.ts', 'bindle-ui.ts', 'payment-ai-ui.ts', ...(process.argv[3] === 'railway' ? ['railway-ui.ts'] : []), 'app.ts']) {
+  ctx.loadTsFile(path.join(FRONTEND_SRC, name));
 }
-vm.runInContext(`
+ctx.run(`
   State.entries = Array.from({length: 2000}, (_, index) => ({id: 'entry-' + index}));
   State.entries.forEach((entry, index) => {
     const card = makeNode(entry.id);
@@ -56,11 +64,11 @@ vm.runInContext(`
     entryCardPositions.set(entry.id, index);
     entryCardOrder.push(card);
   });
-`, sandbox);
-vm.runInContext(process.argv[2], sandbox);
+`, '<setup>');
+ctx.sandbox.loadComponent = name => ctx.loadSubModule(path.join(FRONTEND_SRC, name + '.vue')).default;
+ctx.run(process.argv[2], '<test>');
 """
-    result = subprocess.run([node, "-e", harness, str(SOURCE), script, "railway" if railway else "", prelude],
-                            capture_output=True, text=True, encoding="utf-8")
+    result = run_node_script(harness, script, "railway" if railway else "", prelude, check=False)
     assert result.returncode == 0, result.stderr
 
 
@@ -163,4 +171,41 @@ syncFilterControlStates = () => {};
   assert.equal(renders, 1);
   assert.equal(State.batches[0].stats.incomplete, 2);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
+""")
+
+
+def test_relist_reuses_unchanged_cards_and_invalidates_updated_amounts_and_locks():
+    run_selection(r"""
+globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions() {} };
+const entries = [
+  { id: 'one', title: '甲', total: '15.00', batches: [{ id: 'b', name: '测试批次' }] },
+  { id: 'two', title: '甲', total: '25.00' },
+];
+State.entries = entries;
+State.groupBy = 'none';
+updateListSummary = updateOcrSuggestBar = renderCheckCategoryBar = updateSelectionBar = () => {};
+renderEntries();
+const first = entryCardNodes.get('one');
+const second = entryCardNodes.get('two');
+selectEntryFromCard('two', false);
+State.selected.clear();
+State.entries = [...entries].reverse();
+renderEntries();
+assert.equal(entryCardOrder[0], second);
+assert.equal(entryCardOrder[1], first);
+assert.equal(second.getAttribute('aria-selected'), 'false');
+assert.equal(second.classList.contains('selected'), false);
+entries[1].total = '35.00';
+State.batches = [{id: 'b', name: '测试批次', reimbursement_stage: 'reimbursed'}];
+renderEntries();
+assert.notEqual(entryCardNodes.get('one'), first);
+let notice = '';
+toast = (message) => { notice = message; };
+entryCardNodes.get('one').querySelector('[data-card-action="paid"]').click();
+assert.match(notice, /已报销锁定/);
+assert.match(entryCardNodes.get('two').textContent, /35\.00/);
+State.entries = [entries[1]];
+renderEntries();
+assert.equal(entryCardNodes.has('one'), false);
+assert.equal(entryCardOrder.length, 1);
 """)

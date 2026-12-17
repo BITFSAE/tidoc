@@ -53,10 +53,15 @@ pip install -r requirements-dev.txt
 pip install -r requirements-print.txt   # 可选：启用打印导出组件
 pip install -r requirements-ocr.txt     # 可选：启用阿里云云识别组件
 
+# 需要 Node.js 20 或更高版本，CI 使用 Node.js 22
+npm --prefix frontend ci
+python -m scripts.build_frontend --typecheck
 python -m tidoc                    # 启动应用
 python -m tidoc --debug            # 打开 WebView 调试
 pytest                             # 运行测试
 ```
+
+修改前端后重新构建并刷新窗口。开发时可另开终端运行 `npm --prefix frontend run dev`，保存时自动构建。安装版无需 Node.js。
 
 从源码运行时优先使用当前工作区的 `tidoc_print` / `tidoc_ocr`；发布版只调用已安装并校验过的独立组件。
 
@@ -72,6 +77,7 @@ python -m tidoc.adapter_tools validate examples/adapters/generic
 ## 项目结构
 
 ```text
+frontend/         Vue 组件、TypeScript 源码与 Vite 构建配置
 tidoc/            核心（pywebview + pypdf + Send2Trash + jsonschema + Pillow + zxing-cpp）
 ├─ engine/        发票 XML / PDF 解析与金额校验
 ├─ adapters/      适配包协议、规则、内置包加载和方案服务
@@ -79,7 +85,7 @@ tidoc/            核心（pywebview + pypdf + Send2Trash + jsonschema + Pillow 
 ├─ adapter_tools/ 适配包命令行工具
 ├─ db/            SQLite、附件仓库、报账人、条目和批次
 ├─ services/      导入、汇总、绑定包、导出、打印适配和更新
-├─ web/           HTML/CSS/JS 前端
+├─ web/           窗口入口、样式、图标与前端构建产物
 ├─ api.py         PyWebView JS ↔ Python 桥
 └─ app.py         应用入口
 tidoc_print/      打印导出组件（可选，含 Word / PDF 重依赖）

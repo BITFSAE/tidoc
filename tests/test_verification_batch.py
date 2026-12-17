@@ -509,9 +509,9 @@ assert.equal(hidden(), true, '系统不支持自动保存时不显示');
 
 
 def test_ai_captcha_switch_lives_in_developer_options_not_the_inspection_block():
-    from tests.test_selection_performance import SOURCE
+    from tests.frontend_helper import FRONTEND_SRC
 
-    source = SOURCE.read_text("utf-8")
+    source = (FRONTEND_SRC / "settings" / "SettingsDialog.vue").read_text("utf-8")
     developer = source[source.index('id="setDevOptions"'):]
     developer = developer[:developer.index("</details>")]
     assert 'id="setVerificationAuto"' in developer
@@ -533,7 +533,17 @@ assert.equal(inspectionCountText(undefined), '未读出查验次数');
 
 def test_detail_marks_later_unreadable_and_foreign_inspections_as_reminders():
     run_selection(r"""
-const hint = (inspection, entryNo = '123') => inspectionAttachmentHint({inspection}, entryNo);
+const AttachmentRow = loadComponent('detail/DetailAttachmentRow');
+function hint(inspection, entryNo = '123') {
+  const host = document.createElement('div');
+  Vue.render(Vue.h(AttachmentRow, {
+    entry: {invoice_no: entryNo}, attachment: {type: 'inspection_pdf', inspection},
+    byRole: false, reclassifiableRoles: [], reimbLocked: false, onReopen() {},
+  }), host);
+  const markup = host.querySelector('.attachment-inspection-hint')?.outerHTML ?? '';
+  Vue.render(null, host);
+  return markup;
+}
 const first = hint({count: 1, count_scope: 'day', checked_at: '2026-10-29 13:56:27', invoice_no: '123'});
 assert.ok(first.includes('当日第 1 次查验 · 2026-10-29 13:56') && !first.includes('warn'));
 const second = hint({count: 2, count_scope: 'day', checked_at: '', invoice_no: '123'});
@@ -542,7 +552,7 @@ const unreadable = hint({count: null, invoice_no: ''});
 assert.ok(unreadable.includes('未读出查验次数') && unreadable.includes('请打开核对') && unreadable.includes('warn'));
 const foreign = hint({count: 1, invoice_no: '999'});
 assert.ok(foreign.includes('999') && foreign.includes('与条目不一致') && foreign.includes('warn'));
-assert.equal(inspectionAttachmentHint({}, '123'), '');
+assert.equal(hint(undefined), '');
 // 发票号码读不出来时不能当作不一致。
 assert.ok(!hint({count: 1, invoice_no: ''}).includes('不一致'));
 """)

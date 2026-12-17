@@ -34,6 +34,11 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       # Fail before any build starts if the tag is not 1.2.3 or 1.2.3-beta.1 shaped.
       - name: Validate release version
         shell: bash
@@ -43,6 +48,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
           pip install -r requirements-print.txt
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Typecheck frontend
+        working-directory: frontend
+        run: npm run typecheck
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
       - name: Run tests
         run: pytest -q
 
@@ -59,12 +73,26 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
       - name: Normalize version
         shell: bash
         run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
 
       - name: Stamp package version
         run: python scripts/set_version.py $env:VERSION
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
 
       - name: Read print component version
         shell: bash
@@ -187,11 +215,25 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
       - name: Normalize version
         run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
 
       - name: Stamp package version
         run: python scripts/set_version.py "$VERSION"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
 
       - name: Read print component version
         run: python -c "import tidoc_print; print(f'PRINT_VERSION={tidoc_print.__version__}')" >> "$GITHUB_ENV"

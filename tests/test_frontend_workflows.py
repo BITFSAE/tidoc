@@ -109,18 +109,22 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     run_selection(r"""
 (async () => {
   let dialog, installed = false, visibilityUpdates = 0;
-  const nodes = new Map(), install = {...makeNode(), dataset:{installComponent:'ocr'}};
-  document.createElement = () => ({...makeNode(),
-    querySelectorAll(selector) {return selector === '[data-install-component]' || selector === 'button' ? [install] : [];},
-    querySelector(selector) {
-      if (selector === '[data-download-core]' || selector === '[data-open-core]') return null;
-      if (!nodes.has(selector)) nodes.set(selector, makeNode());
-      return nodes.get(selector);
-    },
-  });
-  mkBtn = (text, cls, onclick) => ({...makeNode(), textContent:text, onclick});
-  modal = opts => (dialog = {...opts,mask:{isConnected:true},close(){this.mask.isConnected=false;}});
-  morphModalHeight = (_m, update) => update();
+  modal = opts => {
+    const mask = document.createElement('div');
+    const box = document.createElement('div');
+    box.className = 'modal';
+    mask.appendChild(box);
+    if (opts.body instanceof Node) box.appendChild(opts.body);
+    document.querySelector('#modalRoot').appendChild(mask);
+    return (dialog = {
+      ...opts,
+      mask,
+      close() {
+        mask.remove();
+        opts.onClose?.();
+      },
+    });
+  };
   setUpdateNotice = () => {};
   renderCoreUpdateAction = () => {};
   toast = () => {};
@@ -135,8 +139,15 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     ocrComponentStatus: async () => ({available:installed, credentials_configured:true}),
   };
   State.ocrStatus = {available:false};
-  await openUpdateDialogImpl({mask:{isConnected:true},close(){}});
-  await install.onclick();
+  const pendingMask = document.createElement('div');
+  document.querySelector('#modalRoot').appendChild(pendingMask);
+  await openUpdateDialogImpl({mask: pendingMask, close() { pendingMask.remove(); }});
+  const install = dialog.body.querySelector('[data-install-component="ocr"]');
+  assert.ok(install);
+  install.click();
+  for (let i = 0; i < 50 && !dialog.body.innerHTML.includes('OCR 识别组件已安装'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
   assert.equal(State.ocrStatus.available, true);
   assert.equal(visibilityUpdates, 1);
   assert.equal(dialog.mask.isConnected, true);
@@ -246,35 +257,17 @@ assert.equal([...groups.values()].flat().length, entries.length);
 
 def test_group_collapse_keeps_selection_and_survives_rerender():
     run_selection(r"""
-document.createElement = () => {
-  const node = makeNode(), parts = new Map();
-  node.children = [];
-  node.appendChild = child => node.children.push(child);
-  node.append = (...children) => node.children.push(...children);
-  node.querySelector = selector => {
-    if (!parts.has(selector)) parts.set(selector, makeNode());
-    return parts.get(selector);
-  };
-  return node;
-};
-entryCard = entry => {
-  const card = makeNode(entry.id);
-  card.classList.toggle('selected', State.selected.has(entry.id));
-  entryCardPositions.set(entry.id, entryCardOrder.length);
-  entryCardOrder.push(card);
-  entryCardNodes.set(entry.id, card);
-  return card;
-};
+globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
 entryCardOrder.length = 0; entryCardPositions.clear(); entrySelectionGroups.clear();
 State.groupBy = 'title';
 State.batchFilter = 'one';
 State.entries = [{id:'a1',title:'甲',total:'1'}, {id:'b',title:'乙',total:'2'}, {id:'a2',title:'甲',total:'3'}];
 State.selected = new Set(['a1']);
-const parent = document.createElement();
+const parent = document.createElement('div');
 renderGroupedEntries(parent);
 assert.equal(parent.children.length, 2);
 const group = entrySelectionGroups.get('a1');
-assert.deepEqual(group.content.children.map(card => card.dataset.entryId), ['a1','a2']);
+assert.deepEqual([...group.content.children].map(card => card.dataset.entryId), ['a1','a2']);
 group.toggle.onclick();
 assert.equal(group.content.hidden, true);
 assert.equal(group.toggle.getAttribute('aria-expanded'), 'false');
@@ -284,7 +277,7 @@ group.button.onclick();
 assert.deepEqual([...State.selected].sort(), ['a1', 'a2']);
 assert.equal(group.button.getAttribute('aria-checked'), 'true');
 entryCardOrder.length = 0; entryCardPositions.clear(); entrySelectionGroups.clear();
-renderGroupedEntries(document.createElement());
+renderGroupedEntries(document.createElement('div'));
 const refreshed = entrySelectionGroups.get('a1');
 assert.equal(refreshed.content.hidden, true);
 refreshed.toggle.onclick();
@@ -909,10 +902,11 @@ def test_scoped_filter_options_keep_global_titles_available_for_entry_creation()
 def test_detail_close_restores_last_card_without_changing_selection_or_stealing_modal_focus():
     run_selection(r"""
 const root = document.querySelector('#modalRoot');
+const list = document.createElement('div');
+document.body.appendChild(list);
 const first = entryCardNodes.get('entry-0'), last = entryCardNodes.get('entry-3');
+list.append(first, last);
 for (const card of [first, last]) {
-  card.isConnected = true;
-  card.focus = () => { document.activeElement = card; };
   card.scrollIntoView = () => {};
 }
 State.selected.add('entry-0');
@@ -923,16 +917,17 @@ assert.equal(last.classList.contains('detail-return-focus'), true);
 assert.deepEqual([...State.selected], ['entry-0']);
 
 // 有上层或来源弹窗时不把焦点抢回背景列表。
-root.lastChild = {};
+const dummyModal = document.createElement('div');
+root.appendChild(dummyModal);
 restoreEntryDetailFocus('entry-0');
 assert.equal(document.activeElement, last);
 assert.equal(first.classList.contains('detail-return-focus'), false);
-root.lastChild = null;
+dummyModal.remove();
 entrySelectionGroups.set('entry-0', { collapsed: true });
 restoreEntryDetailFocus('entry-0');
 assert.equal(document.activeElement, last);
 entrySelectionGroups.clear();
-first.isConnected = false;
+first.remove();
 restoreEntryDetailFocus('entry-0');
 assert.equal(document.activeElement, last);
 restoreEntryDetailFocus('deleted-entry');
@@ -943,64 +938,30 @@ assert.equal(document.activeElement, last);
 def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     run_selection(r"""
 (async () => {
-  const mkEl = (tag = 'div', cls = '', html = '') => {
-    const children = new Map();
-    const attrs = new Map();
-    const listeners = {};
-    const node = {
-      tagName: tag.toUpperCase(), className: cls, innerHTML: html, textContent: '',
-      value: '', checked: false, disabled: false, open: false, dataset: {}, children: [],
-      style: {},
-      classList: {
-        _set: new Set(cls ? cls.split(/\s+/) : []),
-        toggle(k, on) { if (on === undefined ? !this._set.has(k) : on) this._set.add(k); else this._set.delete(k); },
-        add(...ks) { ks.forEach(k => this._set.add(k)); },
-        remove(...ks) { ks.forEach(k => this._set.delete(k)); },
-        contains(k) { return this._set.has(k); },
-      },
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.get(k) ?? null; },
-      appendChild(c) { this.children.push(c); return c; },
-      append(...cs) { this.children.push(...cs); },
-      replaceChildren(...cs) { this.children = cs; },
-      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
-      dispatch(ev) { (listeners[ev] || []).forEach(fn => fn()); },
-      querySelector(sel) {
-        if (!children.has(sel)) children.set(sel, mkEl());
-        return children.get(sel);
-      },
-      querySelectorAll() { return []; },
-      getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
-      scrollLeft: 0, scrollWidth: 0, clientWidth: 0,
-      focus() {},
-    };
-    return node;
-  };
   let curModal, menuNode, confirmCalls = 0;
   const apiCalls = [], toasts = [];
-  document.createElement = (tag) => mkEl(tag);
-  globalThis.el = mkEl;
-  globalThis.esc = s => String(s ?? '');
-  globalThis.mkBtn = (textContent, style, onclick) => Object.assign(mkEl('button'), {textContent, style, onclick});
   globalThis.toast = (msg, kind) => toasts.push([msg, kind]);
   globalThis.refreshEntries = async () => {};
   globalThis.loadBatches = async () => {};
   globalThis.confirmDialog = async () => { confirmCalls += 1; return true; };
-  globalThis.iconEdit = () => '<svg/>';
-  globalThis.iconCheck = () => '<svg/>';
-  globalThis.iconNote = () => '<svg/>';
-  globalThis.uiIcon = () => '<svg/>';
   globalThis.showContextMenu = (m) => { menuNode = m; };
   globalThis.closeEntryMenu = () => {};
   globalThis.syncHorizontalScrollers = () => {};
   globalThis.verificationVisible = () => false;
   globalThis.cloudRecognitionVisible = () => false;
-  globalThis.AdapterUI = { schemeBadgeHtml: () => '', cardActions: () => [], bindCardActions: () => {} };
-  document.querySelector('#batchFolders').querySelector = () => mkEl();
+  globalThis.AdapterUI = { schemeBadgeHtml: () => '', cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
   globalThis.modal = (opts) => {
-    curModal = {...opts, mask: {isConnected: true}, close() {
-      this.closed = true; this.mask.isConnected = false; opts.onClose?.();
-    }};
+    const mask = document.createElement('div');
+    document.querySelector('#modalRoot').appendChild(mask);
+    curModal = {
+      ...opts,
+      mask,
+      close() {
+        this.closed = true;
+        mask.remove();
+        opts.onClose?.();
+      },
+    };
     return curModal;
   };
 
@@ -1042,7 +1003,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
 
   // Batch menu for organizing shows 标为已报销…
   openBatchMenu(10, 10, batchObj);
-  assert.ok(menuNode.children.some(it => String(it.innerHTML || '').includes('标为已报销…')));
+  assert.ok([...menuNode.children].some(it => String(it.innerHTML || '').includes('标为已报销…')));
 
   // 2. Reimbursed batch: folder chip shows .batch-reimb-mark (not 已交财务), card badge has is-reimbursed, summary shows 已报销 · 日期
   batchObj.reimbursement_stage = 'reimbursed';
@@ -1066,13 +1027,13 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     tags: [], check_lines: [],
   });
   State.batchFilter = 'b-1';
-  const cardHtml = cardNode.children.map(c => c.innerHTML || '').join('');
+  const cardHtml = cardNode.innerHTML;
   assert.match(cardHtml, /badge batch badge-action is-reimbursed/);
 
   // Batch menu for reimbursed shows 报销状态 / 撤回… and disables 删除批次
   openBatchMenu(10, 10, batchObj);
-  assert.ok(menuNode.children.some(it => String(it.innerHTML || '').includes('报销状态 / 撤回…')));
-  const delBtn = menuNode.children.find(it => String(it.innerHTML || '').includes('删除批次'));
+  assert.ok([...menuNode.children].some(it => String(it.innerHTML || '').includes('报销状态 / 撤回…')));
+  const delBtn = [...menuNode.children].find(it => String(it.innerHTML || '').includes('删除批次'));
   assert.ok(delBtn && delBtn.className.includes('is-disabled') && delBtn.getAttribute('aria-disabled') === 'true');
 
   // Entry menu on reimbursed entry keeps notes/tags/batch-note and omits move/delete actions
@@ -1081,7 +1042,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     batches: [{ id: 'b-1', name: '七月采购', archived: false, reimbursement_stage: 'reimbursed', reimbursement_date: '2026-07-05' }],
     check_lines: [],
   });
-  const entryMenuLabels = menuNode.children.map(it => String(it.innerHTML || ''));
+  const entryMenuLabels = [...menuNode.children].map(it => String(it.innerHTML || ''));
   assert.ok(entryMenuLabels.some(s => s.includes('编辑条目备注')));
   assert.ok(entryMenuLabels.some(s => s.includes('打标签')));
   assert.ok(entryMenuLabels.some(s => s.includes('批次催办备注')));
@@ -1115,13 +1076,20 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   Api.getBatch = originalGetBatch;
   assert.equal(curModal.footer.length, 2);
   assert.match(curModal.body.innerHTML, /id="reimbAlsoArchive"/);
-  curModal.body.querySelector('#reimbDate').value = '2026-07-12';
-  curModal.body.querySelector('#reimbNote').value = '已到账';
-  curModal.body.querySelector('#reimbAlsoArchive').checked = true;
+  function editField(selector, value) {
+    const input = curModal.body.querySelector(selector);
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  editField('#reimbDate', '2026-07-12');
+  editField('#reimbNote', '已到账');
+  const archive = curModal.body.querySelector('#reimbAlsoArchive');
+  if (!archive.checked) archive.click();
   const details = curModal.body.querySelector('#reimbHistoryDetails');
   details.open = true;
-  await details.dispatch('toggle');
+  details.dispatchEvent(new Event('toggle'));
   await new Promise(r => setTimeout(r, 0));
+  await Vue.nextTick();
   assert.equal(apiCalls[0][0], 'localHist');
   assert.match(curModal.body.querySelector('#reimbHistoryBox').innerHTML, /整理中 → 已报销/);
   await curModal.footer[1].onclick();
@@ -1145,7 +1113,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   assert.equal(curModal.footer.length, 2);
   const revokeBtn = curModal.footer.find(b => b.textContent === '撤回已报销');
   assert.ok(revokeBtn);
-  curModal.body.querySelector('#reimbNote').value = '退回补图';
+  editField('#reimbNote', '退回补图');
   await revokeBtn.onclick();
   assert.equal(confirmCalls, 1);
   assert.deepEqual(apiCalls.at(-1), ['hubSave', 'b-1', 'organizing', '', '退回补图', 3, false, true]);

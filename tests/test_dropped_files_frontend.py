@@ -1,4 +1,4 @@
-"""拖入文件的前端取路径逻辑，用 Node 直接执行真实的 app.js。"""
+"""拖入文件的前端取路径逻辑，用 Node 直接执行迁移后的工作区模块。"""
 
 from tests.test_selection_performance import run_selection
 
@@ -159,35 +159,17 @@ assert.equal(rows[1].overlapCount, 1);
 
 def test_batch_bindles_preinspect_share_new_batch_handle_failures_stop_and_append():
     run_selection(r"""
-const byId = new Map();
-function makeEl() {
-  const node = makeNode();
-  return Object.assign(node, {
-    value: '', checked: false, hidden: false, innerHTML: '', children: [],
-    addEventListener() {}, append(...items) { this.children.push(...items); },
-    remove() {}, focus() {},
-    querySelector(sel) {
-      if (sel.startsWith('#')) {
-        const key = sel.slice(1);
-        if (!byId.has(key)) byId.set(key, makeEl());
-        return byId.get(key);
-      }
-      if (sel === '[name="bindleBatchDestMode"]:checked') return radios.find(r => r.checked) || null;
-      if (sel === '[name="bindleBatchDestMode"][value="none"]') return radios[0];
-      if (sel === 'input' && this === byId.get('bindleBatchExistingSeg')) return radios[1];
-      return null;
-    },
-    querySelectorAll: sel => sel === '[name="bindleBatchDestMode"]' ? radios : [],
-  });
-}
-const radios = ['none', 'existing', 'new'].map(v => Object.assign(makeEl(), {value: v, checked: v === 'none'}));
-document.createElement = makeEl;
+let dialogOpts;
+const maskNode = document.createElement('div');
+const modalRoot = document.querySelector('#modalRoot');
 globalThis.AdapterUI = {chooser: () => ''};
 globalThis.enhanceNativeSelects = globalThis.toast = () => {};
-let dialogOpts;
-const maskNode = makeEl();
-modal = options => { dialogOpts = options; return {mask: maskNode, close() { options.onClose?.(); }}; };
-document.querySelector = sel => sel === '#modalRoot' ? {lastChild: maskNode} : makeEl();
+modal = options => {
+  dialogOpts = options;
+  maskNode.replaceChildren(options.body);
+  modalRoot.appendChild(maskNode);
+  return {mask: maskNode, body: options.body, close() { options.onClose?.(); }};
+};
 State.batches = [];
 State.allTags = ['历史标签'];
 State.currentProfileId = 'person';
@@ -219,7 +201,10 @@ globalThis.Api = {
   },
 };
 loadProfiles = loadBatches = refreshEntries = refreshTagOptions = async () => {};
-const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const flush = async () => {
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  await Vue.nextTick();
+};
 
 (async () => {
   await openInboundBindle(['a', 'invalid', 'tampered', 'unchanged', 'dup', 'flaky', 'b'].map(path => ({path, type: 'bindle_package'})), []);
@@ -228,15 +213,24 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
   assert.deepEqual(inspectCalls.map(c => c[0]), ['a', 'invalid', 'tampered', 'unchanged', 'dup', 'flaky', 'b']);
 
   // Choose 新建批次 + 统一标签 + 已有条目也移入此批次.
-  radios[0].checked = false;
-  radios[2].checked = true;
-  byId.get('bindleBatchNewName').value = '十一月汇总';
-  byId.get('bindleBatchTag').value = '电控';
-  byId.get('bindleBatchMoveExisting').checked = true;
+  const newRadio = dialogOpts.body.querySelector('[name="bindleBatchDestMode"][value="new"]');
+  newRadio.checked = true;
+  newRadio.dispatchEvent(new Event('change', { bubbles: true }));
+  const newNameEl = dialogOpts.body.querySelector('#bindleBatchNewName');
+  newNameEl.value = '十一月汇总';
+  newNameEl.dispatchEvent(new Event('input', { bubbles: true }));
+  const tagEl = dialogOpts.body.querySelector('#bindleBatchTag');
+  tagEl.value = '电控';
+  tagEl.dispatchEvent(new Event('input', { bubbles: true }));
+  const moveEl = dialogOpts.body.querySelector('#bindleBatchMoveExisting');
+  moveEl.checked = true;
+  moveEl.dispatchEvent(new Event('change', { bubbles: true }));
+  await flush();
 
   // Run batch import: should only import ready packages (a, flaky, b); dup & unchanged & tampered & invalid skipped.
   // First package 'a' creates 'created-batch-1'; 'flaky' fails once; 'b' MUST reuse 'created-batch-1' (no duplicate batch!).
   await dialogOpts.footer[2].onclick();
+  await flush();
   assert.deepEqual(importCalls, [
     ['a', {scheme_id: 'scheme-1', tags: ['电控'], move_existing_entries: true, batch_name: '十一月汇总'}],
     ['flaky', {scheme_id: 'scheme-1', tags: ['电控'], move_existing_entries: true, batch_id: 'created-batch-1'}],
@@ -245,6 +239,7 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
 
   // Retry: only 'flaky' remains checked and reuses the same created batch id!
   await dialogOpts.footer[2].onclick();
+  await flush();
   assert.equal(importCalls.length, 4);
   assert.deepEqual(importCalls[3], ['flaky', {scheme_id: 'scheme-1', tags: ['电控'], move_existing_entries: true, batch_id: 'created-batch-1'}]);
 
@@ -284,6 +279,7 @@ const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve()
   dialogOpts.footer[1].onclick(); // click 「停止」
   releaseC();
   await stopRun;
+  await flush();
   assert.equal(importCalls.length, 5);
   assert.equal(importCalls[4][0], 'c');
   assert.equal(importCalls.some(c => c[0] === 'd'), false);

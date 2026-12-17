@@ -54,8 +54,9 @@ def test_web_app_url_and_assets_are_versioned(tmp_path):
         paths.append(parsed.path)
         assert (app.web_dir() / parsed.path).is_file(), url
         assert parse_qs(parsed.query).get("v") == [__version__], url
-    for dependency in ("api.js", "select.js", "schema-form.js", "adapter-ui.js", "qr-ticket.js", "bindle-ui.js"):
-        assert paths.index(dependency) < paths.index("app.js")
+    assert paths == ["styles.css", "dist/tidoc.js"]
+    main_ts = (app.web_dir().parents[1] / "frontend" / "src" / "main.ts").read_text("utf-8")
+    assert main_ts.index("./ui-primitives") < main_ts.index("./select") < main_ts.index("./app")
 
 
 def test_update_health_path_requires_absolute_path(tmp_path):

@@ -85,11 +85,22 @@ def web_app_url(index: Path | None = None) -> str:
     return page.as_uri()
 
 
-def self_test() -> None:
-    """Verify that the packaged core and its frontend resources are loadable."""
+def checked_web_entry() -> Path:
     index = web_dir() / "index.html"
     if not index.is_file():
         raise RuntimeError(f"missing frontend entrypoint: {index}")
+    bundle = index.parent / "dist" / "tidoc.js"
+    if not bundle.is_file() or not bundle.stat().st_size:
+        hint = "请重新安装 Tidoc。" if getattr(sys, "frozen", False) else (
+            "请在仓库根目录运行 npm --prefix frontend ci 和 npm --prefix frontend run build。"
+        )
+        raise RuntimeError(f"未找到前端脚本 {bundle}。{hint}")
+    return index
+
+
+def self_test() -> None:
+    """Verify that the packaged core and its frontend resources are loadable."""
+    checked_web_entry()
     from .adapters.resources import verify_core_resources
 
     verify_core_resources()
@@ -338,6 +349,7 @@ def main() -> None:
             show_help(recovery=True)
             return
         try:
+            index = checked_web_entry()
             api = Api(
                 resolve_data_root(),
                 launch_file=launch_files[0] if launch_files else "",
@@ -355,7 +367,6 @@ def main() -> None:
             return
         for extra_file in launch_files[1:]:
             api.queue_launch_file(extra_file)
-        index = web_dir() / "index.html"
         _configure_webview_settings()
         from .services.macos_documents import install_document_handler
 

@@ -1,39 +1,34 @@
 """Real frontend source integration without browser automation or synthetic pages."""
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 from tidoc.api import Api
+from tests.frontend_helper import FRONTEND_SRC, WEB_DIR, run_node_script
 
 ROOT=Path(__file__).resolve().parents[1]
-WEB=ROOT/'tidoc/web'
+WEB=WEB_DIR
 
 
 def test_registered_bridge_methods_are_actually_exposed_to_pywebview():
     import json
-    import pytest
-    node = shutil.which('node')
-    if not node:
-        pytest.skip('需要 Node 执行桥接口契约检查')
     script = r"""
-const vm = require('vm'), fs = require('fs');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
 const called = [];
 const bridge = new Proxy({}, {get: (_, name) => async () => {
   called.push(String(name)); return {ok: true, data: null};
 }});
-const sandbox = {window: {pywebview: {api: bridge}}};
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(process.argv[1], 'utf8') + ';this.api = Api;', sandbox);
+const ctx = createTsSandbox({window: {pywebview: {api: bridge}}});
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'api.ts'));
 (async () => {
-  for (const [name, method] of Object.entries(sandbox.api)) {
+  const api = ctx.run('Api');
+  for (const [name, method] of Object.entries(api)) {
     if (name !== 'ready') await method({}, [], {}, []);
   }
   console.log(JSON.stringify(called));
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
-    result = subprocess.run([node, '-e', script, str(WEB/'api.js')],
-                            capture_output=True, text=True, encoding='utf-8', check=True)
+    result = run_node_script(script)
     calls = set(json.loads(result.stdout))
     exposed = set(dir(Api.__new__(Api)))
     assert calls <= exposed, sorted(calls - exposed)
@@ -45,7 +40,7 @@ def test_hidden_rows_are_hidden_and_help_text_is_not_a_callout_box():
     css=(WEB/'styles.css').read_text('utf-8')
     # .form-row 自带 display:flex，会盖过 hidden 属性；条件字段和账户类型联动都靠 hidden。
     assert '.form-row[hidden]' in css
-    source=(WEB/'schema-form.js').read_text('utf-8')
+    source=(FRONTEND_SRC/'schema-form.ts').read_text('utf-8')
     assert "el('small', 'field-help')" in source
     assert "el('small', 'hint')" not in source
 
@@ -62,10 +57,30 @@ def test_scheme_details_reports_package_baseline_apart_from_local_overrides(api)
 
 
 def test_javascript_parses_in_node_if_available():
-    node=shutil.which('node')
-    if node:
-        for name in [path.name for path in WEB.glob('*.js')]:
-            subprocess.run([node,'--check',str(WEB/name)],check=True,capture_output=True)
+    script=r"""
+const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
+const {FRONTEND_SRC,transpileAndStripModule,compileVueSfc}=require(process.argv[1]);
+const walk=(dir)=>{
+  for(const ent of fs.readdirSync(dir,{withFileTypes:true})){
+    const full=path.join(dir,ent.name);
+    if(ent.isDirectory()){walk(full);continue;}
+    if(ent.name.endsWith('.d.ts'))continue;
+    if(ent.name.endsWith('.ts')){
+      const {code}=transpileAndStripModule(fs.readFileSync(full,'utf8'),full);
+      new vm.Script(code,{filename:full});
+    }else if(ent.name.endsWith('.vue')){
+      const {code}=compileVueSfc(full);
+      new vm.Script(code,{filename:full});
+    }
+  }
+};
+walk(FRONTEND_SRC);
+"""
+    run_node_script(script)
+    bundle=WEB/'dist/tidoc.js'
+    if bundle.is_file():
+        import shutil,subprocess
+        subprocess.run([shutil.which('node'),'--check',str(bundle)],check=True,capture_output=True)
 
 
 def test_list_entries_expose_role_counts_for_custom_material_cards(api):
@@ -83,11 +98,11 @@ def test_tooltips_stay_above_dropdown_menus_and_option_tips_only_show_when_trunc
     css=(WEB/'styles.css').read_text('utf-8')
     z=lambda selector:int(re.search(re.escape(selector)+r'\s*\{[^}]*?z-index:\s*(\d+)',css).group(1))
     assert z('.fast-tooltip')>z('.select-menu')>z('.entry-context-menu')
-    select=(WEB/'select.js').read_text('utf-8')
+    select=(FRONTEND_SRC/'select.ts').read_text('utf-8')
     assert 'MENU_Z = 400' in select and z('.select-menu')==400
     menu=select.split('function renderMenu(',1)[1].split('function openMenu(',1)[0]
     assert 'title=' not in menu and 'data-tooltip-overflow' in menu
-    app=(WEB/'app.js').read_text('utf-8')
+    app=(FRONTEND_SRC/'workspace/startup.ts').read_text('utf-8')
     tooltips=app.split('function setupFastTooltips()',1)[1].split('let autoUpdateCheckTimer',1)[0]
     # 展开下拉或右键菜单时只显示菜单内的提示；提示放在列表侧边；点击或按键后立即收起。
     for needle in ("'.select-menu:not([hidden]), .entry-context-menu'","target.closest('.select-menu, .entry-context-menu')","addEventListener('pointerdown', hide, true)","addEventListener('keydown', hide, true)"):
@@ -104,11 +119,6 @@ def test_entries_expose_their_own_verification_setting(api):
 def test_payee_and_pdf_options_follow_what_the_scheme_actually_does():
     """收款、材料 PDF、默认抬头相关的入口和设置，只在方案真的有对应功能时出现（用真实的前端源码和内置方案执行）。"""
     import json
-    import pytest
-
-    node=shutil.which('node')
-    if not node:
-        pytest.skip('需要 Node 执行前端源码')
 
     def definition(package, effective=None):
         base=ROOT/'tidoc/builtin_adapters'/package
@@ -120,15 +130,16 @@ def test_payee_and_pdf_options_follow_what_the_scheme_actually_does():
            'bitfsae_by_claimant':definition('org.bitfsae.reimbursement',{'print.payee_mode':'by_claimant'}),
            'generic':definition('org.tidoc.generic')}
     script=r"""
-const vm=require('vm'),fs=require('fs');
-const sandbox={console};vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(process.argv[1],'utf8')+';this.AdapterUI=AdapterUI;',sandbox);
-const A=sandbox.AdapterUI,cases=JSON.parse(process.argv[2]),out={};
+const path=require('node:path');
+const {createTsSandbox,FRONTEND_SRC}=require(process.argv[1]);
+const ctx=createTsSandbox();
+ctx.loadTsFile(path.join(FRONTEND_SRC,'adapter-ui.ts'));
+const A=ctx.run('AdapterUI'),cases=JSON.parse(process.argv[2]),out={};
 for(const [name,def] of Object.entries(cases))out[name]={uses:A.usesPayee(def),modes:[...A.payeeModes(def)].sort(),
   legacyPaymentKey:A.settingApplies('assist.payment_ocr',def),payeeKey:A.settingApplies('print.payee_mode',def),pdfKey:A.settingApplies('print.numbering',def),titleKey:A.settingApplies('entry.default_title_id',def)};
 console.log(JSON.stringify(out));
 """
-    result=subprocess.run([node,'-e',script,str(WEB/'adapter-ui.js'),json.dumps(cases)],capture_output=True,text=True,encoding='utf-8',check=True)
+    result=run_node_script(script,json.dumps(cases))
     found=json.loads(result.stdout)
     assert all(not row['legacyPaymentKey'] for row in found.values())
     # BITFSAE 默认是统一收款：要收款对象，但不出现「分别收款」。
@@ -142,22 +153,21 @@ console.log(JSON.stringify(out));
 
 
 def _run_adapter_ui(script, payload):
-    """在 Node 里加载真实的 adapter-ui.js（不需要 DOM），把 payload 交给 script，返回它打印的 JSON。"""
+    """在 Node 里加载真实的 adapter-ui.ts（不需要 DOM），把 payload 交给 script，返回它打印的 JSON。"""
     import json
-    import pytest
 
-    node=shutil.which('node')
-    if not node:
-        pytest.skip('需要 Node 执行前端源码')
     harness=r"""
-const vm=require('vm'),fs=require('fs');
-const sandbox={console,esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))};vm.createContext(sandbox);
-// 只在测试环境暴露内部渲染函数，生产界面不增加入口。
-const source=fs.readFileSync(process.argv[1],'utf8').replace('return {setup,','return {diagnosticsMarkup,exportNameMarkup,setup,');
-vm.runInContext(source+';this.AdapterUI=AdapterUI;',sandbox);
-const A=sandbox.AdapterUI,input=JSON.parse(process.argv[2]);
+const path=require('node:path');
+const {createTsSandbox,FRONTEND_SRC}=require(process.argv[1]);
+const ctx=createTsSandbox({
+  esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+});
+ctx.loadTsFile(path.join(FRONTEND_SRC,'adapter-ui.ts'));
+const logic=ctx.loadSubModule(path.join(FRONTEND_SRC,'adapter/logic.ts'));
+const A={...ctx.run('AdapterUI'),diagnosticsMarkup:logic.diagnosticsMarkup,exportNameMarkup:logic.exportNameMarkup};
+const input=JSON.parse(process.argv[2]);
 """+script
-    result=subprocess.run([node,'-e',harness,str(WEB/'adapter-ui.js'),json.dumps(payload)],capture_output=True,text=True,encoding='utf-8',check=True)
+    result=run_node_script(harness,json.dumps(payload))
     return json.loads(result.stdout)
 
 
@@ -310,15 +320,17 @@ def test_selected_cards_use_a_quiet_wash_not_a_heavy_ring():
 
 def test_card_title_dot_has_distinct_colours_in_both_themes():
     css=(WEB/'styles.css').read_text('utf-8')
-    app=(WEB/'app.js').read_text('utf-8')
+    entries_ts=(FRONTEND_SRC/'workspace/entries.ts').read_text('utf-8')
+    entry_card=(FRONTEND_SRC/'entries/EntryCard.vue').read_text('utf-8')
     colours=['blue','green','amber','purple','teal','red']
     light=[css.split(f'.title-{name} {{ --dot:',1)[1].split(';',1)[0] for name in colours]
     dark=[css.split(f':root[data-theme="dark"] .title-{name} {{ --dot:',1)[1].split(';',1)[0] for name in colours]
     assert len(set(light))==6 and len(set(dark))==6
     # 圆点和名称同属一项，名称过长换行时不会把圆点单独留在上一行。
-    assert 'class="entry-title-wrap">${titleDot}<span class="entry-item-title"' in app
+    wrap=entry_card.split('<span class="entry-title-wrap">',1)[1].split('</span>\n          <EntryBadges',1)[0]
+    assert 'v-if="model.showTitleDot"' in wrap and '<span class="entry-item-title"' in wrap
     # 按抬头分组或已筛选到某个抬头时整页同一个抬头，不画圆点。
-    assert "State.groupBy !== 'title' && !$('#filterTitle')?.value" in app
+    assert "State.groupBy !== 'title' && !($('#filterTitle')" in entries_ts
 
 
 def test_print_outputs_merge_generic_equivalents_and_keep_custom_outputs():
@@ -396,10 +408,11 @@ console.log(JSON.stringify({
 
 
 def test_bitfsae_recovery_prompt_wiring_and_first_run_order():
-    adapter_ui = (WEB / 'adapter-ui.js').read_text('utf-8')
-    app_js = (WEB / 'app.js').read_text('utf-8')
-    assert "['org.bitfsae.reimbursement', 'org.tidoc.generic']" in adapter_ui
+    adapter_ui = (FRONTEND_SRC / 'adapter-ui.ts').read_text('utf-8')
+    setup_dialog = (FRONTEND_SRC / 'adapter/SetupChoiceDialog.vue').read_text('utf-8')
+    startup_ts = (FRONTEND_SRC / 'workspace/startup.ts').read_text('utf-8')
+    assert "['org.bitfsae.reimbursement', 'org.tidoc.generic']" in setup_dialog
     assert 'async function maybePromptBitfsaeRecovery(' in adapter_ui
     assert 'Api.restoreDefaultBitfsaeScheme()' in adapter_ui
     assert 'Api.dismissBitfsaeSchemeRecovery(' in adapter_ui
-    assert 'AdapterUI.maybePromptBitfsaeRecovery(data.scheme_recovery)' in app_js
+    assert 'AdapterUI.maybePromptBitfsaeRecovery(data.scheme_recovery)' in startup_ts

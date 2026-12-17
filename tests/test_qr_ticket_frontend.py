@@ -1,14 +1,7 @@
-"""二维码取票的前端行为：判断是不是取票二维码、取票、失败回落，用 Node 直接执行真实的 app.js / api.js。"""
+"""二维码取票的前端行为：判断是不是取票二维码、取票、失败回落，用 Node 直接执行真实的 app.ts / api.ts。"""
 
-import shutil
-import subprocess
-from pathlib import Path
-
-import pytest
-
+from tests.frontend_helper import run_node_script
 from tests.test_selection_performance import run_selection
-
-WEB = Path(__file__).resolve().parents[1] / "tidoc/web"
 
 # 每个脚本共用的桩：计时器不真跑；一个按文件名配置「预检」和「取票」结果的后端。
 PRELUDE = r"""
@@ -57,19 +50,17 @@ def run_web(script: str) -> None:
 
 
 def run_api_js(script: str) -> None:
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("需要 Node 执行前端源码")
     harness = r"""
-const fs = require('fs'), vm = require('vm'), assert = require('assert/strict');
-const sandbox = {assert, console, process, setTimeout, setInterval, clearInterval,
-  window: {addEventListener() {}, pywebview: {api: {list_profiles() {}}}}};
-vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), sandbox);
-vm.runInContext(process.argv[2], sandbox);
+const path = require('node:path'), assert = require('node:assert/strict');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+const ctx = createTsSandbox({
+  assert,
+  window: { addEventListener() {}, pywebview: { api: { list_profiles() {} } } },
+});
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'api.ts'));
+ctx.run(process.argv[2], '<api-test>');
 """
-    result = subprocess.run([node, "-e", harness, str(WEB / "api.js"), script],
-                            capture_output=True, text=True, encoding="utf-8")
+    result = run_node_script(harness, script, check=False)
     assert result.returncode == 0, result.stderr
 
 

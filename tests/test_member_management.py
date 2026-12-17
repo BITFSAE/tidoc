@@ -546,12 +546,13 @@ def test_old_server_compatibility_never_falsely_reports_delete_success(tmp_path)
 
 
 def test_member_management_ui_code_copy_filter_inplace_reset_and_delete(tmp_path):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("需要 Node 执行前端源码")
-    source = Path(__file__).resolve().parents[1] / "tidoc/web/hub-ui.js"
+    from tests.frontend_helper import run_node_script
+
     harness = r"""
-const assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
 let dialog, userListCalls = 0;
 const notices = [], copied = [];
 let settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', name: '主管理员', reviewer: '队长', role: 'admin', token_masked: 'th_***'};
@@ -562,113 +563,18 @@ let users = [
   {id: 'u3', name: '空号甲', reviewer: '', role: 'member', disabled: true, has_login_code: false, login_code_version: '', local_login_code: '', local_login_code_status: 'not_generated', created_at: '2026-11-04T00:00:00Z'},
   {id: 'u4', name: '新队员', reviewer: '队长', role: 'member', disabled: false, has_login_code: false, login_code_version: '', local_login_code: '', local_login_code_status: 'not_generated', created_at: '2026-11-05T00:00:00Z'},
 ];
-function makeNode(tag = 'div', className = '', html = '') {
-  const attrs = new Map();
-  let _html = html;
-  const node = {
-    tagName: tag.toUpperCase(), className, dataset: {}, style: {}, disabled: false, checked: false, value: '',
-    textContent: '', open: false, scrollTop: 0, isConnected: true, children: [],
-    classList: {
-      _set: new Set(String(className || '').split(/\s+/).filter(Boolean)),
-      add(c) { this._set.add(c); },
-      remove(c) { this._set.delete(c); },
-      toggle(c, f) { if (f === undefined) { if (this._set.has(c)) this._set.delete(c); else this._set.add(c); } else if (f) this._set.add(c); else this._set.delete(c); },
-      contains(c) { return this._set.has(c); },
-    },
-    setAttribute(k, v) { attrs.set(k, String(v)); },
-    getAttribute(k) { return attrs.get(k) ?? null; },
-    appendChild(child) { this.children.push(child); return child; },
-    focus() {},
-    addEventListener() {},
-    closest() { return modalBody; },
-    getBoundingClientRect() { return {left: 100, bottom: 120}; },
-    set innerHTML(val) {
-      _html = String(val || '');
-      this._nodes = null;
-    },
-    get innerHTML() { return _html; },
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-    querySelectorAll(sel) {
-      if (sel === 'details[data-hub-section]') return this._sections || [];
-      if (sel === '[data-user-row]') return this._rows || [];
-      if (sel === '[data-copy-member-code]') return this._copyBtns || [];
-      if (sel === '[data-reset-member-code]') return this._resetBtns || [];
-      if (sel === '[data-user-more]') return this._moreBtns || [];
-      if (sel.startsWith('#')) {
-        const id = sel.slice(1);
-        this._byId ||= new Map();
-        if (!this._byId.has(id)) {
-          const child = makeNode('div');
-          if (id === 'hubMemberList') {
-            Object.defineProperty(child, 'innerHTML', {
-              get() { return child._listHtml || ''; },
-              set(v) {
-                child._listHtml = String(v || '');
-                const matches = [...child._listHtml.matchAll(/data-user-row="([^"]+)"/g)];
-                child._rows = matches.map((m) => {
-                  const row = makeNode('div');
-                  row.dataset.userRow = m[1];
-                  const nextIdx = child._listHtml.indexOf(m[0]);
-                  row._rowHtml = child._listHtml.slice(nextIdx, nextIdx + 800);
-                  Object.defineProperty(row, 'innerHTML', {
-                    get() { return row._rowHtml; },
-                    set(rv) { row._rowHtml = String(rv || ''); row._copyBtns = null; row._resetBtns = null; row._moreBtns = null; },
-                  });
-                  row.querySelectorAll = (rsel) => {
-                    if (rsel === '[data-copy-member-code]') {
-                      if (!row._copyBtns) {
-                        row._copyBtns = [...row._rowHtml.matchAll(/data-copy-member-code="([^"]+)"/g)].map((cm) => {
-                          const b = makeNode('button'); b.dataset.copyMemberCode = cm[1]; return b;
-                        });
-                      }
-                      return row._copyBtns;
-                    }
-                    if (rsel === '[data-reset-member-code]') {
-                      if (!row._resetBtns) {
-                        row._resetBtns = [...row._rowHtml.matchAll(/data-reset-member-code="([^"]+)"/g)].map((rm) => {
-                          const b = makeNode('button'); b.dataset.resetMemberCode = rm[1]; return b;
-                        });
-                      }
-                      return row._resetBtns;
-                    }
-                    if (rsel === '[data-user-more]') {
-                      if (!row._moreBtns) {
-                        row._moreBtns = [...row._rowHtml.matchAll(/data-user-more="([^"]+)"/g)].map((mm) => {
-                          const b = makeNode('button'); b.dataset.userMore = mm[1]; return b;
-                        });
-                      }
-                      return row._moreBtns;
-                    }
-                    return [];
-                  };
-                  return row;
-                });
-              },
-            });
-          }
-          this._byId.set(id, child);
-        }
-        return [this._byId.get(id)];
-      }
-      return [];
-    },
-  };
-  return node;
-}
-const modalBody = makeNode('div', 'modal-body');
-const context = vm.createContext({
-  assert, console, el: makeNode, esc: (v) => String(v ?? ''), uiIcon: () => '<svg></svg>',
-  navigator: { clipboard: { writeText: async (text) => { copied.push(text); } } },
-  window: { TidocUI: { setBusy(btn, busy, label) { btn.disabled = !!busy; if (label) btn.textContent = label; } } },
-  $: () => null, document: { querySelectorAll: () => [] },
+const ctx = createTsSandbox({
+  assert,
+  esc: (v) => String(v ?? ''),
+  uiIcon: () => '<svg></svg>',
+  $: () => null,
   State: { batches: [], profiles: [] },
-  setTimeout, clearTimeout,
   toast: (msg, kind) => notices.push({msg, kind}),
   confirm: () => true,
   taskProgress: () => ({close() {}}),
-  refreshEntries: async () => {}, loadProfiles: async () => {},
-  mkBtn: (textContent, style, onclick) => Object.assign(makeNode('button'), {textContent, style, onclick}),
-  modal(opts) { dialog = {...opts, mask: {isConnected: true}, close() {this.closed = true;}}; return dialog; },
+  refreshEntries: async () => {},
+  loadProfiles: async () => {},
+  TidocUI: { setBusy(btn, busy, label) { btn.disabled = !!busy; if (label) btn.textContent = label; } },
   Api: {
     hubSettings: async () => settings,
     hubBatchLinks: async () => ({batches: {}}),
@@ -697,9 +603,34 @@ const context = vm.createContext({
     },
   },
 });
-vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
+const doc = ctx.sandbox.document;
+const el = (tag = 'div', cls = '', html = '') => {
+  const n = doc.createElement(tag);
+  if (cls) n.className = cls;
+  if (html != null) n.innerHTML = html;
+  return n;
+};
+ctx.sandbox.el = el;
+ctx.sandbox.mkBtn = (textContent, style, onclick) => Object.assign(el('button'), {textContent, style, onclick});
+ctx.sandbox.modal = (opts) => {
+  if (opts.body && !doc.body.contains(opts.body)) doc.body.appendChild(opts.body);
+  dialog = {...opts, mask: {isConnected: true}, close() {this.closed = true; opts.onClose?.();}};
+  return dialog;
+};
+Object.defineProperty(ctx.sandbox.navigator, 'clipboard', {
+  configurable: true,
+  value: { writeText: async (text) => { copied.push(text); } },
+});
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'hub-ui.ts'));
+const flush = async () => {
+  await new Promise(r => setImmediate(r));
+  await ctx.sandbox.Vue.nextTick();
+  await new Promise(r => setImmediate(r));
+  await ctx.sandbox.Vue.nextTick();
+};
 (async () => {
-  await vm.runInContext('HubUI.openSettings()', context);
+  await ctx.run('HubUI.openSettings()');
+  await flush();
   const panel = dialog.body.querySelector('#hubAdminPanel');
   const listEl = panel.querySelector('#hubMemberList');
   assert.equal(userListCalls, 1);
@@ -707,73 +638,90 @@ vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
   assert.match(listEl.innerHTML, /TD-ADMN-1111-2222-3333/);
   assert.match(listEl.innerHTML, /TD-MEMB-AAAA-BBBB-CCCC/);
   assert.match(listEl.innerHTML, /旧版登录码尚未补存/);
-  assert.match(listEl.innerHTML, /aria-haspopup="menu">管理/);
+  assert.match(listEl.innerHTML, /aria-haspopup="menu">\s*管理/);
   assert.match(listEl.innerHTML, /账号已停用，启用后可生成或使用登录码/);
   assert.match(listEl.innerHTML, /尚未生成个人登录码/);
 
   // 2. Copy button copies to clipboard without leaking plaintext code into toast!
   const rowU1 = listEl.querySelectorAll('[data-user-row]')[1];
-  await rowU1.querySelectorAll('[data-copy-member-code]')[0].onclick();
+  rowU1.querySelectorAll('[data-copy-member-code]')[0].click();
+  await flush();
   assert.deepEqual(copied, ['TD-MEMB-AAAA-BBBB-CCCC']);
   assert.equal(notices.some(n => n.msg.includes('TD-MEMB')), false);
 
   // Even when clipboard rejects, toast must NOT contain the plaintext login code.
-  context.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
-  await rowU1.querySelectorAll('[data-copy-member-code]')[0].onclick();
+  ctx.sandbox.navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+  rowU1.querySelectorAll('[data-copy-member-code]')[0].click();
+  await flush();
   assert.equal(notices.some(n => n.msg.includes('TD-MEMB')), false);
   assert.match(notices.at(-1).msg, /未能写入剪贴板/);
-  context.navigator.clipboard.writeText = async (text) => { copied.push(text); };
+  ctx.sandbox.navigator.clipboard.writeText = async (text) => { copied.push(text); };
 
   // 3. Search & role/status filters run locally with zero extra network calls.
   const roleFilterEl = panel.querySelector('#hubMemberRoleFilter');
   roleFilterEl.value = 'admin';
-  roleFilterEl.onchange();
+  roleFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
   assert.equal(listEl.querySelectorAll('[data-user-row]').length, 1);
   assert.match(listEl.innerHTML, /主管理员/);
   roleFilterEl.value = 'all';
-  roleFilterEl.onchange();
+  roleFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
 
   const statusFilterEl = panel.querySelector('#hubMemberStatusFilter');
   statusFilterEl.value = 'disabled';
-  statusFilterEl.onchange();
+  statusFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
   assert.equal(listEl.querySelectorAll('[data-user-row]').length, 1);
   assert.match(listEl.innerHTML, /空号甲/);
   statusFilterEl.value = 'all';
-  statusFilterEl.onchange();
+  statusFilterEl.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await flush();
 
   const searchEl = panel.querySelector('#hubMemberSearch');
   searchEl.value = '赵审核';
-  searchEl.oninput();
+  searchEl.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  await flush();
   assert.equal(userListCalls, 1);
   assert.equal(listEl.querySelectorAll('[data-user-row]').length, 1);
   assert.match(listEl.innerHTML, /李华/);
 
   // 4. Resetting u2's code updates that exact row in-place immediately without leaking code to toast.
   const rowU2 = listEl.querySelectorAll('[data-user-row]')[0];
-  await rowU2.querySelectorAll('[data-reset-member-code]')[0].onclick();
+  rowU2.querySelectorAll('[data-reset-member-code]')[0].click();
+  await flush();
   assert.match(rowU2.innerHTML, /TD-NEW1-2222-3333-4444/);
   assert.equal(notices.some(n => n.msg.includes('TD-NEW1')), false);
   assert.equal(userListCalls, 1);
 
   // 5. More menu exposes edit / reset / toggle / delete, and self-edit updates connected header.
-  rowU2.querySelectorAll('[data-user-more]')[0].onclick();
+  rowU2.querySelectorAll('[data-user-more]')[0].click();
+  await flush();
   assert.ok(panel.__lastUserMenu);
-  const actions = panel.__lastUserMenu.children.map(c => c.dataset?.userAction).filter(Boolean);
+  const actions = [...panel.__lastUserMenu.children].map(c => c.dataset?.userAction).filter(Boolean);
   assert.deepEqual(actions, ['edit', 'reset-code', 'toggle-disabled', 'delete']);
 
   searchEl.value = '';
-  searchEl.oninput();
+  searchEl.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  await flush();
   const rowAdm = listEl.querySelectorAll('[data-user-row]')[0];
-  rowAdm.querySelectorAll('[data-user-more]')[0].onclick();
-  const admActions = panel.__lastUserMenu.children.map(c => c.dataset?.userAction).filter(Boolean);
+  rowAdm.querySelectorAll('[data-user-more]')[0].click();
+  await flush();
+  const admActions = [...panel.__lastUserMenu.children].map(c => c.dataset?.userAction).filter(Boolean);
   assert.deepEqual(admActions, ['edit', 'reset-code']);
-  await panel.__lastUserMenu.children[0].onclick();
-  dialog.body.querySelector('#hubEditUserName').value = '主管理员改';
+  await [...panel.__lastUserMenu.children][0].onclick();
+  await flush();
+  const editNameEl = dialog.body.querySelector('#hubEditUserName');
+  editNameEl.value = '主管理员改';
+  editNameEl.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  await flush();
   await dialog.footer[1].onclick();
+  await flush();
   assert.equal(settings.name, '主管理员改');
 
   // 6. Delete dialog shows name/irreversibility, refuses u1 with history and offers 改用停用, succeeds on u3.
-  vm.runInContext(`HubUI.openDeleteUserDialog(${JSON.stringify(users[1])}, {supportsDelete: true})`, context);
+  ctx.run(`HubUI.openDeleteUserDialog(${JSON.stringify(users[1])}, {supportsDelete: true})`);
+  await flush();
   assert.match(dialog.body.innerHTML, /张敏/);
   assert.match(dialog.body.innerHTML, /不可恢复/);
   const errEl = dialog.body.querySelector('#hubDeleteUserError');
@@ -781,18 +729,19 @@ vm.runInContext(fs.readFileSync(process.argv[1], 'utf8'), context);
   const delBtn = dialog.footer[2];
   assert.equal(disableBtn.classList.contains('hidden'), true);
   await delBtn.onclick();
+  await flush();
   assert.match(errEl.textContent, /停用/);
   assert.equal(disableBtn.classList.contains('hidden'), false);
   await disableBtn.onclick();
+  await flush();
   assert.equal(users.find(u => u.id === 'u1').disabled, true);
 
-  vm.runInContext(`HubUI.openDeleteUserDialog(${JSON.stringify(users[3])}, {supportsDelete: true})`, context);
+  ctx.run(`HubUI.openDeleteUserDialog(${JSON.stringify(users[3])}, {supportsDelete: true})`);
+  await flush();
   await dialog.footer[1].onclick();
+  await flush();
   assert.equal(users.some(u => u.id === 'u3'), false);
 })().catch(e => { console.error(e); process.exitCode = 1; });
 """
-    res = subprocess.run(
-        [node, "-e", harness, str(source)],
-        capture_output=True, text=True, encoding="utf-8", timeout=15,
-    )
+    res = run_node_script(harness, timeout=15, check=False)
     assert res.returncode == 0, res.stderr

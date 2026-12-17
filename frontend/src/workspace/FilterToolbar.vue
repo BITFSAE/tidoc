@@ -129,7 +129,6 @@ function clearRailwayFilters() {
 
 function clearAll() {
   cancelSearch();
-  railwayBarState.invoiceType = '';
   clearAllFilters();
 }
 

@@ -1,7 +1,8 @@
+import { railwayBarState } from '../railway/state';
 import { RailwayUI } from '../railway-ui';
 import { HubUI } from '../hub-ui';
 import { profileState, filterState, batchState } from './state';
-import { $$, $, VIEW_GROUP_BY_KEY, VIEW_GROUP_BY_EXPLICIT_KEY, VIEW_GROUP_BY_MODES } from './common';
+import { $$, VIEW_GROUP_BY_KEY, VIEW_GROUP_BY_EXPLICIT_KEY, VIEW_GROUP_BY_MODES } from './common';
 import { persistViewPreference, setProfileChipHidden } from './startup';
 import { refreshEntries } from './filters';
 import { renderEntries } from './entries';
@@ -40,17 +41,8 @@ export function toggleEntryGrouping(mode: string): void {
 
 // 自绘下拉和铁路条件使用原生 select，分组、可见性与筛选状态独立。
 export function syncFilterControlStates(): void {
-  const fields = {
-    filterTitle: filterState.activeTitle, filterProfile: filterState.profileFilter,
-    filterTag: filterState.tagFilter, filterHubReview: filterState.reviewFilter,
-  };
-  for (const [id, value] of Object.entries(fields)) {
-    document.getElementById(id)?.closest('.chip-select')?.classList.toggle('is-filtered', !!value);
-  }
   syncGroupingControls();
   if (typeof RailwayUI !== 'undefined') RailwayUI.syncControls();
-  const clearButton = $('#clearFilters') as HTMLButtonElement | null;
-  if (clearButton) clearButton.disabled = !hasAnyFilter();
 }
 
 export function hasNonBatchFilters(): boolean {
@@ -73,11 +65,8 @@ export function resetNonBatchFilters({ keepKeyword = false }: { keepKeyword?: bo
   filterState.quickView = 'all';
   filterState.checkCategory = '';
   filterState.tagFilter = filterState.notesFilter = filterState.paymentCountFilter = '';
-  if (typeof RailwayUI !== 'undefined') {
-    const type = $('#filterInvoiceType') as HTMLSelectElement | null;
-    if (type) type.value = '';
-    RailwayUI.clearConditions();
-  }
+  railwayBarState.invoiceType = '';
+  if (typeof RailwayUI !== 'undefined') RailwayUI.clearConditions();
 }
 
 export function setHubReviewFilter(reviewState = ''): Promise<void> {

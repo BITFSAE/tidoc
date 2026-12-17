@@ -278,7 +278,21 @@ def test_type_chip_and_passenger_group_visibility_follow_scope_and_view():
   assert.equal(passengerOpt().hidden, true);
   assert.equal(corridorOpt().hidden, true);
 
-  // Clear-all resets invoiceType reactively as well.
+  // Archive navigation must clear the query as well as the visible control.
+  State.keyword = '示例';
+  const destinations = [];
+  focusBatch = id => destinations.push(id);
+  jumpToArchivedMatches('clear');
+  assert.deepEqual(destinations, [ARCHIVED_BATCH_ID]);
+  assert.equal(State.keyword, '示例');
+  assert.equal(RailwayUI.active(), false);
+  await Vue.nextTick();
+  assert.equal(typeSel.value, '');
+
+  typeSel.value = 'general';
+  typeSel.dispatchEvent(new Event('change', { bubbles: true }));
+  await Vue.nextTick();
+  assert.equal(RailwayUI.active(), true);
   globalThis.renderBatchFolders = () => {};
   document.getElementById('clearFilters').click();
   await Vue.nextTick();

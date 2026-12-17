@@ -133,7 +133,7 @@ export interface EntryCardViewModel {
   owner: EntryCardOwnerBadge | null;
   hasBatches: boolean;
   batchBadges: EntryCardBatchBadge[];
-  hubBadgeHtml: string;
+  hubBadge: ReturnType<typeof import('../hub/entries').cardBadge>;
   checkBadge: EntryCardCheckBadge | null;
   hasManualChanges: boolean;
   modifiedTooltip: string;
@@ -146,7 +146,6 @@ export interface EntryCardViewModel {
   notesCur: string;
   tags: string[];
   batchNote: string;
-  hubCardNoteHtml: string;
   totalText: string;
   paidDiff: boolean;
   paidCur: string;

@@ -2,7 +2,6 @@ import { reactive } from 'vue';
 import { Api } from '../api';
 import {
   State,
-  esc,
   focusBatch,
   isEntryReimbursed,
   loadBatches,
@@ -80,43 +79,40 @@ export function entrySharedBatch(entry: TidocEntry | null | undefined): {
   return null;
 }
 
-export function badgeHtml(entry: TidocEntry | null | undefined): string {
+export function cardBadge(entry: TidocEntry | null | undefined) {
   const hub = entry?.hub;
-  if (!matchesCurrentHub(hub) || !hub) return '';
-  const st = hub.review_state || '';
+  if (!hub || !matchesCurrentHub(hub)) return null;
   const space = hub.space_name ? `「${hub.space_name}」` : '共享区';
-  if (st === 'needs_fix') {
-    const tip = hub.review_note ? `${space} 审核退回：${hub.review_note}` : `${space} 审核退回修改`;
-    return `<span class="badge hub-needs-fix" data-tooltip="${esc(tip)}">待修改</span>`;
+  switch (hub.review_state) {
+    case 'needs_fix': {
+      const note = hub.review_note;
+      return { kind: 'needs-fix', label: '待修改', note,
+        tip: note ? `${space} 审核退回：${note}` : `${space} 审核退回修改` };
+    }
+    case 'updated':
+      return { kind: 'updated', label: '待复核', tip: `${space} 已重新提交，等待汇总人复核` };
+    case 'locked':
+      return { kind: 'locked', label: '已审核', tip: `${space} 已审核通过并锁定，队员不可修改；管理员可恢复待审核` };
+    case 'withdrawn':
+      return { kind: 'withdrawn', label: '已撤回', tip: `${space} 已撤回` };
+    default:
+      return null;
   }
-  if (st === 'updated') {
-    return `<span class="badge hub-updated" data-tooltip="${esc(`${space} 已重新提交，等待汇总人复核`)}">待复核</span>`;
-  }
-  if (st === 'locked') {
-    return `<span class="badge hub-locked" data-tooltip="${esc(`${space} 已审核通过并锁定，队员不可修改；管理员可恢复待审核`)}">已审核</span>`;
-  }
-  if (st === 'withdrawn') {
-    return `<span class="badge hub-withdrawn" data-tooltip="${esc(`${space} 已撤回`)}">已撤回</span>`;
-  }
-  return '';
 }
 
-export function cardNoteHtml(entry: TidocEntry | null | undefined): string {
+export function detailBanner(
+  entry: TidocEntry | null | undefined,
+  onChanged?: OnDoneCallback,
+  { beforeAction }: DetailBannerOptions = {},
+) {
   const hub = entry?.hub;
-  if (!matchesCurrentHub(hub) || hub?.review_state !== 'needs_fix' || !hub.review_note) return '';
-  return `<div class="hub-review-note" data-tooltip-overflow="${esc(hub.review_note)}">审核意见：${esc(hub.review_note)}</div>`;
-}
-
-export function detailBannerHtml(entry: TidocEntry | null | undefined): string {
-  const hub = entry?.hub;
-  if (!matchesCurrentHub(hub) || !hub || !entry) return '';
+  if (!matchesCurrentHub(hub) || !hub || !entry) return null;
   const reimbLocked = typeof isEntryReimbursed === 'function' && isEntryReimbursed(entry);
   const label = REVIEW_LABELS[hub.review_state || ''] || hub.review_state || '已同步';
   const canApprove = !reimbLocked && canQuickApprove(entry);
   const canRevert = !reimbLocked && canRevertReview(entry);
   const canPush = !reimbLocked && hubStore.state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
   const canReview = !reimbLocked && isAdmin() && hub.review_state !== 'withdrawn';
-  const canWithdraw = !reimbLocked && hubStore.state.connected && hub.review_state !== 'withdrawn' && (hub.review_state !== 'locked' || isAdmin());
   const profiles = (State.profiles || []) as Array<{ id: string; name: string }>;
   const localName = entry.profile_name || profiles.find((p) => p.id === entry.profile_id)?.name || '';
   const badgeTip = hub.review_state === 'locked'
@@ -125,22 +121,27 @@ export function detailBannerHtml(entry: TidocEntry | null | undefined): string {
   const pushTitle = hub.space_name
     ? `将本条修改与新材料直接上传到共享区「${hub.space_name}」`
     : '将本条修改与新材料直接上传到当前共享区';
-  return `<div class="hub-detail-bar is-${esc(hub.review_state || 'submitted')}">
-      <div class="hub-detail-copy">
-        <b>共享区 · ${esc(hub.space_name || '已关联')}</b>
-        <span class="badge hub-${esc(hub.review_state || 'submitted')}"${badgeTip ? ` title="${esc(badgeTip)}"` : ''}>${esc(label)}</span>
-        ${hub.owner_name && hub.owner_name !== localName ? `<span class="hub-detail-meta">共享报账人 ${esc(hub.owner_name)}</span>` : ''}
-        ${hub.review_note ? `<div class="hub-detail-note">审核意见：${esc(hub.review_note)}</div>` : ''}
-      </div>
-      <div class="hub-detail-actions">
-        ${canApprove ? '<button type="button" class="btn small primary" data-hub-detail-approve title="审核通过并锁定（通过后队员不可修改，管理员可恢复待审核）">审核通过</button>' : ''}
-        ${canApprove ? '<button type="button" class="btn small ghost" data-hub-detail-return title="退回给队员修改并填写原因">退回修改</button>' : ''}
-        ${canRevert ? '<button type="button" class="btn small ghost" data-hub-detail-revert title="解除锁定并恢复为待审核，允许队员修改或重新审查">恢复待审核</button>' : ''}
-        ${canPush ? `<button type="button" class="btn small ghost" data-hub-detail-push title="${esc(pushTitle)}">上传更新</button>` : ''}
-        ${canReview ? '<button type="button" class="btn small ghost" data-hub-detail-review>审核状态</button>' : ''}
-        ${canWithdraw ? '<button type="button" class="btn small ghost" data-hub-detail-withdraw>撤回</button>' : ''}
-      </div>
-    </div>`;
+  const runWithFlush = async (fn: () => unknown) => {
+    if (typeof beforeAction === 'function') {
+      const ok = await beforeAction();
+      if (ok === false) return;
+    }
+    return fn();
+  };
+  const options = (event: MouseEvent) => ({
+    button: event.currentTarget as HTMLButtonElement, onDone: onChanged, beforeSubmit: beforeAction,
+  });
+  return {
+    state: hub.review_state || 'submitted', space: hub.space_name || '已关联',
+    owner: hub.owner_name !== localName ? hub.owner_name : '', note: hub.review_note,
+    label, badgeTip, pushTitle, canApprove, canRevert, canPush, canReview,
+    approve: (event: MouseEvent) => quickApproveEntry(entry, options(event)),
+    returnEntry: () => runWithFlush(() => openReturnDialog(entry, { onDone: onChanged })),
+    revert: (event: MouseEvent) => quickRevertReview(entry, options(event)),
+    push: (event: MouseEvent) => pushEntryUpdate(entry, options(event)),
+    review: () => runWithFlush(() => openReviewDialog(entry, { onDone: onChanged })),
+    withdraw: () => runWithFlush(() => withdrawEntryFlow(entry, { onDone: onChanged })),
+  };
 }
 
 export function detailHeaderAction(entry: TidocEntry, onChanged?: OnDoneCallback): HTMLButtonElement | null {
@@ -173,57 +174,6 @@ export function detailHeaderAction(entry: TidocEntry, onChanged?: OnDoneCallback
   return button;
 }
 
-export function bindDetailBanner(
-  body: HTMLElement,
-  entry: TidocEntry,
-  onChanged?: OnDoneCallback,
-  { beforeAction }: DetailBannerOptions = {},
-): void {
-  const runWithFlush = async (fn: () => unknown) => {
-    if (typeof beforeAction === 'function') {
-      const ok = await beforeAction();
-      if (ok === false) return;
-    }
-    return fn();
-  };
-  const approveBtn = body.querySelector('[data-hub-detail-approve]') as HTMLButtonElement | null;
-  if (approveBtn) {
-    approveBtn.onclick = () => quickApproveEntry(entry, {
-      button: approveBtn,
-      onDone: onChanged,
-      beforeSubmit: beforeAction,
-    });
-  }
-  const returnBtn = body.querySelector('[data-hub-detail-return]') as HTMLButtonElement | null;
-  if (returnBtn) {
-    returnBtn.onclick = () => runWithFlush(() => openReturnDialog(entry, { onDone: onChanged }));
-  }
-  const revertBtn = body.querySelector('[data-hub-detail-revert]') as HTMLButtonElement | null;
-  if (revertBtn) {
-    revertBtn.onclick = () => quickRevertReview(entry, {
-      button: revertBtn,
-      onDone: onChanged,
-      beforeSubmit: beforeAction,
-    });
-  }
-  const pushBtn = body.querySelector('[data-hub-detail-push]') as HTMLButtonElement | null;
-  if (pushBtn) {
-    pushBtn.onclick = () => pushEntryUpdate(entry, {
-      button: pushBtn,
-      onDone: onChanged,
-      beforeSubmit: beforeAction,
-    });
-  }
-  const reviewBtn = body.querySelector('[data-hub-detail-review]') as HTMLButtonElement | null;
-  if (reviewBtn) {
-    reviewBtn.onclick = () => runWithFlush(() => openReviewDialog(entry, { onDone: onChanged }));
-  }
-  const withdrawBtn = body.querySelector('[data-hub-detail-withdraw]') as HTMLButtonElement | null;
-  if (withdrawBtn) {
-    withdrawBtn.onclick = () => runWithFlush(() => withdrawEntryFlow(entry, { onDone: onChanged }));
-  }
-}
-
 export async function openPullPreview(
   space: Pick<HubSpace, 'id' | 'name'> & Partial<HubSpace>,
   { onDone, batchId = '' }: { onDone?: OnDoneCallback; batchId?: string } = {},
@@ -238,12 +188,6 @@ export async function openPullPreview(
     const preview = await Api.hubPreviewPull(space.id, schemeId);
     progress.close();
     const withdrawn = preview.withdrawn_local || [];
-    const withdrawnBanner = withdrawn.length
-      ? `<div class="bindle-integrity-warning hub-withdrawn-banner">
-          <b>有 ${withdrawn.length} 条本机已拉取条目在共享区被撤回</b>
-          <span>${esc(withdrawn.map((w: { owner_name?: string; invoice_no?: string; seller?: string }) => `${w.owner_name || '成员'} · ${w.invoice_no || w.seller || '未命名'}`).join('、'))}（本机记录会保留，不会被自动删除）。</span>
-        </div>`
-      : '';
     if (!preview.entries?.length && !withdrawn.length) {
       toast(`共享区「${space.name}」目前没有可拉取的条目`, 'ok');
       return;
@@ -281,7 +225,7 @@ export async function openPullPreview(
       suggestedBatchName: space.name,
       defaults: batchId ? { batchMode: 'existing', batchId } : undefined,
       comparisonLabel: '共享区',
-      sourceBanner: withdrawnBanner,
+      withdrawnLabels: withdrawn.map(w => `${w.owner_name || '成员'} · ${w.invoice_no || w.seller || '未命名'}`),
       entryReviewLabel: (entry: { hub_meta?: { review_state?: string } }) =>
         REVIEW_LABELS[entry.hub_meta?.review_state || ''] || '审核意见已更新',
       confirmLabel: '同步到本机',

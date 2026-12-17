@@ -140,13 +140,13 @@ export async function openEntryDetail(
     && (State.paymentAiAvailable || payments.some((a) => a.recognition_status))
   );
   const payAiFlagged = (e.check_lines || []).some((line) => line.category === 'payment' && !line.reviewed);
-  const hubBannerHtml = HubUI.detailBannerHtml(e);
   const vueApp = createApp(EntryDetailModal, {
     entry: e,
     reimbBatch,
     reimbLocked,
     railway,
-    hubBannerHtml,
+    banner: HubUI.detailBanner(e, async () => { await reopen({ affectsStatus: true }); },
+      { beforeAction: flushDetailSaves }),
     showOcrSection: Boolean(e.ocr_recognized || (!railway && State.ocrStatus?.available)),
     showPayAiSection,
     payAiFlagged,
@@ -159,15 +159,6 @@ export async function openEntryDetail(
     },
   });
   vueApp.mount(body);
-
-  HubUI.bindDetailBanner(
-    body,
-    e,
-    async () => {
-      await reopen({ affectsStatus: true });
-    },
-    { beforeAction: flushDetailSaves },
-  );
 
   const stepDetail = (delta: number, fromButton = false): boolean => {
     const ids = detailEntryIds();

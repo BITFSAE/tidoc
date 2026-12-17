@@ -41,7 +41,7 @@ function makeCardModel(overrides: Partial<EntryCardViewModel> = {}): EntryCardVi
     owner: null,
     hasBatches: false,
     batchBadges: [],
-    hubBadgeHtml: '',
+    hubBadge: null,
     checkBadge: null,
     hasManualChanges: false,
     modifiedTooltip: '',
@@ -54,7 +54,6 @@ function makeCardModel(overrides: Partial<EntryCardViewModel> = {}): EntryCardVi
     notesCur: '',
     tags: [],
     batchNote: '',
-    hubCardNoteHtml: '',
     totalText: '¥150.00',
     paidDiff: false,
     paidCur: '',
@@ -129,6 +128,7 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
       model: makeCardModel({
         id: 'e1',
         itemTitle: '铝型材加工',
+        hubBadge: { kind: 'needs-fix', label: '待修改', tip: '退回修改', note: '<b>请核对</b>' },
         totalText: '¥150.00',
         paidDiff: true,
         paidCur: '140.00',
@@ -188,6 +188,8 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
       archivedMatch: null,
       onJumpArchived: () => {},
     });
+    assert.equal(host.querySelector('.hub-needs-fix')?.textContent, '待修改');
+    assert.equal(host.querySelector('.hub-review-note')?.textContent, '审核意见：<b>请核对</b>');
 
     const cards = host.querySelectorAll('.entry-card');
     assert.equal(cards.length, 2);

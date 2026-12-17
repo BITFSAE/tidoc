@@ -131,7 +131,7 @@ onUnmounted(() => {
             :owner="null"
             :has-batches="model.hasBatches"
             :batch-badges="model.batchBadges"
-            :hub-badge-html="model.hubBadgeHtml"
+            :hub-badge="model.hubBadge"
             :check-badge="model.checkBadge"
             :has-manual-changes="model.hasManualChanges"
             :modified-tooltip="model.modifiedTooltip"
@@ -161,7 +161,7 @@ onUnmounted(() => {
             :owner="model.owner"
             :has-batches="model.hasBatches"
             :batch-badges="model.batchBadges"
-            :hub-badge-html="model.hubBadgeHtml"
+            :hub-badge="model.hubBadge"
             :check-badge="model.checkBadge"
             :has-manual-changes="model.hasManualChanges"
             :modified-tooltip="model.modifiedTooltip"
@@ -188,7 +188,7 @@ onUnmounted(() => {
       <div v-if="model.batchNote" class="batch-entry-note" :data-tooltip-overflow="model.batchNote">
         <HtmlFragment :html="model.noteIconHtml" />{{ model.batchNote }}
       </div>
-      <HtmlFragment v-if="model.hubCardNoteHtml" :html="model.hubCardNoteHtml" />
+      <div v-if="model.hubBadge?.note" class="hub-review-note" :data-tooltip-overflow="model.hubBadge.note">审核意见：{{ model.hubBadge.note }}</div>
     </div>
     <div ref="rightRef" class="entry-right" @click.capture="onRightClickCapture">
       <div class="entry-total">{{ model.totalText }}</div>

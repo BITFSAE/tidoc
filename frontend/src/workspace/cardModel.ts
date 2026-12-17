@@ -119,9 +119,7 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     owner,
     hasBatches: allBatches.length > 0,
     batchBadges,
-    hubBadgeHtml: typeof HubUI !== 'undefined' && typeof HubUI.badgeHtml === 'function'
-      ? HubUI.badgeHtml(e as unknown as TidocEntry)
-      : '',
+    hubBadge: typeof HubUI !== 'undefined' ? HubUI.cardBadge?.(e as unknown as TidocEntry) ?? null : null,
     checkBadge: entryCheckBadgeData(e),
     hasManualChanges,
     modifiedTooltip,
@@ -134,9 +132,6 @@ export function buildEntryCardModel(e: WorkspaceEntry): EntryCardViewModel {
     notesCur,
     tags: Array.isArray(e.tags) ? e.tags : [],
     batchNote,
-    hubCardNoteHtml: typeof HubUI !== 'undefined' && typeof HubUI.cardNoteHtml === 'function'
-      ? HubUI.cardNoteHtml(e as unknown as TidocEntry)
-      : '',
     totalText: String(fmtMoney(e.total)),
     paidDiff,
     paidCur,

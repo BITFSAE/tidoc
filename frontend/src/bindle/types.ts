@@ -88,7 +88,7 @@ export interface BindleImportPreviewOptions {
   progressText?: string;
   busyText?: string;
   sourceLabel?: string;
-  sourceBanner?: string;
+  withdrawnLabels?: string[];
   suggestedBatchName?: string;
   comparisonLabel?: string;
   defaults?: BindlePreviewDefaults;

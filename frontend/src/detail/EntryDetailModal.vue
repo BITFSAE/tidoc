@@ -29,7 +29,7 @@ const props = defineProps<{
   reimbBatch: EntryBatchSummary | null;
   reimbLocked: boolean;
   railway: boolean;
-  hubBannerHtml: string;
+  banner: ReturnType<typeof import('../hub/entries').detailBanner>;
   showOcrSection: boolean;
   showPayAiSection: boolean;
   payAiFlagged: boolean;
@@ -125,7 +125,22 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
   <p v-if="reimbLocked && reimbBatch" class="reimb-detail-lock-notice">
     所属批次「{{ reimbBatch.name }}」已{{ reimbBatch.reimbursement_date ? `于 ${reimbBatch.reimbursement_date} ` : '' }}报销并锁定，仅可修改备注和标签。
   </p>
-  <div v-if="hubBannerHtml" style="display:contents" v-html="hubBannerHtml"></div>
+  <div v-if="banner" class="hub-detail-bar" :class="'is-' + banner.state">
+    <div class="hub-detail-copy">
+      <b>共享区 · {{ banner.space }}</b>
+      <span class="badge" :class="'hub-' + banner.state" :title="banner.badgeTip || undefined">{{ banner.label }}</span>
+      <span v-if="banner.owner" class="hub-detail-meta">共享报账人 {{ banner.owner }}</span>
+      <div v-if="banner.note" class="hub-detail-note">审核意见：{{ banner.note }}</div>
+    </div>
+    <div class="hub-detail-actions">
+      <button v-if="banner.canApprove" type="button" class="btn small primary" data-hub-detail-approve title="审核通过并锁定（通过后队员不可修改，管理员可恢复待审核）" @click="banner.approve">审核通过</button>
+      <button v-if="banner.canApprove" type="button" class="btn small ghost" data-hub-detail-return title="退回给队员修改并填写原因" @click="banner.returnEntry">退回修改</button>
+      <button v-if="banner.canRevert" type="button" class="btn small ghost" data-hub-detail-revert title="解除锁定并恢复为待审核，允许队员修改或重新审查" @click="banner.revert">恢复待审核</button>
+      <button v-if="banner.canPush" type="button" class="btn small ghost" data-hub-detail-push :title="banner.pushTitle" @click="banner.push">上传更新</button>
+      <button v-if="banner.canReview" type="button" class="btn small ghost" data-hub-detail-review @click="banner.review">审核状态</button>
+      <button v-if="banner.canPush" type="button" class="btn small ghost" data-hub-detail-withdraw @click="banner.withdraw">撤回</button>
+    </div>
+  </div>
   <RailwayDetailSummary v-if="railway" :entry="entry">
     <template #amount>
       <LockedField

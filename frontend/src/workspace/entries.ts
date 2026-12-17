@@ -394,7 +394,7 @@ function buildEntryCardHandlers(
   const currentEntry = () => entryRef.current;
   function registerCard(card: HTMLElement): void {
     entryCardNodes.set(currentEntry().id, card);
-    if (model.hubBadgeHtml) card.querySelectorAll('button').forEach(button => { button.tabIndex = -1; });
+    if (model.hubBadge) card.querySelectorAll('button').forEach(button => { button.tabIndex = -1; });
   }
   return {
     onCardClick(card, shiftKey) {

@@ -541,7 +541,7 @@ def test_unlinked_entry_detail_uses_subtle_header_icon_only_inside_shared_batch(
 links = { batch: { space_id: 'nov', space_name: '十一月', auto_sync: false } };
 await run('HubUI.refreshState()');
 const unbatched = { id: 'e-local', seller: '商店', batches: [], hub: null };
-assert.equal(run(`HubUI.detailBannerHtml(${JSON.stringify(unbatched)})`), '');
+assert.equal(run(`HubUI.detailBanner(${JSON.stringify(unbatched)})`), null);
 // Entry outside any shared batch gets no single-entry upload icon.
 assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(unbatched)}, () => {})`), null);
 
@@ -553,7 +553,7 @@ assert.equal(btn.getAttribute('aria-label'), '上传到当前共享区');
 
 const linked = { id: 'e-hub', hub: { remote_entry_id: 'r1', server_url: 'http://local.test', space_name: '十一月', review_state: 'submitted' } };
 assert.equal(run(`HubUI.detailHeaderAction(${JSON.stringify(linked)}, () => {})`), null);
-assert.match(run(`HubUI.detailBannerHtml(${JSON.stringify(linked)})`), /hub-detail-bar/);
+assert.equal(run(`HubUI.detailBanner(${JSON.stringify(linked)})`).space, '十一月');
 """)
 
 
@@ -889,7 +889,7 @@ assert.equal(run(`HubUI.canRevertReview(${JSON.stringify(lockedEntry)})`), true)
 assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(lockedEntry)})`), false);
 assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(withdrawnEntry)})`), false);
 assert.equal(run(`HubUI.canQuickApprove(${JSON.stringify(otherServerEntry)})`), false);
-assert.match(run(`HubUI.badgeHtml(${JSON.stringify(lockedEntry)})`), />已审核</);
+assert.equal(run(`HubUI.cardBadge(${JSON.stringify(lockedEntry)})`).label, '已审核');
 
 // 3. Direct quickApproveEntry clears old return note, guards duplicates, and respects beforeSubmit=false.
 let resolveReview;
@@ -1221,7 +1221,7 @@ pushedCalls.length = 0;
 assert.equal(await run('HubUI.pushEntryUpdate(__movedEntry)'), true);
 assert.equal(pushedCalls[0][1], 'dec');
 assert.equal(pushedCalls[1][1], 'dec');
-assert.doesNotMatch(run('HubUI.detailBannerHtml(__movedEntry)'), /data-hub-detail-push/);
+assert.equal(run('HubUI.detailBanner(__movedEntry)').canPush, false);
 context.__movedEntry.batches = [];
 pushedCalls.length = 0;
 assert.equal(await run('HubUI.pushEntryUpdate(__movedEntry)'), false);
@@ -1258,8 +1258,7 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
     batchInfo: (b) => b?.shared_batch || null,
     batchIndicatorHtml: (b) => (b?.shared_batch ? `<span class="batch-shared-mark">${uiIcon('cloud')}</span>` : ''),
     canSyncBatch: () => true,
-    badgeHtml: () => '',
-    cardNoteHtml: () => '',
+    cardBadge: () => null,
     matchesCurrentHub: () => false,
     entrySharedBatch: () => ({batch: State.batches[1], shared: State.batches[1].shared_batch}),
   };

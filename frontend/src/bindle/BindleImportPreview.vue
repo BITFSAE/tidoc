@@ -37,7 +37,7 @@ const {
   packageProfiles,
   targetBatches,
   sourceLabel,
-  sourceBanner,
+  withdrawnLabels,
   comparisonLabel,
   recognitionSummary,
   hasNewerRecognition,
@@ -111,11 +111,10 @@ const {
       </div>
     </div>
 
-    <div
-      v-if="sourceBanner"
-      style="display: contents"
-      v-html="sourceBanner"
-    ></div>
+    <div v-if="withdrawnLabels.length" class="bindle-integrity-warning hub-withdrawn-banner">
+      <b>有 {{ withdrawnLabels.length }} 条本机已拉取条目在共享区被撤回</b>
+      <span>{{ withdrawnLabels.join('、') }}（本机记录会保留，不会被自动删除）。</span>
+    </div>
 
     <p v-if="recognitionSummary" class="bindle-inline-note" style="margin:0">
       {{ recognitionSummary }}；导入保留原结果。<template v-if="hasNewerRecognition">

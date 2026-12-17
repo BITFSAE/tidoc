@@ -304,7 +304,7 @@ State.batches = [];
 State.currentBatch = null;
 globalThis.Api = {};
 globalThis.AdapterUI = { cardActions: () => '', settings: () => ({}), bindCardActions: () => {} };
-globalThis.HubUI = { badgeHtml: () => '', cardNoteHtml: () => '' };
+globalThis.HubUI = { cardBadge: () => null };
 const roles = (reqPay) => [
   { id: 'invoice', label: '发票', quick_action: true, presentation: 'visible', min_count: 1, required: true },
   { id: 'payment_screenshot', label: '付款截图', quick_action: true, presentation: 'visible', min_count: 0, required: reqPay },

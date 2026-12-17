@@ -90,7 +90,7 @@ export function useBindleImportPreview(
   const initialTag = String(preset?.tag || '').trim();
 
   const sourceLabel = props.options.sourceLabel || baseName(props.path);
-  const sourceBanner = props.options.sourceBanner || '';
+  const withdrawnLabels = props.options.withdrawnLabels || [];
   const comparisonLabel = props.options.comparisonLabel || '包内';
   const recognitionSummary = BindlePreview.recognitionSummary(entries);
   const hasNewerRecognition = entries.some(
@@ -651,7 +651,7 @@ export function useBindleImportPreview(
     packageProfiles,
     targetBatches,
     sourceLabel,
-    sourceBanner,
+    withdrawnLabels,
     comparisonLabel,
     recognitionSummary,
     hasNewerRecognition,

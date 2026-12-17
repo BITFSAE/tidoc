@@ -89,7 +89,7 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
     reimbBatch: null,
     reimbLocked: false,
     railway: false,
-    hubBannerHtml: '',
+    banner: null,
     showOcrSection: false,
     showPayAiSection: false,
     payAiFlagged: false,
@@ -140,7 +140,7 @@ def test_detail_profile_picker_renders_native_options_and_creates_profile():
     reimbBatch: { id: 'b1', name: '9 月批次', archived: false, reimbursement_stage: 'reimbursed', reimbursement_date: '2026-10-02' },
     reimbLocked: true,
     railway: true,
-    hubBannerHtml: '',
+    banner: null,
     showOcrSection: false,
     showPayAiSection: false,
     payAiFlagged: false,
@@ -423,8 +423,7 @@ def test_detail_modal_flushes_pending_saves_and_navigates_with_arrow_keys():
   syncEntryAfterChange = async () => {};
   toast = () => {};
   globalThis.HubUI = {
-    detailBannerHtml: () => '',
-    bindDetailBanner: (_body, _entry, _onChanged, opts) => { hubBeforeAction = opts.beforeAction; },
+    detailBanner: (_entry, _onChanged, opts) => { hubBeforeAction = opts.beforeAction; return null; },
     detailHeaderAction: () => null,
   };
   globalThis.AdapterUI = { decorateEntry: () => {}, settings: () => ({}) };

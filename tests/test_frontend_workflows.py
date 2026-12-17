@@ -928,8 +928,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
     isAdmin: () => hubIsAdmin,
     batchInfo: () => hubShared,
     batchIndicatorHtml: () => '',
-    badgeHtml: () => '',
-    cardNoteHtml: () => '',
+    cardBadge: () => null,
     renderBatchBar: () => {},
     refreshState: async () => {},
   };

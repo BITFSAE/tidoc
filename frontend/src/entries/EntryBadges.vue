@@ -12,7 +12,7 @@ defineProps<{
   owner: EntryCardOwnerBadge | null;
   hasBatches: boolean;
   batchBadges: EntryCardBatchBadge[];
-  hubBadgeHtml: string;
+  hubBadge: ReturnType<typeof import('../hub/entries').cardBadge>;
   checkBadge: EntryCardCheckBadge | null;
   hasManualChanges: boolean;
   modifiedTooltip: string;
@@ -63,7 +63,7 @@ defineProps<{
     tabindex="-1"
     @click.prevent.stop="handlers.onBatchClick()"
   >批次</button>
-  <HtmlFragment v-if="hubBadgeHtml" :html="hubBadgeHtml" />
+  <span v-if="hubBadge" class="badge" :class="'hub-' + hubBadge.kind" :data-tooltip="hubBadge.tip">{{ hubBadge.label }}</span>
   <button
     v-if="checkBadge?.kind === 'warning'"
     type="button"

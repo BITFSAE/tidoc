@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue';
-import { SchemaForm } from '../schema-form';
+import { computed, onMounted, ref, watch } from 'vue';
 import { syncNativeSelects } from '../mount';
-import type { SchemaField, SchemaFormInstance } from './types';
+import SchemaFormView from '../schema/SchemaFormView.vue';
+import type { SchemaFormExposed } from '../schema/types';
+import type { SchemaDescription, SchemaField } from './types';
 
 const props = defineProps<{
   fields: SchemaField[];
@@ -10,30 +11,29 @@ const props = defineProps<{
 }>();
 
 const selectedFieldId = ref(props.fields[0]?.id || '');
-const controlRef = ref<HTMLElement | null>(null);
-let currentForm: SchemaFormInstance | null = null;
+const formRef = ref<SchemaFormExposed | null>(null);
 
-function renderForm(): void {
+const selectedDescription = computed<SchemaDescription>(() => {
   const chosen = props.fields.find((f) => f.id === selectedFieldId.value);
-  currentForm = SchemaForm.create({ fields: chosen ? [chosen] : [], values: {} });
-  if (controlRef.value) {
-    controlRef.value.replaceChildren(currentForm.root);
-    syncNativeSelects(props.hostEl);
-  }
-}
+  return { fields: chosen ? [chosen] : [], values: {} };
+});
 
 onMounted(() => {
-  renderForm();
+  syncNativeSelects(props.hostEl);
 });
 
-watch(selectedFieldId, () => {
-  renderForm();
-});
+watch(
+  selectedFieldId,
+  () => {
+    syncNativeSelects(props.hostEl);
+  },
+  { flush: 'post' },
+);
 
 defineExpose({
   getSelectedFieldId: () => selectedFieldId.value,
-  getValue: () => currentForm?.values()[selectedFieldId.value],
-  errors: (e: unknown) => currentForm?.errors(e),
+  getValue: () => formRef.value?.values()[selectedFieldId.value],
+  errors: (e: unknown) => formRef.value?.errors(e),
 });
 </script>
 
@@ -46,5 +46,7 @@ defineExpose({
       </select>
     </span>
   </label>
-  <div ref="controlRef" data-batch-control></div>
+  <div data-batch-control>
+    <SchemaFormView ref="formRef" :key="selectedFieldId" :description="selectedDescription" />
+  </div>
 </template>

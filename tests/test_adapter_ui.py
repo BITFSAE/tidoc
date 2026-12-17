@@ -37,12 +37,100 @@ ctx.loadTsFile(path.join(FRONTEND_SRC, 'api.ts'));
 
 
 def test_hidden_rows_are_hidden_and_help_text_is_not_a_callout_box():
-    css=read_styles_source()
+    import json
+
+    css = read_styles_source()
     # .form-row 自带 display:flex，会盖过 hidden 属性；条件字段和账户类型联动都靠 hidden。
     assert '.form-row[hidden]' in css
-    source=(FRONTEND_SRC/'schema-form.ts').read_text('utf-8')
-    assert "el('small', 'field-help')" in source
-    assert "el('small', 'hint')" not in source
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+const ctx = createTsSandbox();
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'schema-form.ts'));
+const SchemaForm = ctx.run('SchemaForm');
+const { document } = ctx.sandbox;
+
+const form = SchemaForm.create({
+  fields: [
+    { id: 'reason', label: '事由', type: 'text', required_at: ['export'], help: '填写报销用途' },
+    { id: 'cond', label: '条件项', type: 'text', visible: false, visible_when: { field: 'reason' } },
+    { id: 'secret', label: '隐藏项', type: 'text', presentation: 'hidden' },
+    { id: 'amount', label: '金额', type: 'money', presentation: 'advanced' },
+    { id: 'flag', label: '是否加急', type: 'boolean' },
+    { id: 'tags', label: '标签', type: 'multiselect', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+  ],
+  values: { reason: '出差', tags: ['a'] },
+});
+
+document.body.append(form.root);
+const rows = [...form.root.querySelectorAll('.form-row')];
+const condHiddenInitially = rows[1].hidden;
+const helpNodes = [...form.root.querySelectorAll('small.field-help')];
+const hintNodes = [...form.root.querySelectorAll('.hint')];
+const advanced = form.root.querySelector('details.schema-advanced');
+const initialValues = form.values();
+
+(async () => {
+  form.refreshVisibility({
+    fields: [
+      { id: 'reason', label: '事由', type: 'text', visible: true },
+      { id: 'cond', label: '条件项', type: 'text', visible: true },
+      { id: 'amount', label: '金额', type: 'money', visible: true },
+    ],
+  });
+  const condInput = rows[1].querySelector('input');
+  condInput.value = '补充';
+  condInput.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  const afterUnhideValues = form.values();
+
+  const amountInput = advanced.querySelector('input');
+  amountInput.value = 'not-a-number';
+  amountInput.dispatchEvent(new ctx.sandbox.Event('blur'));
+  await ctx.sandbox.Vue.nextTick();
+  const blurError = advanced.querySelector('.field-error').textContent;
+  const blurInvalid = amountInput.getAttribute('aria-invalid');
+
+  form.errors({
+    message: '校验失败',
+    diagnostics: [{ target: 'entry.amount', message: '金额必须为数字' }],
+  });
+  const summaryLink = form.root.querySelector('.schema-errors a');
+  summaryLink.click();
+  await ctx.sandbox.Vue.nextTick();
+  await ctx.sandbox.Vue.nextTick();
+
+  console.log(JSON.stringify({
+    rowCount: rows.length,
+    condHiddenInitially,
+    helpText: helpNodes[0].textContent,
+    hintCount: hintNodes.length,
+    advancedContainsAmount: Boolean(advanced && advanced.textContent.includes('金额')),
+    initialValues,
+    afterUnhideValues,
+    blurError,
+    blurInvalid,
+    summaryText: form.root.querySelector('.schema-errors p')?.textContent || '',
+    diagnosticError: advanced.querySelector('.field-error').textContent,
+    advancedOpenedOnClick: advanced.open,
+    focusedAfterClick: document.activeElement === amountInput,
+  }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['rowCount'] == 5
+    assert out['condHiddenInitially'] is True
+    assert out['helpText'] == '填写报销用途'
+    assert out['hintCount'] == 0
+    assert out['advancedContainsAmount'] is True
+    assert out['initialValues'] == {'reason': '出差', 'amount': None, 'flag': None, 'tags': ['a']}
+    assert out['afterUnhideValues']['cond'] == '补充'
+    assert out['blurError'] == '请填写有效数字。'
+    assert out['blurInvalid'] == 'true'
+    assert out['summaryText'] == '校验失败'
+    assert out['diagnosticError'] == '金额必须为数字'
+    assert out['advancedOpenedOnClick'] is True
+    assert out['focusedAfterClick'] is True
 
 
 def test_scheme_details_reports_package_baseline_apart_from_local_overrides(api):
@@ -98,10 +186,10 @@ def test_tooltips_stay_above_dropdown_menus_and_option_tips_only_show_when_trunc
     css=read_styles_source()
     z=lambda selector:int(re.search(re.escape(selector)+r'\s*\{[^}]*?z-index:\s*(\d+)',css).group(1))
     assert z('.fast-tooltip')>z('.select-menu')>z('.entry-context-menu')
-    select=(FRONTEND_SRC/'select.ts').read_text('utf-8')
-    assert 'MENU_Z = 400' in select and z('.select-menu')==400
-    menu=select.split('function renderMenu(',1)[1].split('function openMenu(',1)[0]
-    assert 'title=' not in menu and 'data-tooltip-overflow' in menu
+    controller=(FRONTEND_SRC/'select/controller.ts').read_text('utf-8')
+    assert 'SELECT_MENU_Z = 400' in controller and z('.select-menu')==400
+    menu=(FRONTEND_SRC/'select/SelectMenu.vue').read_text('utf-8')
+    assert 'title=' not in menu and ':data-tooltip-overflow="option.label"' in menu
     app=(FRONTEND_SRC/'workspace/startup.ts').read_text('utf-8')
     tooltips=app.split('function setupFastTooltips()',1)[1].split('let autoUpdateCheckTimer',1)[0]
     # 展开下拉或右键菜单时只显示菜单内的提示；提示放在列表侧边；点击或按键后立即收起。
@@ -153,7 +241,7 @@ console.log(JSON.stringify(out));
 
 
 def _run_adapter_ui(script, payload):
-    """在 Node 里加载真实的 adapter-ui.ts（不需要 DOM），把 payload 交给 script，返回它打印的 JSON。"""
+    """在 Node 里加载真实的 adapter-ui.ts，把 payload 交给 script，返回它打印的 JSON。"""
     import json
 
     harness=r"""
@@ -163,8 +251,21 @@ const ctx=createTsSandbox({
   esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 });
 ctx.loadTsFile(path.join(FRONTEND_SRC,'adapter-ui.ts'));
-const logic=ctx.loadSubModule(path.join(FRONTEND_SRC,'adapter/logic.ts'));
-const A={...ctx.run('AdapterUI'),diagnosticsMarkup:logic.diagnosticsMarkup,exportNameMarkup:logic.exportNameMarkup};
+function render(name, props) {
+  const component=ctx.loadSubModule(path.join(FRONTEND_SRC,'adapter',name+'.vue')).default;
+  const host=ctx.sandbox.document.createElement('div');
+  const app=ctx.sandbox.Vue.createApp(component,props);
+  app.mount(host);
+  const result={html:host.innerHTML,values:[...host.querySelectorAll('[data-output-name]')].map(n=>n.value)};
+  app.unmount();
+  return result;
+}
+const A={...ctx.run('AdapterUI'),
+  diagnosticsMarkup:(items,entries)=>render('DiagnosticsList',{items,entries}).html,
+  exportNames:(groups,outputNames={},invalidNames=new Set())=>render('ExportOutputItem',{
+    groups,outputNames,invalidNames,row:{supported:true,checked:true,output:{id:'docx'},definition:null}
+  })
+};
 const input=JSON.parse(process.argv[2]);
 """+script
     result=run_node_script(harness,json.dumps(payload))
@@ -283,14 +384,14 @@ def test_export_names_are_inline_inputs_that_keep_typed_names_and_escape_private
     out=_run_adapter_ui(r"""
 const groups=[{group_id:'one',filename:'材料<&>.docx',title:{name:'示例<大学>'},payee:{name:'张<三>',account_tail:'1234'}},{group_id:'two',filename:'无账号.docx',payee:{name:'单位'}}];
 const warning=[{code:'W',severity:'warning',message:'核对<&>'},{code:'I',severity:'info',message:'仅供参考'}];
-console.log(JSON.stringify({many:A.exportNameMarkup(groups),single:A.exportNameMarkup([groups[1]]),typed:A.exportNameMarkup([groups[1]],{two:'我的"名称"'},new Set(['two'])),notes:A.diagnosticsMarkup(warning)}));
+console.log(JSON.stringify({many:A.exportNames(groups),single:A.exportNames([groups[1]]),typed:A.exportNames([groups[1]],{two:'我的"名称"'},new Set(['two'])),notes:A.diagnosticsMarkup(warning)}));
 """,{})
-    assert out['many'].count('data-output-name=')==2
-    assert '材料&lt;&amp;&gt;' in out['many'] and '.docx' in out['many']
-    assert '示例&lt;大学&gt; · 张&lt;三&gt;' in out['many'] and '单位' in out['many']
-    assert 'export-name-label' not in out['single'] and 'value="无账号"' in out['single']
-    assert 'value="我的&quot;名称&quot;"' in out['typed'] and 'aria-invalid="true"' in out['typed']
-    assert 'aria-invalid' not in out['single']
+    assert out['many']['values']==['材料<&>', '无账号']
+    assert '示例&lt;大学&gt; · 张&lt;三&gt;' in out['many']['html'] and '.docx' in out['many']['html']
+    assert '1234' not in out['many']['html']
+    assert 'export-name-label' not in out['single']['html'] and out['single']['values']==['无账号']
+    assert out['typed']['values']==['我的"名称"'] and 'aria-invalid="true"' in out['typed']['html']
+    assert 'aria-invalid' not in out['single']['html']
     assert 'is-warning' in out['notes'] and 'is-info' in out['notes'] and '核对&lt;&amp;&gt;' in out['notes']
 
 
@@ -418,11 +519,509 @@ console.log(JSON.stringify({
 
 
 def test_bitfsae_recovery_prompt_wiring_and_first_run_order():
-    adapter_ui = (FRONTEND_SRC / 'adapter-ui.ts').read_text('utf-8')
-    setup_dialog = (FRONTEND_SRC / 'adapter/SetupChoiceDialog.vue').read_text('utf-8')
+    import json
+
     startup_ts = (FRONTEND_SRC / 'workspace/startup.ts').read_text('utf-8')
-    assert "['org.bitfsae.reimbursement', 'org.tidoc.generic']" in setup_dialog
-    assert 'async function maybePromptBitfsaeRecovery(' in adapter_ui
-    assert 'Api.restoreDefaultBitfsaeScheme()' in adapter_ui
-    assert 'Api.dismissBitfsaeSchemeRecovery(' in adapter_ui
     assert 'AdapterUI.maybePromptBitfsaeRecovery(data.scheme_recovery)' in startup_ts
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const calls = [];
+const toasts = [];
+let modalOpens = [];
+
+const ctx = createTsSandbox({
+  el: (tag, cls) => {
+    const node = ctx.sandbox.document.createElement(tag);
+    if (cls) node.className = cls;
+    return node;
+  },
+  mkBtn: (text, cls, onclick) => {
+    const b = ctx.sandbox.document.createElement('button');
+    b.type = 'button';
+    b.textContent = text;
+    if (cls) b.className = cls;
+    b.onclick = onclick;
+    return b;
+  },
+  $: (sel) => ctx.sandbox.document.querySelector(sel),
+  modal: (opts) => {
+    const mask = ctx.sandbox.document.createElement('div');
+    mask.className = 'modal-mask';
+    if (opts.body instanceof ctx.sandbox.Node) mask.append(opts.body);
+    const footer = ctx.sandbox.document.createElement('div');
+    for (const f of opts.footer || []) footer.append(f);
+    mask.append(footer);
+    ctx.sandbox.document.body.append(mask);
+    const handle = {
+      mask,
+      body: opts.body,
+      close() {
+        mask.remove();
+        opts.onClose?.();
+      },
+      requestClose() { handle.close(); },
+    };
+    modalOpens.push(handle);
+    return handle;
+  },
+  toast: (msg, kind) => toasts.push({ msg, kind }),
+  refreshTitleOptions: async () => calls.push('refreshTitleOptions'),
+  loadBatches: async () => calls.push('loadBatches'),
+  refreshEntries: async () => calls.push('refreshEntries'),
+  applyOcrUiVisibility: () => {},
+  State: {},
+  TITLE_CLASS: {},
+  TITLE_SHORT: {},
+  Api: {
+    listSchemes: async () => [{ id: 's-bitfsae', name: 'BITFSAE', package_id: 'org.bitfsae.reimbursement', is_default: true, definition: { scheme: { titles: [], settings: {} }, effective_settings: {}, materials: [], outputs: [], rules: [], fields: [], manifest: { name: 'BITFSAE' } } }],
+    materialRequirements: async () => ({}),
+    paymentAiSettings: async () => ({ enabled: false, available: false }),
+    restoreDefaultBitfsaeScheme: async () => {
+      calls.push('restoreDefaultBitfsaeScheme');
+      return { target_scheme_name: 'BITFSAE 车队报账', rebound_entries: 2 };
+    },
+    dismissBitfsaeSchemeRecovery: async (permanent) => {
+      calls.push(['dismissBitfsaeSchemeRecovery', Boolean(permanent)]);
+    },
+  },
+});
+
+const mountMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'mount.ts'));
+const SetupChoiceDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/SetupChoiceDialog.vue')).default;
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'adapter-ui.ts'));
+const A = ctx.run('AdapterUI');
+
+(async () => {
+  // 1. SetupChoiceDialog order: org.bitfsae.reimbursement first, org.tidoc.generic second
+  const setupHost = ctx.sandbox.document.createElement('div');
+  const chosenIds = [];
+  mountMod.mountVue(setupHost, SetupChoiceDialog, {
+    schemes: [
+      { id: 'other', name: '其他', package_id: 'org.other', definition: { manifest: { description: 'x' } } },
+      { id: 'gen', name: '通用方案', package_id: 'org.tidoc.generic', definition: { manifest: { description: 'generic' } } },
+      { id: 'bit', name: 'BITFSAE 车队', package_id: 'org.bitfsae.reimbursement', definition: { manifest: { description: 'bitfsae' } } },
+    ],
+    onChoose: (id) => chosenIds.push(id),
+    onImport: () => {},
+  });
+  const choiceTexts = [...setupHost.querySelectorAll('.adapter-choice b')].map((b) => b.textContent);
+  setupHost.querySelector('.adapter-choice').click();
+
+  // 2. maybePromptBitfsaeRecovery: should_prompt=false does nothing
+  await A.maybePromptBitfsaeRecovery({ should_prompt: false });
+  const opensWhenFalse = modalOpens.length;
+
+  // 3. maybePromptBitfsaeRecovery: confirm restores scheme & refreshes
+  await A.maybePromptBitfsaeRecovery({
+    should_prompt: true,
+    is_default_bitfsae: false,
+    current_scheme_name: '其他方案',
+    target_scheme_name: 'BITFSAE 车队报账',
+    active_entry_count: 2,
+    active_batch_count: 1,
+  });
+  const buttons1 = [...modalOpens[0].mask.querySelectorAll('button')];
+  buttons1.find((b) => b.textContent === '回到 BITFSAE 方案').click();
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 4. maybePromptBitfsaeRecovery: skip with opt-out calls dismiss(true)
+  modalOpens = [];
+  await A.maybePromptBitfsaeRecovery({ should_prompt: true, is_default_bitfsae: true });
+  const optOutBox = modalOpens[0].mask.querySelector('#bitfsaeRecoveryOptOut');
+  optOutBox.checked = true;
+  optOutBox.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  const buttons2 = [...modalOpens[0].mask.querySelectorAll('button')];
+  buttons2.find((b) => b.textContent === '暂不切换').click();
+  await new Promise((r) => setTimeout(r, 20));
+
+  console.log(JSON.stringify({
+    choiceTexts,
+    chosenIds,
+    opensWhenFalse,
+    calls,
+    toasts,
+  }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['choiceTexts'] == ['BITFSAE 车队', '通用方案']
+    assert out['chosenIds'] == ['bit']
+    assert out['opensWhenFalse'] == 0
+    assert 'restoreDefaultBitfsaeScheme' in out['calls']
+    assert 'refreshTitleOptions' in out['calls']
+    assert 'loadBatches' in out['calls']
+    assert 'refreshEntries' in out['calls']
+    assert ['dismissBitfsaeSchemeRecovery', True] in out['calls']
+    assert out['toasts'][-1]['kind'] == 'ok'
+
+
+def test_scheme_and_print_models_preserve_settings_and_extra_field_collection():
+    import json
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+const ctx = createTsSandbox({
+  esc: (v) => String(v ?? ''),
+});
+const schemeModel = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/schemeModel.ts'));
+const printModel = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/printModel.ts'));
+
+const scheme = {
+  id: 's1',
+  name: '测试方案',
+  package_id: 'org.test',
+  package_version: '1.0.0',
+  revision_id: 'r1',
+  settings_baseline: { 'print.numbering': true, 'entry.suggested_tags': ['差旅'] },
+  requirements: { payment_screenshot: true, physical_image: false },
+  requirements_baseline: { payment_screenshot: true, physical_image: false },
+  definition: {
+    manifest: { name: '测试方案', author: 'BIT' },
+    scheme: {
+      titles: [{ id: 't1', name: '大学', tax_id: '123' }],
+      settings: {
+        'print.numbering': { editable: true },
+        'print.amount_basis': { fixed: 'invoice' },
+      },
+    },
+    effective_settings: { 'print.numbering': false, 'print.amount_basis': 'invoice' },
+    materials: [{ id: 'invoice', label: '发票', min_count: 1 }],
+    outputs: [{ id: 'pdf', label: '材料 PDF', type: 'pdf_bundle', payee_mode: 'none' }],
+    rules: [{ message: '规则一' }],
+    fields: [
+      { id: 'note', label: '导出说明', type: 'text', scope: 'export', default: '默认值' },
+      { id: 'bnote', label: '批次说明', type: 'text', scope: 'batch' },
+    ],
+  },
+  settings_descriptions: {
+    'print.numbering': { type: 'boolean', value: false, default: true },
+    'print.amount_basis': { type: 'select', enum: ['invoice', 'paid'], value: 'invoice', default: 'invoice' },
+    'entry.suggested_tags': { type: 'multiselect', value: ['差旅', '办公'], default: ['差旅'] },
+  },
+};
+
+const builtSettings = schemeModel.buildSettingItems(scheme);
+builtSettings.items['print.numbering'].rawValue = true; // reset back to baseline -> should go into clear
+builtSettings.items['entry.suggested_tags'].rawValue = '差旅、餐饮'; // changed -> should go into settings
+const updatePayload = schemeModel.buildSchemeUpdatePayload({
+  isTitlesDirty: false,
+  normalizedTitles: [],
+  requirementRows: schemeModel.buildRequirementRows(scheme),
+  visibleKeys: builtSettings.visibleKeys,
+  settingItems: builtSettings.items,
+});
+
+const entries = [
+  {
+    id: 'e1',
+    scheme_id: 's1',
+    scheme_revision_id: 'r1',
+    batches: [{ id: 'b1', name: '一月报销' }],
+    adapter: { scheme_name: '测试方案', definition: scheme.definition },
+    attachments: [{ id: 'a1', type: 'invoice_pdf', original_name: 'a.pdf' }],
+  },
+  {
+    id: 'e2',
+    scheme_id: 's1',
+    scheme_revision_id: 'r1',
+    batches: [],
+    adapter: { scheme_name: '测试方案', definition: scheme.definition },
+    attachments: [],
+  },
+];
+const bindings = printModel.buildPrintBindings(entries);
+const extraSections = printModel.buildExtraFieldSections(entries, bindings);
+
+console.log(JSON.stringify({
+  lockedBasis: builtSettings.items['print.amount_basis'].locked,
+  updatePayload,
+  extraKinds: extraSections.map((s) => s.kind),
+  batchBtnLabel: extraSections.find((s) => s.kind === 'batchBtn')?.label,
+}));
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['lockedBasis'] is True
+    assert out['updatePayload']['clear'] == ['print.numbering']
+    assert out['updatePayload']['settings']['entry.suggested_tags'] == ['差旅', '餐饮']
+    assert out['extraKinds'] == ['exportForm', 'batchBtn', 'unbatchedForm']
+    assert out['batchBtnLabel'] == '填写「一月报销」的批次信息'
+
+
+def test_payee_edit_and_edit_fields_dialogs_use_declarative_schema_form():
+    import json
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+const previewCalls = [];
+const ctx = createTsSandbox({
+  Api: {
+    previewFormDescription: async (scope, ownerId, values) => {
+      previewCalls.push({ scope, ownerId, values });
+      return {
+        fields: [
+          { id: 'kind', label: '类型', type: 'text', visible: true },
+          { id: 'extra', label: '补充', type: 'text', visible: values.kind === 'special' },
+        ],
+      };
+    },
+  },
+});
+const mountMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'mount.ts'));
+const PayeeEditDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/PayeeEditDialog.vue')).default;
+const EditFieldsDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/EditFieldsDialog.vue')).default;
+
+(async () => {
+  // 1. PayeeEditDialog hides bank_name and account_number when account_type is 'none'
+  const payeeHost = ctx.sandbox.document.createElement('div');
+  const payeeMounted = mountMod.mountVue(payeeHost, PayeeEditDialog, {
+    person: null,
+    scheme: { definition: { effective_settings: { 'payee.personnel_number_label': '工号' } } },
+  });
+  const rowsBefore = [...payeeHost.querySelectorAll('.form-row')];
+  const hiddenBefore = rowsBefore.map((r) => r.hidden);
+  const typeSelect = payeeHost.querySelector('select');
+  typeSelect.value = 'none';
+  typeSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await ctx.sandbox.Vue.nextTick();
+  const hiddenAfter = [...payeeHost.querySelectorAll('.form-row')].map((r) => r.hidden);
+  const payeeValues = payeeMounted.instance.values();
+
+  // 2. EditFieldsDialog renders history_values declaratively and refreshes visibility on change
+  const editHost = ctx.sandbox.document.createElement('div');
+  const editMounted = mountMod.mountVue(editHost, EditFieldsDialog, {
+    scope: 'entry',
+    ownerId: 'e1',
+    description: {
+      scheme_id: 's1',
+      revision_id: 'r1',
+      fields: [
+        { id: 'kind', label: '类型', type: 'text' },
+        { id: 'extra', label: '补充', type: 'text', visible: false, visible_when: { field: 'kind' } },
+      ],
+      values: { kind: '' },
+      history_values: [{ label: '旧字段', value: '历史值' }],
+    },
+  });
+  const extraHiddenBefore = editHost.querySelectorAll('.form-row')[1].hidden;
+  const kindInput = editHost.querySelectorAll('.form-row')[0].querySelector('input');
+  kindInput.value = 'special';
+  kindInput.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await new Promise((r) => setTimeout(r, 10));
+  const extraHiddenAfter = editHost.querySelectorAll('.form-row')[1].hidden;
+  const historyText = editHost.querySelector('details')?.textContent || '';
+
+  console.log(JSON.stringify({
+    hiddenBefore,
+    hiddenAfter,
+    payeeValues,
+    extraHiddenBefore,
+    extraHiddenAfter,
+    historyText,
+    previewCount: previewCalls.length,
+  }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['hiddenBefore'] == [False, False, False, False, False, False]
+    assert out['hiddenAfter'] == [False, False, False, False, True, True]
+    assert 'bank_name' not in out['payeeValues'] and 'account_number' not in out['payeeValues']
+    assert out['payeeValues']['account_type'] == 'none'
+    assert out['extraHiddenBefore'] is True
+    assert out['extraHiddenAfter'] is False
+    assert '历史信息' in out['historyText'] and '历史值' in out['historyText']
+    assert out['previewCount'] == 1
+
+
+def test_print_dialog_scheme_settings_and_batch_dialogs_behave_declaratively():
+    import json
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const apiCalls = [];
+const footerStates = [];
+const ctx = createTsSandbox({
+  esc: (v) => String(v ?? ''),
+  confirmDialog: async () => true,
+  refreshTitleOptions: async () => {},
+  renderEntries: () => {},
+  toast: (msg, kind) => apiCalls.push(['toast', msg, kind]),
+  taskProgress: () => ({ update() {}, fraction() {}, cancelable() {}, close() {} }),
+  Api: {
+    previewExport: async (ids, outputs, options) => {
+      apiCalls.push(['previewExport', ids, outputs, options]);
+      return { plan_id: 'plan-1', ok: true, diagnostics: [], groups: [{ group_id: 'g1', output_id: outputs[0], scheme_id: 's1', revision_id: 'r1', filename: '报销单.docx' }] };
+    },
+    cancelExport: async () => {},
+    runExport: async () => ({ status: 'completed', job_id: 'job-1' }),
+    getExportProgress: async () => null,
+    schemeDetails: async (id) => makeScheme(id),
+    getFormDescription: async () => ({ fields: [] }),
+    listSchemes: async () => [makeScheme('s1')],
+    updateScheme: async (id, rev, payload) => {
+      apiCalls.push(['updateScheme', id, rev, payload]);
+      return { current_revision_id: 'r2' };
+    },
+    updateBatchOutputSettings: async (id, payload) => {
+      apiCalls.push(['updateBatchOutputSettings', id, payload]);
+      return { updated_at: '2026-12-17T12:00:00' };
+    },
+  },
+});
+
+function makeScheme(id) {
+  return {
+    id,
+    name: '测试方案',
+    package_id: 'org.test',
+    package_version: '1.0.0',
+    revision_id: 'r1',
+    is_default: true,
+    settings_baseline: { 'print.numbering': true },
+    requirements: { payment_screenshot: true },
+    requirements_baseline: { payment_screenshot: true },
+    definition: {
+      manifest: { name: '测试方案', description: '说明' },
+      scheme: {
+        titles: [{ id: 't1', name: '大学', tax_id: '111' }],
+        settings: { 'print.numbering': { editable: true } },
+        default_outputs: ['doc1'],
+      },
+      effective_settings: { 'print.numbering': true },
+      materials: [{ id: 'invoice', label: '发票', min_count: 1 }],
+      outputs: [
+        { id: 'doc1', label: '报销单', type: 'docx', payee_mode: 'none', default_selected: true },
+        { id: 'pdf1', label: '材料 PDF', type: 'pdf_bundle', payee_mode: 'none' },
+      ],
+      rules: [],
+      fields: [
+        { id: 'exp_note', label: '导出备注', type: 'text', scope: 'export', default: '初值' },
+        { id: 'batch_note', label: '批次备注', type: 'text', scope: 'batch', default: '批初值' },
+      ],
+    },
+    settings_descriptions: {
+      'print.numbering': { type: 'boolean', value: true, default: true },
+    },
+    settings_catalog: {
+      'print.numbering': { type: 'boolean', default: true, scopes: ['batch'] },
+    },
+  };
+}
+
+const mountMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'mount.ts'));
+const PrintDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/PrintDialog.vue')).default;
+const SchemeSettingsPage = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/SchemeSettingsPage.vue')).default;
+const BatchFillDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/BatchFillDialog.vue')).default;
+const BatchFieldsDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/BatchFieldsDialog.vue')).default;
+const logic = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/logic.ts'));
+
+(async () => {
+  const scheme = makeScheme('s1');
+  // 1. PrintDialog
+  const printHost = ctx.sandbox.document.createElement('div');
+  const printMounted = mountMod.mountVue(printHost, PrintDialog, {
+    ids: ['e1', 'e2'],
+    entries: [
+      { id: 'e1', scheme_id: 's1', scheme_revision_id: 'r1', batches: [{ id: 'b1', name: '批次A' }], adapter: { scheme_name: '测试方案', definition: scheme.definition }, attachments: [] },
+      { id: 'e2', scheme_id: 's1', scheme_revision_id: 'r1', batches: [], adapter: { scheme_name: '测试方案', definition: scheme.definition }, attachments: [] },
+    ],
+    initialPeople: [],
+    component: { available: true, ipc_versions: [2], renderers: ['docx', 'pdf_bundle'], pdf_features: [] },
+    liveSchemes: new Map([['s1', scheme]]),
+    hostEl: printHost,
+    getModal: () => ({ mask: printHost, body: printHost, close() {} }),
+    onSyncFooter: (s) => footerStates.push(s),
+    onOpenPayees: () => {},
+    onEditFields: () => {},
+    onOpenJobs: async () => {},
+  });
+  const extraInputs = [...printHost.querySelectorAll('.export-fields .schema-form input')];
+  extraInputs[0].value = '已改导出';
+  extraInputs[0].dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  await printMounted.instance.handleRun();
+
+  // 2. SchemeSettingsPage
+  const schemeHost = ctx.sandbox.document.createElement('div');
+  let dirtyCount = 0;
+  const schemeMounted = mountMod.mountVue(schemeHost, SchemeSettingsPage, {
+    initialScheme: scheme,
+    initialSchemes: [scheme],
+    initialHasSchemeFields: false,
+    initialStopped: [],
+    hostEl: schemeHost,
+    onRefreshState: async () => [scheme],
+    onSyncFooter: (c) => { dirtyCount = c; },
+    onScrollTop: () => {},
+    onImportPackage: async () => null,
+    onOpenPayees: () => {},
+    onOpenCopy: () => {},
+    onOpenExport: () => {},
+    onOpenHistory: () => {},
+    onOpenEditFields: () => {},
+  });
+  const numberingSwitch = schemeHost.querySelector('input[role="switch"]');
+  numberingSwitch.checked = false;
+  numberingSwitch.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await ctx.sandbox.Vue.nextTick();
+  const dirtyBeforeSave = dirtyCount;
+  await schemeMounted.instance.save();
+
+  // 3. BatchFillDialog
+  const fillHost = ctx.sandbox.document.createElement('div');
+  const fillMounted = mountMod.mountVue(fillHost, BatchFillDialog, {
+    fields: [
+      { id: 'f1', label: '字段一', type: 'text' },
+      { id: 'f2', label: '字段二', type: 'integer' },
+    ],
+    hostEl: fillHost,
+  });
+  const fillSelect = fillHost.querySelector('[data-batch-field]');
+  fillSelect.value = 'f2';
+  fillSelect.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await ctx.sandbox.Vue.nextTick();
+  const fillInput = fillHost.querySelector('[data-batch-control] input');
+  fillInput.value = '42';
+  fillInput.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  const batchFillResult = { field: fillMounted.instance.getSelectedFieldId(), value: fillMounted.instance.getValue() };
+
+  // 4. BatchFieldsDialog
+  const bfHost = ctx.sandbox.document.createElement('div');
+  const spec = logic.buildOutputSettingsSpec(scheme.definition, scheme.settings_catalog, ['print.numbering'], { 'print.numbering': false });
+  mountMod.mountVue(bfHost, BatchFieldsDialog, {
+    batch: { id: 'b1', name: '批次A', updated_at: '2026-12-17T10:00:00' },
+    sections: [{ id: 's1', revision: 'r1', scheme, hasBatchFields: true, hasSinglePayee: false, selectedPayeeId: '' }],
+    people: [],
+    outputSettingsSpec: spec,
+    onEditFields: () => {},
+  });
+  const saveBatchBtn = [...bfHost.querySelectorAll('button')].find((b) => b.textContent === '保存批次输出设置');
+  saveBatchBtn.click();
+  await new Promise((r) => setTimeout(r, 10));
+
+  console.log(JSON.stringify({
+    extraFormCount: printHost.querySelectorAll('.export-fields .schema-form').length,
+    extraBatchBtnCount: printHost.querySelectorAll('.export-fields button').length,
+    dirtyBeforeSave,
+    batchFillResult,
+    apiCalls,
+  }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['extraFormCount'] == 2
+    assert out['extraBatchBtnCount'] == 1
+    assert out['dirtyBeforeSave'] == 1
+    assert out['batchFillResult'] == {'field': 'f2', 'value': '42'}
+    preview_call = next(c for c in out['apiCalls'] if c[0] == 'previewExport')
+    assert preview_call[3]['export_fields_by_binding']['s1:r1']['exp_note'] == '已改导出'
+    assert preview_call[3]['batch_fields_by_binding']['s1:r1']['batch_note'] == '批初值'
+    update_scheme = next(c for c in out['apiCalls'] if c[0] == 'updateScheme')
+    assert update_scheme[3]['settings'] == {'print.numbering': False}
+    update_batch = next(c for c in out['apiCalls'] if c[0] == 'updateBatchOutputSettings')
+    assert update_batch[2] == {'print.numbering': False}

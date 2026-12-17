@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { ref } from 'vue';
 import { Api } from '../api';
-import { SchemaForm } from '../schema-form';
-import type { SchemaDescription, SchemaFormInstance } from './types';
+import SchemaFormView from '../schema/SchemaFormView.vue';
+import type { SchemaFormExposed } from '../schema/types';
+import type { SchemaDescription } from './types';
 
 const props = defineProps<{
   description: SchemaDescription;
@@ -10,48 +11,38 @@ const props = defineProps<{
   ownerId: string;
 }>();
 
-const hostRef = ref<HTMLElement | null>(null);
-const form: SchemaFormInstance = SchemaForm.create(props.description);
+const formRef = ref<SchemaFormExposed | null>(null);
 let visibilityRequest = 0;
 
-form.root.addEventListener('change', async () => {
+async function onFormChange(values: Record<string, unknown>): Promise<void> {
   const request = ++visibilityRequest;
   try {
     const next = await Api.previewFormDescription(
       props.scope,
       props.ownerId,
-      form.values(),
+      values,
       props.description.scheme_id || null,
       props.description.revision_id || null,
     );
-    if (request === visibilityRequest) form.refreshVisibility(next);
+    if (request === visibilityRequest) formRef.value?.refreshVisibility(next);
   } catch (e) {
-    if (request === visibilityRequest) form.errors(e);
+    if (request === visibilityRequest) formRef.value?.errors(e);
   }
-});
-
-if (props.description.history_values?.length) {
-  const historical = document.createElement('details');
-  historical.innerHTML = '<summary>历史信息</summary>';
-  for (const item of props.description.history_values) {
-    const row = document.createElement('p');
-    row.className = 'hint';
-    row.textContent = `${item.label || item.field_id}: ${JSON.stringify(item.value)}`;
-    historical.append(row);
-  }
-  form.root.append(historical);
 }
 
-onMounted(() => {
-  if (hostRef.value) hostRef.value.replaceChildren(form.root);
-});
-
 defineExpose({
-  values: () => form.values(),
-  errors: (e: unknown) => form.errors(e),
+  values: () => formRef.value?.values() || {},
+  errors: (e: unknown) => formRef.value?.errors(e),
 });
 </script>
 
 <template>
-  <div ref="hostRef"></div>
+  <SchemaFormView ref="formRef" :description="description" @change="onFormChange">
+    <details v-if="description.history_values?.length">
+      <summary>历史信息</summary>
+      <p v-for="(item, idx) in description.history_values" :key="idx" class="hint">
+        {{ item.label || item.field_id }}: {{ JSON.stringify(item.value) }}
+      </p>
+    </details>
+  </SchemaFormView>
 </template>

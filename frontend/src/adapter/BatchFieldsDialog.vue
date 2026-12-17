@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import { Api } from '../api';
 import { toast } from '../app';
-import { errorMessage } from './logic';
-import type { BatchRecord, PayeeRecord, SchemaFormInstance, SchemeRecord } from './types';
+import SchemaFormView from '../schema/SchemaFormView.vue';
+import type { SchemaFormExposed } from '../schema/types';
+import { errorMessage, normalizeOutputSettingsValues } from './logic';
+import type {
+  BatchRecord,
+  PayeeRecord,
+  SchemaDescription,
+  SchemeRecord,
+  SettingCatalogSpec,
+} from './types';
 
 export interface BatchBindingSectionData {
   id: string;
@@ -14,23 +22,22 @@ export interface BatchBindingSectionData {
   selectedPayeeId: string;
 }
 
+export interface OutputSettingsSpec {
+  description: SchemaDescription;
+  catalog: Record<string, SettingCatalogSpec>;
+}
+
 const props = defineProps<{
   batch: BatchRecord;
   sections: BatchBindingSectionData[];
   people: PayeeRecord[];
-  outputSettingsForm: SchemaFormInstance | null;
+  outputSettingsSpec: OutputSettingsSpec | null;
   onEditFields: (scope: string, ownerId: string, schemeId: string, revisionId: string) => void;
 }>();
 
-const outputHostRef = ref<HTMLElement | null>(null);
+const outputFormRef = ref<SchemaFormExposed | null>(null);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
-
-onMounted(() => {
-  if (outputHostRef.value && props.outputSettingsForm) {
-    outputHostRef.value.replaceChildren(props.outputSettingsForm.root);
-  }
-});
 
 function setError(error: unknown): void {
   errorMsg.value = errorMessage(error);
@@ -47,17 +54,21 @@ async function onPayeeChange(schemeId: string, value: string): Promise<void> {
 }
 
 async function saveOutputSettings(): Promise<void> {
-  if (!props.outputSettingsForm) return;
+  if (!props.outputSettingsSpec || !outputFormRef.value) return;
   try {
+    const payload = normalizeOutputSettingsValues(
+      outputFormRef.value.values(),
+      props.outputSettingsSpec.catalog,
+    );
     const updated = await Api.updateBatchOutputSettings(
       props.batch.id,
-      props.outputSettingsForm.values(),
+      payload,
       props.batch.updated_at || null,
     );
     props.batch.updated_at = updated.updated_at;
     toast('已保存', 'ok');
   } catch (e) {
-    props.outputSettingsForm.errors(e);
+    outputFormRef.value.errors(e);
   }
 }
 </script>
@@ -94,9 +105,9 @@ async function saveOutputSettings(): Promise<void> {
     </label>
   </div>
 
-  <details v-if="outputSettingsForm" class="schema-advanced">
+  <details v-if="outputSettingsSpec" class="schema-advanced">
     <summary>批次输出设置</summary>
-    <div ref="outputHostRef"></div>
+    <SchemaFormView ref="outputFormRef" :description="outputSettingsSpec.description" />
     <button type="button" class="btn ghost" @click="saveOutputSettings">保存批次输出设置</button>
   </details>
 </template>

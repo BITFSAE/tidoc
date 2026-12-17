@@ -2,27 +2,24 @@
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
 import { confirmDialog, refreshTitleOptions, renderEntries, toast } from '../app';
-import {
-  choiceLabels,
-  errorMessage,
-  labels,
-  needsPayee,
-  outputTypeLabels,
-  REQUIREMENT_PREFIX,
-  REQUIREMENT_ROWS,
-  sameValue,
-  SETTING_GROUPS,
-  settingApplies,
-  settingHelp,
-  supportsPayee,
-  titleList,
-  usesPayee,
-} from './logic';
 import { syncNativeSelects } from '../mount';
+import { errorMessage, sameValue, titleList, usesPayee } from './logic';
+import {
+  buildContentSections,
+  buildFixedMaterials,
+  buildGroupedSettingSections,
+  buildRequirementRows,
+  buildSchemeChips,
+  buildSchemeUpdatePayload,
+  buildSettingItems,
+  getNormalizedSettingValue,
+  toRawSettingValue,
+  type RequirementRowState,
+} from './schemeModel';
+import SchemeRequirementsSection from './SchemeRequirementsSection.vue';
 import SchemeSettingRow, { type SettingRowModel } from './SchemeSettingRow.vue';
-import type { SchemeRecord, SettingCatalogSpec } from './types';
-
-type SettingItemState = SettingRowModel;
+import SchemeTitlesSection from './SchemeTitlesSection.vue';
+import type { SchemeRecord } from './types';
 
 const props = defineProps<{
   initialScheme: SchemeRecord;
@@ -52,24 +49,12 @@ const stopped = ref<SchemeRecord[]>(props.initialStopped);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
 const pickerValue = ref(props.initialScheme.id);
-const titleListRef = ref<HTMLElement | null>(null);
 
-// Editable state
 const titlesDraft = ref<Array<{ name: string; tax_id: string }>>([]);
 const titlesBaseline = ref<Array<{ name: string; tax_id: string }>>([]);
 const titlesInitial = ref<Array<{ name: string; tax_id: string }>>([]);
-
-interface RequirementRowState {
-  key: string;
-  fullKey: string;
-  label: string;
-  help: string;
-  baseline: boolean;
-  initial: boolean;
-  value: boolean;
-}
 const requirementRowsState = ref<RequirementRowState[]>([]);
-const settingItems = reactive<Record<string, SettingItemState>>({});
+const settingItems = reactive<Record<string, SettingRowModel>>({});
 const visibleSettingKeys = ref<string[]>([]);
 const advancedOpen = ref(false);
 
@@ -78,163 +63,19 @@ function setError(error: unknown): void {
   nextTick(() => errorRef.value?.focus());
 }
 
-function toRawSettingValue(kind: SettingItemState['kind'], val: unknown): unknown {
-  if (kind === 'select') return val ?? '';
-  if (kind === 'boolean') return val === true;
-  if (kind === 'multiselect') return Array.isArray(val) ? [...val] : [];
-  if (kind === 'tags') return Array.isArray(val) ? val.join('、') : '';
-  return val ?? '';
-}
-
-function getNormalizedSettingValue(item: SettingItemState): unknown {
-  if (item.kind === 'select') {
-    const s = String(item.rawValue ?? '');
-    return s === '' ? null : s;
-  }
-  if (item.kind === 'boolean') return item.rawValue === true;
-  if (item.kind === 'multiselect') {
-    return Array.isArray(item.rawValue) ? [...item.rawValue] : [];
-  }
-  if (item.kind === 'tags') {
-    return [
-      ...new Set(
-        String(item.rawValue ?? '')
-          .split(/[、,，;；\n]+/)
-          .map((s) => s.trim())
-          .filter(Boolean),
-      ),
-    ];
-  }
-  return String(item.rawValue ?? '').trim() || null;
-}
-
 function initEditableState(nextScheme: SchemeRecord): void {
   scheme.value = nextScheme;
   pickerValue.value = nextScheme.id;
-
   titlesBaseline.value = titleList(nextScheme.titles_baseline);
   titlesInitial.value = titleList(nextScheme.definition.scheme.titles);
   titlesDraft.value = titleList(nextScheme.definition.scheme.titles);
-
-  const reqCurrent = nextScheme.requirements || {};
-  const reqBaseline = nextScheme.requirements_baseline || {};
-  const declared = Array.isArray(nextScheme.definition.declared_materials)
-    ? new Set(nextScheme.definition.declared_materials)
-    : null;
-  const hiddenMaterials = new Set(
-    (nextScheme.definition.materials || [])
-      .filter(
-        (role) =>
-          role.presentation === 'hidden' ||
-          (declared && !declared.has(role.id) && !((role.min_count || 0) > 0)),
-      )
-      .map((role) => role.id),
-  );
-  requirementRowsState.value = REQUIREMENT_ROWS.filter(
-    ([key]) => key in reqCurrent && !hiddenMaterials.has(key),
-  ).map(([key, label, help]) => ({
-    key,
-    fullKey: REQUIREMENT_PREFIX + key,
-    label,
-    help,
-    baseline: reqBaseline[key] === true,
-    initial: reqCurrent[key] === true,
-    value: reqCurrent[key] === true,
-  }));
+  requirementRowsState.value = buildRequirementRows(nextScheme);
 
   for (const key of Object.keys(settingItems)) delete settingItems[key];
-  const descriptions: Record<string, SettingCatalogSpec> =
-    nextScheme.settings_descriptions || nextScheme.settings_catalog || {};
-  const policies = nextScheme.definition.scheme.settings || {};
-  const vKeys = Object.keys(descriptions).filter(
-    (key) => policies[key]?.presentation !== 'hidden' && settingApplies(key, nextScheme.definition),
-  );
-  visibleSettingKeys.value = vKeys;
-
-  for (const key of vKeys) {
-    let spec = descriptions[key];
-    const policy = policies[key] || {};
-    const locked = 'fixed' in policy || policy.editable === false;
-    let declaredPayeeMode: string | null = null;
-    if (
-      key === 'print.payee_mode' &&
-      supportsPayee(nextScheme.definition) &&
-      !nextScheme.definition.scheme.settings?.[key]
-    ) {
-      const payeeOutput = nextScheme.definition.outputs.find(needsPayee);
-      declaredPayeeMode = payeeOutput?.payee_mode || null;
-      const unset = !spec.value || spec.value === 'none';
-      spec = {
-        ...spec,
-        value: unset ? declaredPayeeMode : spec.value,
-        default: declaredPayeeMode,
-        enum: (spec.enum || []).filter((item) => item !== 'none'),
-      };
-    }
-    const rawBaseline = locked
-      ? spec.value
-      : (nextScheme.settings_baseline?.[key] ?? spec.default ?? null);
-    const baseline =
-      declaredPayeeMode && (rawBaseline === 'none' || rawBaseline == null)
-        ? declaredPayeeMode
-        : rawBaseline;
-    const initial = spec.value;
-
-    let kind: SettingItemState['kind'] = 'text';
-    let options: Array<{ value: string; label: string }> | undefined;
-    let stacked = false;
-    let placeholder = '';
-
-    if (key === 'entry.default_title_id' || spec.type === 'select') {
-      kind = 'select';
-      options =
-        key === 'entry.default_title_id'
-          ? [
-              { value: '', label: '跟随发票识别' },
-              ...nextScheme.definition.scheme.titles.map((t) => ({
-                value: t.id || '',
-                label: t.short_name || t.name,
-              })),
-            ]
-          : (spec.enum || []).map((item) => ({ value: item, label: choiceLabels[item] || item }));
-    } else if (spec.type === 'boolean') {
-      kind = 'boolean';
-    } else if (
-      key === 'print.default_outputs' ||
-      (spec.type === 'multiselect' && key !== 'entry.suggested_tags')
-    ) {
-      kind = 'multiselect';
-      stacked = true;
-      options =
-        key === 'print.default_outputs'
-          ? nextScheme.definition.outputs.map((o) => ({ value: o.id, label: o.label }))
-          : (spec.enum || []).map((item) => ({ value: item, label: choiceLabels[item] || item }));
-    } else if (key === 'entry.suggested_tags') {
-      kind = 'tags';
-      stacked = true;
-      placeholder = '例如：差旅、办公、已报销';
-    } else {
-      kind = 'text';
-      if (spec.default) placeholder = String(spec.default);
-    }
-
-    settingItems[key] = {
-      key,
-      label: labels[key] || spec.label || key,
-      help: settingHelp[key] || '',
-      locked,
-      baseline,
-      initial,
-      kind,
-      options,
-      placeholder,
-      stacked,
-      rawValue: toRawSettingValue(kind, initial),
-    };
-  }
-
-  const advKeys = vKeys.filter((key) => policies[key]?.presentation === 'advanced');
-  advancedOpen.value = advKeys.some((key) => isSettingDirty(key));
+  const built = buildSettingItems(nextScheme);
+  Object.assign(settingItems, built.items);
+  visibleSettingKeys.value = built.visibleKeys;
+  advancedOpen.value = built.advancedOpen;
 }
 
 initEditableState(props.initialScheme);
@@ -249,35 +90,30 @@ const isTitlesCustom = computed(() => !sameValue(normalizedTitlesDraft.value, ti
 
 function isSettingDirty(key: string): boolean {
   const item = settingItems[key];
-  if (!item) return false;
-  return !sameValue(getNormalizedSettingValue(item), item.initial);
+  return Boolean(item && !sameValue(getNormalizedSettingValue(item), item.initial));
 }
 
 function isSettingCustom(key: string): boolean {
   const item = settingItems[key];
-  if (!item || item.locked) return false;
-  return !sameValue(getNormalizedSettingValue(item), item.baseline);
+  return Boolean(item && !item.locked && !sameValue(getNormalizedSettingValue(item), item.baseline));
 }
 
 function resetSetting(key: string): void {
   const item = settingItems[key];
-  if (!item) return;
-  item.rawValue = toRawSettingValue(item.kind, item.baseline);
+  if (item) item.rawValue = toRawSettingValue(item.kind, item.baseline);
 }
 
-function toggleMultiselect(item: SettingItemState, value: string, checked: boolean): void {
+function toggleMultiselect(item: SettingRowModel, value: string, checked: boolean): void {
   const current = Array.isArray(item.rawValue) ? [...(item.rawValue as string[])] : [];
-  const next = checked
+  item.rawValue = checked
     ? current.includes(value)
       ? current
       : [...current, value]
     : current.filter((v) => v !== value);
-  item.rawValue = next;
 }
 
 const dirtyCount = computed(() => {
-  let count = 0;
-  if (isTitlesDirty.value) count++;
+  let count = isTitlesDirty.value ? 1 : 0;
   for (const row of requirementRowsState.value) {
     if (!sameValue(row.value, row.initial)) count++;
   }
@@ -287,83 +123,19 @@ const dirtyCount = computed(() => {
   return count;
 });
 
-watch(
-  dirtyCount,
-  (count) => {
-    props.onSyncFooter(count);
-  },
-  { immediate: true },
-);
+watch(dirtyCount, (count) => props.onSyncFooter(count), { immediate: true });
 
 const manifest = computed(() => scheme.value.definition.manifest);
-const chips = computed(() => [
-  `版本 ${scheme.value.package_version}`,
-  `${scheme.value.definition.scheme.titles.length} 个抬头`,
-  `${scheme.value.definition.materials.length} 类材料`,
-  `${scheme.value.definition.outputs.length} 项输出`,
-  ...(manifest.value.author ? [`作者 ${manifest.value.author}`] : []),
-]);
-
-const fixedMaterials = computed(() => {
-  const builtin = ['invoice', 'payment_screenshot', 'physical_image', 'inspection_pdf'];
-  const rows: Array<{ id: string; label: string; help: string; state: string }> = [
-    { id: 'invoice', label: '发票', help: '发票 PDF 或 XML；始终必需。', state: '必需' },
-  ];
-  for (const role of scheme.value.definition.materials || []) {
-    if (role.presentation === 'hidden') continue;
-    if (builtin.includes(role.id) || (role.id === 'other' && !((role.min_count || 0) > 0))) continue;
-    const need = (role.min_count || 0) > 0 ? `必需，至少 ${role.min_count} 份` : '可选';
-    rows.push({
-      id: role.id,
-      label: role.label || role.id,
-      help: '由方案规定，不能在这里修改。',
-      state: need + (role.max_count != null ? `，最多 ${role.max_count} 份` : ''),
-    });
-  }
-  return rows;
-});
-
-const groupedSettingSections = computed(() => {
-  const policies = scheme.value.definition.scheme.settings || {};
-  const grouped = new Set(SETTING_GROUPS.flatMap((g) => g.keys));
-  const advSet = new Set(
-    visibleSettingKeys.value.filter((key) => policies[key]?.presentation === 'advanced'),
-  );
-  const mainKeys = (keys: string[]) =>
-    keys.filter((key) => visibleSettingKeys.value.includes(key) && !advSet.has(key));
-  return [
-    ...SETTING_GROUPS.map((g) => ({
-      title: g.title === '报账人与收款' && !supportsPayee(scheme.value.definition) ? '报账人' : g.title,
-      keys: mainKeys(g.keys),
-    })),
-    {
-      title: '其他设置',
-      keys: mainKeys(visibleSettingKeys.value.filter((key) => !grouped.has(key))),
-    },
-  ].filter((g) => g.keys.length > 0);
-});
-
+const chips = computed(() => buildSchemeChips(scheme.value));
+const fixedMaterials = computed(() => buildFixedMaterials(scheme.value));
+const groupedSettingSections = computed(() =>
+  buildGroupedSettingSections(scheme.value, visibleSettingKeys.value),
+);
 const advancedKeys = computed(() => {
   const policies = scheme.value.definition.scheme.settings || {};
   return visibleSettingKeys.value.filter((key) => policies[key]?.presentation === 'advanced');
 });
-
-const contentSections = computed(() => {
-  const def = scheme.value.definition;
-  return [
-    {
-      title: '输出',
-      items: def.outputs.map((o) => ({
-        primary: o.label,
-        secondary: outputTypeLabels[o.type] || o.type,
-      })),
-    },
-    {
-      title: '条件规则',
-      items: def.rules.map((r) => ({ primary: r.message, secondary: '' })),
-    },
-  ].filter((s) => s.items.length > 0);
-});
+const contentSections = computed(() => buildContentSections(scheme.value));
 
 async function loadScheme(schemeId?: string): Promise<void> {
   const targetId = schemeId || scheme.value.id;
@@ -458,22 +230,6 @@ async function handleEnable(item: SchemeRecord): Promise<void> {
   });
 }
 
-function addTitle(): void {
-  titlesDraft.value.push({ name: '', tax_id: '' });
-  nextTick(() => {
-    const inputs = titleListRef.value?.querySelectorAll<HTMLInputElement>('[data-tp-name]');
-    inputs?.[inputs.length - 1]?.focus();
-  });
-}
-
-function removeTitle(index: number): void {
-  titlesDraft.value.splice(index, 1);
-}
-
-function resetTitles(): void {
-  titlesDraft.value = titleList(titlesBaseline.value);
-}
-
 function resetAll(): void {
   titlesDraft.value = titleList(titlesBaseline.value);
   for (const row of requirementRowsState.value) {
@@ -488,37 +244,18 @@ function resetAll(): void {
 async function save(): Promise<void> {
   if (!dirtyCount.value) return;
   try {
-    const values: Record<string, unknown> = {};
-    const clear: string[] = [];
-    const changes: Record<string, unknown> = {};
-    const requirements: Record<string, boolean> = {};
-
-    if (isTitlesDirty.value) {
-      changes.titles = normalizedTitlesDraft.value;
-    }
-    for (const row of requirementRowsState.value) {
-      if (!sameValue(row.value, row.initial)) {
-        requirements[row.key] = row.value;
-      }
-    }
-    for (const key of visibleSettingKeys.value) {
-      if (!isSettingDirty(key)) continue;
-      const item = settingItems[key];
-      const value = getNormalizedSettingValue(item);
-      if (sameValue(value, item.baseline)) clear.push(key);
-      else values[key] = value;
-    }
-    if (Object.keys(requirements).length) changes.material_requirements = requirements;
-
-    const prevRevision = scheme.value.revision_id;
-    const updated = await Api.updateScheme(scheme.value.id, scheme.value.revision_id, {
-      ...changes,
-      settings: values,
-      clear,
+    const payload = buildSchemeUpdatePayload({
+      isTitlesDirty: isTitlesDirty.value,
+      normalizedTitles: normalizedTitlesDraft.value,
+      requirementRows: requirementRowsState.value,
+      visibleKeys: visibleSettingKeys.value,
+      settingItems,
     });
+    const prevRevision = scheme.value.revision_id;
+    const updated = await Api.updateScheme(scheme.value.id, scheme.value.revision_id, payload);
     schemes.value = await props.onRefreshState();
     await loadScheme(scheme.value.id);
-    if (changes.titles) {
+    if (payload.titles) {
       await refreshTitleOptions();
       renderEntries();
     }
@@ -629,98 +366,19 @@ defineExpose({
       </div>
     </section>
 
-    <section class="settings-block">
-      <div class="settings-block-title">抬头与税号</div>
-      <div :class="['settings-row', 'is-stacked', { 'is-dirty': isTitlesDirty }]">
-        <div class="settings-row-copy">
-          <b>
-            报账抬头
-            <small class="setting-flag is-changed" :hidden="!isTitlesCustom">已自定义</small>
-            <button type="button" class="link-btn" :hidden="!isTitlesCustom" @click="resetTitles">
-              恢复默认
-            </button>
-          </b>
-          <span>
-            发票识别与校验按这些抬头、税号进行，可添加其他学校或单位。新添加的抬头保存后，才能在「条目录入」里选为默认抬头。
-          </span>
-        </div>
-        <div class="settings-row-control">
-          <div class="settings-titleprofiles">
-            <div class="settings-titleprofile-empty" :hidden="titlesDraft.length > 0">
-              未配置抬头：只提示明细与金额问题，不按抬头校验。
-            </div>
-            <div ref="titleListRef" class="settings-titleprofile-list">
-              <div
-                v-for="(title, idx) in titlesDraft"
-                :key="idx"
-                class="settings-titleprofile-row"
-              >
-                <input v-model="title.name" data-tp-name placeholder="抬头名称" aria-label="抬头名称" />
-                <input v-model="title.tax_id" data-tp-tax placeholder="税号（可选）" aria-label="税号" />
-                <button
-                  type="button"
-                  class="btn small ghost"
-                  data-tp-remove
-                  @click="removeTitle(idx)"
-                >
-                  移除
-                </button>
-              </div>
-            </div>
-            <button type="button" class="btn small ghost" @click="addTitle">添加抬头</button>
-          </div>
-        </div>
-      </div>
-    </section>
+    <SchemeTitlesSection
+      :titles="titlesDraft"
+      :dirty="isTitlesDirty"
+      :custom="isTitlesCustom"
+      @add="titlesDraft.push({ name: '', tax_id: '' })"
+      @remove="titlesDraft.splice($event, 1)"
+      @reset="titlesDraft = titleList(titlesBaseline)"
+    />
 
-    <section class="settings-block">
-      <div class="settings-block-title">材料要求</div>
-      <div class="settings-row is-locked">
-        <div class="settings-row-copy">
-          <b>{{ fixedMaterials[0].label }}</b>
-          <span>{{ fixedMaterials[0].help }}</span>
-        </div>
-        <span class="settings-fixed-required">{{ fixedMaterials[0].state }}</span>
-      </div>
-
-      <div
-        v-for="req in requirementRowsState"
-        :key="req.key"
-        :class="['settings-row', { 'is-dirty': !sameValue(req.value, req.initial) }]"
-      >
-        <div class="settings-row-copy">
-          <b>
-            {{ req.label }}
-            <small class="setting-flag is-changed" :hidden="sameValue(req.value, req.baseline)">
-              已自定义
-            </small>
-            <button
-              type="button"
-              class="link-btn"
-              :hidden="sameValue(req.value, req.baseline)"
-              @click="req.value = req.baseline"
-            >
-              恢复默认
-            </button>
-          </b>
-          <span>{{ req.help }}</span>
-        </div>
-        <div class="settings-row-control">
-          <label class="switch-line">
-            <input v-model="req.value" type="checkbox" />
-            <span>{{ req.value ? '必需' : '可选' }}</span>
-          </label>
-        </div>
-      </div>
-
-      <div v-for="fixed in fixedMaterials.slice(1)" :key="fixed.id" class="settings-row is-locked">
-        <div class="settings-row-copy">
-          <b>{{ fixed.label }}</b>
-          <span>{{ fixed.help }}</span>
-        </div>
-        <span class="settings-fixed-required">{{ fixed.state }}</span>
-      </div>
-    </section>
+    <SchemeRequirementsSection
+      :fixed-materials="fixedMaterials"
+      :requirement-rows="requirementRowsState"
+    />
 
     <section v-for="group in groupedSettingSections" :key="group.title" class="settings-block">
       <div class="settings-block-title">{{ group.title }}</div>
@@ -756,11 +414,7 @@ defineExpose({
 
     <details v-if="contentSections.length" class="settings-block scheme-contents">
       <summary class="settings-block-title">其他方案内容（只读）</summary>
-      <div
-        v-for="sec in contentSections"
-        :key="sec.title"
-        class="scheme-contents-section"
-      >
+      <div v-for="sec in contentSections" :key="sec.title" class="scheme-contents-section">
         <h4>{{ sec.title }}</h4>
         <ul>
           <li v-for="(item, idx) in sec.items" :key="idx">

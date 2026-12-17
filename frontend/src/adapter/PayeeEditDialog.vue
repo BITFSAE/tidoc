@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
-import { SchemaForm } from '../schema-form';
-import type { PayeeRecord, SchemaField, SchemaFormInstance, SchemeRecord } from './types';
+import { computed, ref } from 'vue';
+import SchemaFormView from '../schema/SchemaFormView.vue';
+import type { SchemaFormExposed } from '../schema/types';
+import type { PayeeRecord, SchemaDescription, SchemaField, SchemeRecord } from './types';
 
 const props = defineProps<{
   person: PayeeRecord | null;
   scheme: SchemeRecord;
 }>();
 
-const hostRef = ref<HTMLElement | null>(null);
+const formRef = ref<SchemaFormExposed | null>(null);
+const accountType = ref<string>(
+  props.person ? String(props.person.account_type || '') : 'personal_bank',
+);
 
 const fields: SchemaField[] = [
   { id: 'name', label: '收款人姓名', type: 'text' },
@@ -32,35 +36,31 @@ const fields: SchemaField[] = [
   { id: 'account_number', label: '账号', type: 'text' },
 ];
 
-const form: SchemaFormInstance = SchemaForm.create({
+const description: SchemaDescription = {
   fields,
   values: props.person ? { ...props.person } : { account_type: 'personal_bank' },
+};
+
+const hiddenOverrides = computed<Record<string, boolean>>(() => {
+  const hideBank = accountType.value === 'none';
+  return { bank_name: hideBank, account_number: hideBank };
 });
 
-const typeSelect = form.root.querySelector('select') as HTMLSelectElement | null;
-if (typeSelect) {
-  const syncRows = () => {
-    const rows = form.root.querySelectorAll('.form-row');
-    for (const key of ['bank_name', 'account_number']) {
-      const index = fields.findIndex((f) => f.id === key);
-      const row = rows[index] as HTMLElement | undefined;
-      if (row) row.hidden = typeSelect.value === 'none';
-    }
-  };
-  typeSelect.onchange = syncRows;
-  syncRows();
+function onFormChange(values: Record<string, unknown>): void {
+  accountType.value = String(values.account_type ?? '');
 }
 
-onMounted(() => {
-  if (hostRef.value) hostRef.value.replaceChildren(form.root);
-});
-
 defineExpose({
-  values: () => form.values(),
-  errors: (e: unknown) => form.errors(e),
+  values: () => formRef.value?.values() || {},
+  errors: (e: unknown) => formRef.value?.errors(e),
 });
 </script>
 
 <template>
-  <div ref="hostRef"></div>
+  <SchemaFormView
+    ref="formRef"
+    :description="description"
+    :hidden-overrides="hiddenOverrides"
+    @change="onFormChange"
+  />
 </template>

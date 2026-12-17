@@ -1,8 +1,6 @@
-import { esc } from '../app';
 import type {
   AttachmentRecord,
   EntryRecord,
-  ExportGroupInfo,
   ExportPlan,
   GroupedDiagnosticItem,
   MaterialRole,
@@ -15,7 +13,6 @@ import type {
   SchemaField,
   SchemaFormInstance,
   SchemeDefinition,
-  SchemeRecord,
   SettingCatalogSpec,
   TitleProfile,
 } from './types';
@@ -174,21 +171,6 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function showErrors(body: HTMLElement | null | undefined, error: unknown): void {
-  if (!body) return;
-  let node = body.querySelector('.schema-errors') as HTMLElement | null;
-  if (!node) {
-    node = document.createElement('div');
-    node.className = 'schema-errors';
-    node.tabIndex = -1;
-    node.setAttribute('role', 'alert');
-    body.prepend(node);
-  }
-  node.classList.remove('hidden');
-  node.textContent = errorMessage(error);
-  node.focus();
-}
-
 export function groupedDiagnostics(items?: SchemaDiagnostic[] | null): GroupedDiagnosticItem[] {
   const grouped = new Map<string, GroupedDiagnosticItem>();
   for (const item of items || []) {
@@ -272,49 +254,12 @@ export function buildDiagnosticSections(
   return sections;
 }
 
-export function diagnosticsMarkup(
-  items: SchemaDiagnostic[] | null | undefined,
-  entries: EntryRecord[] = [],
-  blockedTitle = '需处理',
-): string {
-  return buildDiagnosticSections(items, entries, blockedTitle)
-    .map((section) => {
-      const rows = section.rows
-        .map(
-          (row) =>
-            `<li><span>${esc(row.message)}</span>${
-              row.scope ? `<small${row.scopeTitle ? ` title="${esc(row.scopeTitle)}"` : ''}>${esc(row.scope)}</small>` : ''
-            }${row.missingFields ? `<small>${esc(row.missingFields)}</small>` : ''}</li>`,
-        )
-        .join('');
-      return `<section class="diagnostic-section is-${section.level}" aria-label="${section.label}"><b class="diagnostic-title">${section.title}</b><ul class="diagnostic-list">${rows}</ul></section>`;
-    })
-    .join('');
-}
-
-export function exportNameMarkup(
-  groups: ExportGroupInfo[],
-  typed: Record<string, string> = {},
-  invalid: Set<string> = new Set(),
-): string {
-  return groups
-    .map((group) => {
-      const filename = group.filename || '';
-      const dot = filename.lastIndexOf('.');
-      const stem = dot < 0 ? filename : filename.slice(0, dot);
-      const label = groups.length > 1 ? [group.title?.name, group.payee?.name].filter(Boolean).join(' · ') : '';
-      const value = Object.hasOwn(typed, group.group_id) ? typed[group.group_id] : stem;
-      return `<label class="export-filename-row">${label ? `<span class="export-name-label" title="${esc(label)}">${esc(label)}</span>` : ''}<input data-output-name="${esc(group.group_id)}" aria-label="${esc(label || filename)}文件名"${invalid.has(group.group_id) ? ' aria-invalid="true"' : ''} value="${esc(value)}"/><span>${esc(dot < 0 ? '' : filename.slice(dot))}</span></label>`;
-    })
-    .join('');
-}
-
-export function outputSettingsForm(
+export function buildOutputSettingsSpec(
   definition: Pick<SchemeDefinition, 'scheme' | 'effective_settings'>,
   catalog: Record<string, SettingCatalogSpec>,
   keys: string[],
   values: Record<string, unknown> = {},
-): SchemaFormInstance {
+): { description: SchemaDescription; catalog: Record<string, SettingCatalogSpec> } {
   const fields: SchemaField[] = keys.map((key) => {
     const spec = catalog[key];
     const policy = definition.scheme.settings[key] || {};
@@ -345,15 +290,32 @@ export function outputSettingsForm(
       Object.entries(shown).map(([key, value]) => [key, typeof value === 'boolean' ? String(value) : value]),
     ),
   };
+  return { description, catalog };
+}
+
+export function normalizeOutputSettingsValues(
+  rawValues: Record<string, unknown>,
+  catalog: Record<string, SettingCatalogSpec>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(rawValues)
+      .filter(([, value]) => value !== null)
+      .map(([key, value]) => [key, catalog[key].type === 'boolean' ? value === 'true' : value]),
+  );
+}
+
+export function outputSettingsForm(
+  definition: Pick<SchemeDefinition, 'scheme' | 'effective_settings'>,
+  catalog: Record<string, SettingCatalogSpec>,
+  keys: string[],
+  values: Record<string, unknown> = {},
+): SchemaFormInstance {
+  const { description } = buildOutputSettingsSpec(definition, catalog, keys, values);
   const form = SchemaForm.create(description);
   return {
     ...form,
     values() {
-      return Object.fromEntries(
-        Object.entries(form.values())
-          .filter(([, value]) => value !== null)
-          .map(([key, value]) => [key, catalog[key].type === 'boolean' ? value === 'true' : value]),
-      );
+      return normalizeOutputSettingsValues(form.values(), catalog);
     },
   };
 }
@@ -631,51 +593,6 @@ export function roleAttachments(entry: EntryRecord, roleId: string): AttachmentR
   );
 }
 
-export function customQuickRoles(entry: EntryRecord): MaterialRole[] {
-  return (entry.material_roles || [])
-    .filter((r) => r.id.startsWith('custom:') && r.quick_action && r.presentation !== 'hidden')
-    .sort((a, b) => (a.order || 0) - (b.order || 0));
-}
-
-export function cardActions(entry: EntryRecord): string {
-  return customQuickRoles(entry)
-    .map((role) => {
-      const count = entry.role_counts?.[role.id] || 0;
-      const title = count
-        ? `已有 ${count} 份${role.label}；左键继续添加，右键打开最近一份`
-        : `添加${role.label}`;
-      return `<button class="${count ? 'done' : ''}" data-card-role="${esc(role.id)}" title="${esc(title)}"><span class="action-state"></span>${esc(role.label)}</button>`;
-    })
-    .join('');
-}
-
-export function chooserMarkup(
-  schemes: SchemeRecord[],
-  current: SchemeRecord | null,
-  selected = '',
-): string {
-  if (schemes.length <= 1) return '';
-  return `<label class="form-row">报账方案<select data-import-scheme>${schemes
-    .map(
-      (s) =>
-        `<option value="${esc(s.id)}"${s.id === (selected || current?.id) ? ' selected' : ''}>${esc(s.name)}</option>`,
-    )
-    .join('')}</select></label>`;
-}
-
 export function reviewerRequiredFor(effectiveSettings: Record<string, unknown>): boolean {
   return effectiveSettings['profile.reviewer_required'] === true;
-}
-
-export function reviewerControlMarkup(
-  effectiveSettings: Record<string, unknown>,
-  id: string,
-  value = '',
-): string {
-  const presentation = String(effectiveSettings['profile.reviewer_presentation'] || 'visible');
-  const required = reviewerRequiredFor(effectiveSettings);
-  const row = `<div class="form-row"${presentation === 'hidden' && !value ? ' hidden' : ''}><label for="${esc(id)}">审核人${required ? ' *' : '（可选）'}</label><input id="${esc(id)}" value="${esc(value)}"/></div>`;
-  return presentation === 'advanced' || (presentation === 'hidden' && value)
-    ? `<details class="schema-advanced"><summary>${presentation === 'hidden' ? '已有审核信息' : '审核信息'}</summary>${row}</details>`
-    : row;
 }

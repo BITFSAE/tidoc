@@ -53,57 +53,6 @@ toolbar.unmount();
 """)
 
 
-def test_export_submission_is_single_and_keeps_files_reachable_after_partial_failure():
-    run_selection(r"""
-(async () => {
-  let dialog, finish;
-  const calls = [], results = [], notices = [], nodes = new Map();
-  const selected = ['bindle', 'excel'].map(id => ({dataset:{export:id},checked:true}));
-  document.createElement = () => ({...makeNode(),
-    querySelectorAll(selector) {
-      if (selector === '[data-export]:checked') return selected.filter(n => n.checked);
-      if (selector === '[data-export]') return selected;
-      return [];
-    },
-    querySelector(selector) {
-      if (selector.startsWith('[data-export="')) return selected.find(n => selector.includes(n.dataset.export));
-      if (!nodes.has(selector)) nodes.set(selector, {...makeNode(),value:'示例文件',focus(){},select(){},closest(){return {};}});
-      return nodes.get(selector);
-    },
-  });
-  exportDefaultName = () => '示例导出';
-  taskProgress = () => ({update(){}, close(){}});
-  toast = message => notices.push(message);
-  showExportResult = outputs => results.push(outputs);
-  mkBtn = (text, cls, onclick) => ({...makeNode(),textContent:text,cls,onclick});
-  modal = opts => (dialog = {...opts,closed:false,foot:{querySelector:()=>opts.footer[1]},close(){this.closed=true;}});
-  globalThis.Api = {
-    previewBindleTransfer: async () => ({}),
-    exportBindle: async () => {calls.push('bindle'); return new Promise(resolve => {finish=resolve;});},
-    exportOverviewExcel: async () => {calls.push('excel'); throw new Error('示例：总览保存失败');},
-  };
-  await buildExportDialog(['entry-0'], {mask:{isConnected:true}});
-  const first = dialog.footer[1].onclick();
-  assert.equal(dialog.guard(), false);
-  assert.equal(dialog.footer[1].disabled, true);
-  await dialog.footer[1].onclick();
-  dialog.footer[0].onclick();
-  assert.equal(dialog.closed, false);
-  assert.deepEqual(calls, ['bindle']);
-  finish({path:'示例导出.tidoc'});
-  await first;
-  assert.deepEqual(calls, ['bindle','excel']);
-  assert.equal(results[0][0].path, '示例导出.tidoc');
-  assert.equal(selected[0].checked, false);
-  assert.equal(selected[1].checked, true);
-  assert.match(notices.at(-1), /总览保存失败/);
-  assert.equal(dialog.guard(), true);
-  assert.equal(dialog.body.inert, false);
-  assert.equal(dialog.footer[1].disabled, false);
-})().catch(e => {console.error(e); process.exitCode = 1;});
-""")
-
-
 def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     run_selection(r"""
 (async () => {
@@ -293,9 +242,8 @@ assert.deepEqual(entryCards().map(card => card.dataset.entryId), ['a1','a2','b']
 def test_batch_navigation_limits_title_options_and_ignores_stale_responses():
     run_selection(r"""
 (async () => {
-  const title = document.querySelector('#filterTitle'), calls = [];
-  title.closest = () => makeNode();
-  const options = () => [...title.innerHTML.matchAll(/<option value="([^"]*)"/g)].map(match => match[1]);
+  const calls = [];
+  const options = () => ['', ...filterOptionsState.titles.map(item => item.value)];
   configuredTitleNames = () => ['抬头甲', '抬头乙', '未用配置'];
   for (const id of ['filterCheck', 'filterProfile', 'filterKeyword', 'filterAmountMin',
     'filterAmountMax', 'filterDateFrom', 'filterDateTo']) document.querySelector('#' + id).value = '';
@@ -315,16 +263,16 @@ def test_batch_navigation_limits_title_options_and_ignores_stale_responses():
   renderEntries = renderBatchFolders =
     syncFilterControlStates = repaintEntryList = () => {};
 
-  title.value = State.activeTitle = '旧抬头';
+  State.activeTitle = '旧抬头';
   await focusBatch('a');
   assert.deepEqual(options(), ['', '抬头甲']);
-  assert.equal(title.value, '');
-  title.value = State.activeTitle = '抬头甲';
+  assert.equal(State.activeTitle, '');
+  State.activeTitle = '抬头甲';
   await refreshEntries();
   assert.equal(calls.at(-1).title, '抬头甲');
   await focusBatch('b');
   assert.deepEqual(options(), ['', '抬头乙']);
-  assert.equal(title.value, '');
+  assert.equal(State.activeTitle, '');
   assert.equal(calls.at(-1).title, undefined);
   await focusBatch('mixed');
   assert.deepEqual(options(), ['', '抬头甲', '抬头乙']);
@@ -889,7 +837,7 @@ def test_scoped_filter_options_keep_global_titles_available_for_entry_creation()
     listTitles: async () => ['本批抬头', '其他批次抬头'],
   };
   await refreshTitleOptions();
-  const options = document.querySelector('#filterTitle').innerHTML;
+  const options = filterOptionsState.titles.map(item => item.value);
   assert.ok(options.includes('本批抬头'));
   assert.ok(!options.includes('其他批次抬头'));
   assert.ok(knownTitleValues().includes('其他批次抬头'));

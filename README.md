@@ -57,6 +57,7 @@ pip install -r requirements-ocr.txt     # 可选：启用阿里云云识别组�
 npm --prefix frontend ci
 python -m scripts.build_frontend --typecheck
 npm --prefix frontend test
+npm --prefix frontend run bench    # 可选，使用虚构数据测量列表更新耗时
 python -m tidoc                    # 启动应用
 python -m tidoc --debug            # 打开 WebView 调试
 pytest                             # 运行测试

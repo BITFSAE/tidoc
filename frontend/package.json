@@ -8,6 +8,7 @@
     "dev": "vite build --watch",
     "build": "vite build",
     "test": "node --test tests/index.test.mjs",
+    "bench": "node tests/index.test.mjs --bench",
     "typecheck": "vue-tsc --noEmit && vue-tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.node.json --noEmit"
   },
   "engines": {

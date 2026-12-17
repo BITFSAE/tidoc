@@ -44,9 +44,12 @@ const runner = new ModuleRunner({
   },
 });
 
+const runBench = process.argv.includes('--bench');
+const targetSuffix = runBench ? '.bench.ts' : '.test.ts';
+
 const testFiles = fs
   .readdirSync(testsDir)
-  .filter((name) => name.endsWith('.test.ts'))
+  .filter((name) => name.endsWith(targetSuffix))
   .sort();
 
 for (const file of testFiles) {

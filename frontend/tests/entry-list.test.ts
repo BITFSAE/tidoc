@@ -14,7 +14,7 @@ import type {
   EntrySelectionGroup,
 } from '@/entries/types';
 import { renderEntries } from '@/workspace/entries';
-import { State } from '@/workspace/state';
+import { batchState, entryState, filterState, profileState } from '@/workspace/state';
 import {
   flush,
   makeBatch,
@@ -355,9 +355,9 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
 
     const p1 = makeProfile({ id: 'p1', name: '林远' });
     const p2 = makeProfile({ id: 'p2', name: '苏晴', is_default: false });
-    State.profiles = [p1, p2];
-    State.profileById = { p1, p2 };
-    State.batches = [
+    profileState.profiles = [p1, p2];
+    profileState.profileById = { p1, p2 };
+    batchState.batches = [
       makeBatch({
         id: 'b1',
         name: '3 月第一批',
@@ -375,9 +375,9 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
         },
       }),
     ];
-    State.batchFilter = 'b1';
-    State.groupBy = 'profile';
-    State.entries = [
+    batchState.batchFilter = 'b1';
+    filterState.groupBy = 'profile';
+    entryState.entries = [
       makeEntry({
         id: 'e1',
         profile_id: 'p1',
@@ -411,9 +411,9 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
     assert.match(document.querySelector('#stats')?.textContent || '', /缺 1/);
 
     // 切换为空列表并带归档匹配提示
-    State.entries = [];
-    State.keyword = '碳管';
-    State.archivedSearchMatches = { keyword: '碳管', matched_with_filters: 2, matched_keyword_only: 2 };
+    entryState.entries = [];
+    filterState.keyword = '碳管';
+    entryState.archivedSearchMatches = { keyword: '碳管', matched_with_filters: 2, matched_keyword_only: 2 };
     renderEntries();
     await flush();
 

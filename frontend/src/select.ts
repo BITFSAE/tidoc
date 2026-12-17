@@ -4,7 +4,7 @@
  * 为什么需要：原生 select 关着的时候可以用 appearance:none 画成自己的风格，
  * 但展开后的列表由 WebView2 / WKWebView 用系统控件绘制，CSS 控不了圆角、阴影、
  * 间距、悬浮态和勾选态。这里保留原生 select 提供数据与 API，另画一层触发器 +
- * 浮层列表。
+ * 浮层列表（渲染层由 Vue SFC 声明式驱动，原生适配与监听留在本模块）。
  *
  * 设计要点：
  * - 原生 select 留在 DOM 里（在 .select-field 内绝对定位、透明、不可点），因此
@@ -18,15 +18,8 @@
  * - display:none 藏起来的下拉保持原生，不做包装。
  * ------------------------------------------------------------------------- */
 import type { CloseMenuOptions, SelectOption, SelectRecord, TidocSelectApi } from './primitives';
-
-const CHECK_ICON = (typeof window !== 'undefined' && window.TidocIcons && window.TidocIcons.icon('check', 14)) ||
-  '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">' +
-  '<path d="M20 6 9 17l-5-5" fill="none" stroke="currentColor" stroke-width="1.9" ' +
-  'stroke-linecap="round" stroke-linejoin="round"/></svg>';
-const CHEVRON_ICON = (typeof window !== 'undefined' && window.TidocIcons && window.TidocIcons.icon('chevronDown', 13, 'select-chevron')) ||
-  '<svg class="select-chevron" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">' +
-  '<path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.75" ' +
-  'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+import { createMenuRenderer, mountTrigger } from './select/renderer';
+import type { SelectRuntime } from './select/types';
 
 const WIDTH_CAP = 420;        // 浮层最大宽度（长抬头不撑满整屏）
 const MIN_MENU_WIDTH = 112;
@@ -36,27 +29,29 @@ const GAP = 6;                // 触发器与浮层间距
 
 const records: SelectRecord[] = [];           // 已增强的下拉记录
 const bySelect = new WeakMap<HTMLSelectElement, SelectRecord>();
+const runtimes = new WeakMap<SelectRecord, SelectRuntime>();
 let openRecord: SelectRecord | null = null;
 let prefix = '';
 let prefixTimer = 0;
+let openFrameId = 0;
+let decodeHolder: HTMLTextAreaElement | null = null;
+let measureCanvas: HTMLCanvasElement | null = null;
 
-const HTML_ESCAPE_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
-const escapeHtml = (text: string): string => String(text).replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
+const clampValue = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 const decode = (text: string): string => {
-  const holder = document.createElement('textarea');
-  holder.innerHTML = text;
-  return holder.value;
+  if (!decodeHolder) decodeHolder = document.createElement('textarea');
+  decodeHolder.innerHTML = text;
+  return decodeHolder.value;
 };
 
-// ------------------------------------------------------------------ 触发器
+const menuRenderer = createMenuRenderer({
+  onSelectIndex: (index) => commit(index),
+  onHoverIndex: (index) => {
+    if (openRecord) highlight(openRecord, index);
+  },
+});
+
+// ------------------------------------------------------------------ 原生适配层
 function optionsOf(select: HTMLSelectElement): SelectOption[] {
   return [...select.options]
     .filter((option) => !option.hidden && !option.disabled)
@@ -75,40 +70,31 @@ function currentLabel(record: SelectRecord): string {
   return decode(option.innerHTML).replace(/\s+/g, ' ').trim() || '—';
 }
 
+function selectAlignStyle(select: HTMLSelectElement): string | undefined {
+  const selectStyle = select.style as CSSStyleDeclaration & { textAlignLast?: string };
+  let justify = selectStyle.textAlign || '';
+  if (selectStyle.textAlignLast && selectStyle.textAlignLast !== 'auto') {
+    justify = selectStyle.textAlignLast;
+  }
+  return justify || undefined;
+}
+
 function syncRecord(record: SelectRecord): void {
   if (record.destroyed) return;
+  const runtime = runtimes.get(record);
+  if (!runtime) return;
   record.options = optionsOf(record.select);
   const hidden = record.select.classList.contains('hidden') || record.select.hidden;
   record.field.classList.toggle('hidden', hidden);
-  record.trigger.disabled = record.select.disabled;
   record.field.classList.toggle('is-disabled', record.select.disabled);
   if (hidden && openRecord === record) closeMenu();
   const label = currentLabel(record);
-  if (record.labelNode.textContent !== label) record.labelNode.textContent = label;
   const full = record.options.find((item) => item.value === record.select.value);
-  if (full) record.trigger.setAttribute('aria-label', full.label); else record.trigger.removeAttribute('aria-label');
-}
-
-function buildTrigger(select: HTMLSelectElement, field: HTMLSpanElement): HTMLButtonElement {
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'select-trigger';
-  trigger.innerHTML = '<span class="select-value" data-select-value>—</span>' + CHEVRON_ICON;
-  // 上下文类（.attach-type-select / .settings-select 一类）交给包装盒，
-  // 让既有的「.容器 > select」布局规则继续生效。
-  // 但这些类里往往同时写着边框、底色、内边距，包装盒必须把它们清干净，
-  // 否则包装盒自己会变成一个大号控件盒，和触发器叠成两层边框。
-  select.classList.forEach((name) => {
-    if (name !== 'hidden') field.classList.add(name);
+  runtime.triggerHandle.update({
+    label,
+    disabled: record.select.disabled,
+    ariaLabel: full ? full.label : undefined,
   });
-  resetFieldPaint(field);
-  trigger.disabled = select.disabled;
-  const selectStyle = select.style as CSSStyleDeclaration & { textAlignLast?: string };
-  if (selectStyle.textAlign) trigger.style.justifyContent = selectStyle.textAlign;
-  if (selectStyle.textAlignLast && selectStyle.textAlignLast !== 'auto') {
-    trigger.style.justifyContent = selectStyle.textAlignLast;
-  }
-  return trigger;
 }
 
 // 包装盒只负责盒子，不负责画
@@ -133,12 +119,15 @@ function resetFieldPaint(field: HTMLElement): void {
 //   - 高度本来就该由上下文 CSS 决定：工具条 chip 30px、高级筛选 34px、设置行 36px。
 // 颜色同理，全部走 CSS 语义变量，避免留下一份过期的主题快照。
 function measureTrigger(record: SelectRecord, styles: Pick<CSSStyleDeclaration, 'maxWidth'> = getComputedStyle(record.select)): void {
+  if (record.destroyed) return;
+  const runtime = runtimes.get(record);
+  if (!runtime) return;
   const isBlock = record.display !== 'inline-block' && record.display !== 'inline-flex';
-  record.trigger.style.width = isBlock ? '' : 'auto';
-  record.trigger.style.maxWidth = '';
-  if (!isBlock) record.trigger.style.flex = '0 0 auto';
-  const customMax = styles.maxWidth && styles.maxWidth !== 'none' && !styles.maxWidth.endsWith('%');
-  if (customMax) record.trigger.style.maxWidth = styles.maxWidth;
+  const customMax = Boolean(styles.maxWidth && styles.maxWidth !== 'none' && !styles.maxWidth.endsWith('%'));
+  runtime.triggerHandle.update({
+    isBlock,
+    maxWidth: customMax ? styles.maxWidth : undefined,
+  });
 }
 
 function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'display' | 'maxWidth'>): SelectRecord | null {
@@ -165,9 +154,35 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
   } else {
     field.style.display = 'inline-block';
   }
-  const trigger = buildTrigger(select, field);
-  const labelNode = trigger.querySelector<HTMLElement>('[data-select-value]') ?? trigger;
-  field.appendChild(trigger);
+  // 上下文类（.attach-type-select / .settings-select 一类）交给包装盒，
+  // 让既有的「.容器 > select」布局规则继续生效。
+  // 但这些类里往往同时写着边框、底色、内边距，包装盒必须把它们清干净，
+  // 否则包装盒自己会变成一个大号控件盒，和触发器叠成两层边框。
+  select.classList.forEach((name) => {
+    if (name !== 'hidden') field.classList.add(name);
+  });
+  resetFieldPaint(field);
+
+  const isBlock = display !== 'inline-block' && display !== 'inline-flex';
+  const customMax = Boolean(styles.maxWidth && styles.maxWidth !== 'none' && !styles.maxWidth.endsWith('%'));
+  const triggerHandle = mountTrigger({
+    field,
+    label: '—',
+    disabled: select.disabled,
+    expanded: false,
+    ariaLabel: select.getAttribute('aria-label') ?? undefined,
+    justifyContent: selectAlignStyle(select),
+    isBlock,
+    maxWidth: customMax ? styles.maxWidth : undefined,
+    onClick: () => {
+      if (record.destroyed || record.select.disabled) return;
+      if (openRecord === record) closeMenu();
+      else openMenu(record, -1);
+    },
+    onKeydown: (event) => {
+      if (!record.destroyed) onTriggerKeydown(event, record);
+    },
+  });
 
   const observer = new MutationObserver(() => {
     const current = bySelect.get(select);
@@ -177,28 +192,30 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
   const record: SelectRecord = {
     select,
     field,
-    trigger,
-    labelNode,
+    trigger: triggerHandle.trigger,
+    labelNode: triggerHandle.labelNode,
     options: [],
     observer,
     display,          // 拆包前的显示方式，恢复时用
     destroyed: false,
   };
 
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-  const initialAriaLabel = select.getAttribute('aria-label');
-  if (initialAriaLabel) trigger.setAttribute('aria-label', initialAriaLabel);
-
-  trigger.addEventListener('click', (event) => {
-    event.preventDefault();
-    if (record.select.disabled) return;
-    if (openRecord === record) closeMenu(); else openMenu(record, -1);
-  });
-  trigger.addEventListener('keydown', (event) => onTriggerKeydown(event, record));
   // 原生 select 仍会在 label / 键盘下被激活，直接拦掉它自己的弹出列表
-  select.addEventListener('click', (event) => { event.preventDefault(); trigger.focus(); });
-  select.addEventListener('focus', () => trigger.focus());
+  const onSelectClick = (event: MouseEvent): void => {
+    event.preventDefault();
+    record.trigger.focus();
+  };
+  const onSelectFocus = (): void => {
+    record.trigger.focus();
+  };
+  select.addEventListener('click', onSelectClick);
+  select.addEventListener('focus', onSelectFocus);
+
+  runtimes.set(record, {
+    triggerHandle,
+    onSelectClick,
+    onSelectFocus,
+  });
 
   observer.observe(select, {
     childList: true,
@@ -215,75 +232,62 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
 }
 
 function destroy(record: SelectRecord): void {
+  if (record.destroyed) return;
   record.destroyed = true;
+  if (openRecord === record) closeMenu();
   record.observer.disconnect();
+  const runtime = runtimes.get(record);
+  if (runtime) {
+    record.select.removeEventListener('click', runtime.onSelectClick);
+    record.select.removeEventListener('focus', runtime.onSelectFocus);
+    runtime.triggerHandle.destroy();
+    runtimes.delete(record);
+  }
   record.field.parentNode?.insertBefore(record.select, record.field);
   record.field.remove();
   const index = records.indexOf(record);
   if (index >= 0) records.splice(index, 1);
   bySelect.delete(record.select);
-  if (openRecord === record) closeMenu();
 }
 
 // -------------------------------------------------------------------- 浮层
 function menuEl(): HTMLDivElement {
-  let node = document.getElementById('selectMenu') as HTMLDivElement | null;
-  if (!node) {
-    node = document.createElement('div');
-    node.id = 'selectMenu';
-    node.className = 'select-menu';
-    node.setAttribute('role', 'listbox');
-    node.hidden = true;
-    document.body.appendChild(node);
-    node.addEventListener('pointerdown', (event) => event.preventDefault());
-    node.addEventListener('click', (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const option = target?.closest<HTMLElement>('.select-menu-option');
-      if (!option || option.getAttribute('aria-disabled') === 'true') return;
-      commit(Number(option.dataset.index));
-    });
-    // 鼠标移到哪一项，键盘高亮就跟到哪一项（与原生列表一致）
-    node.addEventListener('mouseover', (event) => {
-      const target = event.target instanceof Element ? event.target : null;
-      const option = target?.closest<HTMLElement>('.select-menu-option');
-      if (!option || !openRecord) return;
-      highlight(openRecord, Number(option.dataset.index));
-    });
-  }
-  return node;
+  return menuRenderer.ensureNode();
 }
 
 function renderMenu(record: SelectRecord): HTMLDivElement {
-  const node = menuEl();
   record.options = optionsOf(record.select);
-  const selected = record.select.value;
-  node.innerHTML = record.options.map((option, index) => {
-    const active = option.value === selected;
-    const label = escapeHtml(option.label);
-    // 只有被省略号截断的选项才需要提示（全局提示组件按需判断），并放在列表侧边，不盖住相邻选项。
-    return `<div class="select-menu-option${active ? ' is-selected' : ''}" role="option"` +
-      ` id="selectMenuOption${index}" data-index="${index}" data-value="${encodeURIComponent(option.value)}"` +
-      ` aria-selected="${active ? 'true' : 'false'}">` +
-      `<span class="select-menu-label" data-tooltip-overflow="${label}">${label}</span>` +
-      `<span class="select-menu-check" aria-hidden="true">${active ? CHECK_ICON : ''}</span></div>`;
-  }).join('');
-  return node;
+  // 浮层列表由 SelectMenu.vue 声明渲染，仅在文本溢出时通过 data-tooltip-overflow 显示提示
+  return menuRenderer.update({
+    options: record.options,
+    selectedValue: record.select.value,
+    ariaLabel: record.select.getAttribute('aria-label') || '选项',
+    activeIndex: -1,
+  });
 }
 
 function openMenu(record: SelectRecord, fromIndex?: number): void {
-  if (record.select.disabled) return;
+  if (record.destroyed || record.select.disabled) return;
   if (openRecord && openRecord !== record) closeMenu();
   const node = renderMenu(record);
   if (!record.options.length) return;
   openRecord = record;
-  node.hidden = false;
-  node.dataset.state = 'entering';
-  node.setAttribute('aria-label', record.select.getAttribute('aria-label') || '选项');
-  record.trigger.setAttribute('aria-expanded', 'true');
-  record.trigger.setAttribute('aria-controls', node.id);
+  menuRenderer.update({
+    open: true,
+    phase: 'entering',
+    dropUp: false,
+  });
+  runtimes.get(record)?.triggerHandle.update({
+    expanded: true,
+    controlsId: node.id,
+  });
   positionMenu(record);
-  requestAnimationFrame(() => {
-    if (openRecord === record && !node.hidden) node.dataset.state = 'open';
+  if (openFrameId) cancelAnimationFrame(openFrameId);
+  openFrameId = requestAnimationFrame(() => {
+    openFrameId = 0;
+    if (openRecord === record && !node.hidden) {
+      menuRenderer.update({ phase: 'open' });
+    }
   });
   const index = typeof fromIndex === 'number' && fromIndex >= 0
     ? fromIndex
@@ -297,16 +301,30 @@ function openMenu(record: SelectRecord, fromIndex?: number): void {
 // restoreFocus 只在用户主动选中 / 按 Esc 时用；列表被滚动、控件被隐藏等
 // 被动关闭不抢焦点，否则会打断用户当前的操作位置
 function closeMenu({ restoreFocus = false }: CloseMenuOptions = {}): void {
+  if (openFrameId) {
+    cancelAnimationFrame(openFrameId);
+    openFrameId = 0;
+  }
+  window.clearTimeout(prefixTimer);
+  prefixTimer = 0;
+  prefix = '';
   if (!openRecord) return;
   const record = openRecord;
   openRecord = null;
-  const node = menuEl();
-  delete node.dataset.state;
-  node.hidden = true;
-  node.innerHTML = '';
-  record.trigger.setAttribute('aria-expanded', 'false');
-  record.trigger.removeAttribute('aria-controls');
-  record.trigger.removeAttribute('aria-activedescendant');
+  record.activeIndex = undefined;
+  menuRenderer.update({
+    open: false,
+    phase: '',
+    dropUp: false,
+    options: [],
+    selectedValue: '',
+    activeIndex: -1,
+  });
+  runtimes.get(record)?.triggerHandle.update({
+    expanded: false,
+    controlsId: undefined,
+    activeDescendantId: undefined,
+  });
   document.removeEventListener('pointerdown', onDocumentPointerDown, true);
   window.removeEventListener('resize', onViewportChange, true);
   window.removeEventListener('scroll', onViewportChange, true);
@@ -335,7 +353,7 @@ function positionMenu(record: SelectRecord): void {
   const anchor = anchorEl.getBoundingClientRect();
   // 宽度要够把选项完整显示出来：列表项被省略号截断会看不出选的是哪个抬头
   const widest = record.options.reduce((max, option) => Math.max(max, textWidth(option.label)), 0);
-  const width = clamp(Math.max(anchor.width, widest + 52), MIN_MENU_WIDTH, WIDTH_CAP);
+  const width = clampValue(Math.max(anchor.width, widest + 52), MIN_MENU_WIDTH, WIDTH_CAP);
   node.style.width = width + 'px';
   if (window.TidocUI?.positionFloating) {
     const pos = window.TidocUI.positionFloating(node, anchorEl, {
@@ -344,7 +362,7 @@ function positionMenu(record: SelectRecord): void {
       padding: EDGE,
       zIndexBase: MENU_Z,
     });
-    node.classList.toggle('drop-up', pos.side === 'top');
+    menuRenderer.update({ dropUp: pos.side === 'top' });
     return;
   }
   // 兜底：脱离 ui-primitives.js 独立运行时仍正常定位
@@ -356,15 +374,15 @@ function positionMenu(record: SelectRecord): void {
   const above = anchor.top - EDGE;
   const dropUp = height > below && above > below;
   const top = dropUp ? anchor.top - GAP - height : anchor.bottom + GAP;
-  const left = clamp(anchor.left, EDGE, Math.max(EDGE, window.innerWidth - EDGE - width));
-  node.classList.toggle('drop-up', dropUp);
-  node.style.top = Math.round(clamp(top, EDGE, Math.max(EDGE, window.innerHeight - EDGE - height))) + 'px';
+  const left = clampValue(anchor.left, EDGE, Math.max(EDGE, window.innerWidth - EDGE - width));
+  menuRenderer.update({ dropUp });
+  node.style.top = Math.round(clampValue(top, EDGE, Math.max(EDGE, window.innerHeight - EDGE - height))) + 'px';
   node.style.left = Math.round(left) + 'px';
   node.style.setProperty('--transform-origin', dropUp ? 'left bottom' : 'left top');
 }
 
-const measureCanvas = document.createElement('canvas');
 function textWidth(text: string): number {
+  if (!measureCanvas) measureCanvas = document.createElement('canvas');
   const context = measureCanvas.getContext('2d');
   if (!context) return 0;
   const font = getComputedStyle(document.body).font;
@@ -376,14 +394,15 @@ function highlight(record: SelectRecord, index: number, { scroll = false }: { sc
   const node = menuEl();
   const items = [...node.querySelectorAll<HTMLElement>('.select-menu-option')];
   if (!items.length) return;
-  const next = clamp(index, 0, items.length - 1);
-  items.forEach((item, i) => {
-    const active = i === next;
-    item.classList.toggle('is-active', active);
-    if (active && scroll) item.scrollIntoView({ block: 'nearest' });
-  });
+  const next = clampValue(index, 0, items.length - 1);
+  menuRenderer.update({ activeIndex: next });
+  if (scroll && typeof items[next].scrollIntoView === 'function') {
+    items[next].scrollIntoView({ block: 'nearest' });
+  }
   record.activeIndex = next;
-  record.trigger.setAttribute('aria-activedescendant', items[next].id);
+  runtimes.get(record)?.triggerHandle.update({
+    activeDescendantId: items[next].id,
+  });
 }
 
 function commit(index: number): void {
@@ -482,6 +501,7 @@ function enhanceSelects(root: ParentNode | Node | null = document): SelectRecord
 // try/catch 兜底；即便这段失效，每次展开列表都会重新读取 select 的当前值。
 function patchValueSetter(): void {
   try {
+    if (typeof HTMLSelectElement === 'undefined') return;
     const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
     if (!descriptor || !descriptor.set || descriptor.set.length > 1) return;
     const originalSet = descriptor.set;
@@ -497,7 +517,7 @@ function patchValueSetter(): void {
         if (record) syncRecord(record);
       },
     });
-  } catch (e) {
+  } catch {
     // 原型不可改时静默降级：展开列表时仍会按当前值高亮与显示
   }
 }
@@ -505,16 +525,21 @@ function patchValueSetter(): void {
 // 弹窗关闭、详情列表整段重绘后，被换掉的原生 select 连同包装一起失效，顺手回收
 function prune(): void {
   records.slice().forEach((record) => { if (!record.select.isConnected) destroy(record); });
+  if (records.length === 0 && !openRecord) {
+    menuRenderer.dispose();
+  }
 }
 
 // 窗口缩放后重新对齐触发器的尺寸（不重排 DOM，幂等）
-window.addEventListener('resize', () => {
-  prune();
-  records.forEach((record) => measureTrigger(record));
-  if (openRecord) positionMenu(openRecord);
-});
+if (typeof window !== 'undefined') {
+  window.addEventListener('resize', () => {
+    prune();
+    records.forEach((record) => measureTrigger(record));
+    if (openRecord) positionMenu(openRecord);
+  });
+}
 
 patchValueSetter();
 
 export const TidocSelect: TidocSelectApi = { enhanceSelects, prune, close: closeMenu };
-window.TidocSelect = TidocSelect;
+if (typeof window !== 'undefined') window.TidocSelect = TidocSelect;

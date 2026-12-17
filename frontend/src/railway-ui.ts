@@ -1,14 +1,15 @@
-import { createApp, nextTick } from 'vue';
+import { createApp } from 'vue';
 import { Api } from './api';
-import { State, currentScopeFilters, esc, renderEntries, setEntryGrouping, syncSortDirButton } from './app';
+import { State, currentScopeFilters, renderEntries, setEntryGrouping, syncSortDirButton } from './app';
 import RailwayFiltersBar from './railway/RailwayFiltersBar.vue';
-import { railwayBarState } from './railway/state';
-import type {
-  RailwayBarFieldId,
-  RailwayEntry,
-  RailwayFacts,
-  RailwayFilterConditions,
-  RailwayFilterOptions,
+import { deriveRailwayDisplayState, railwayBarState } from './railway/state';
+import {
+  RAILWAY_FILTER_IDS,
+  type RailwayBarFieldId,
+  type RailwayEntry,
+  type RailwayFacts,
+  type RailwayFilterConditions,
+  type RailwayFilterOptions,
 } from './railway/types';
 
 export type {
@@ -33,16 +34,13 @@ export const RailwayUI = (() => {
     filterTravelTo: 'travel_date_to',
     filterTrain: 'train_number',
   };
-  const isBarMounted = (): boolean => typeof railwayBarState !== 'undefined' && railwayBarState.mounted;
   const isRailway = (entry: RailwayEntry | null | undefined): boolean => entry?.invoice_type === 'railway';
   const facts = (entry: RailwayEntry | null | undefined): RailwayFacts => (isRailway(entry) ? (entry?.railway || {}) : {});
   const value = (id: string): string => {
-    const domVal = (document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null)?.value;
-    if (domVal !== undefined && domVal !== '') return domVal;
-    if (isBarMounted() && id in railwayBarState.values) {
-      return railwayBarState.values[id as RailwayBarFieldId] || '';
-    }
-    return domVal || '';
+    if (id === 'filterInvoiceType') return railwayBarState.invoiceType;
+    if (id === 'filterTrain') return State.trainFilter;
+    if (id in railwayBarState.values) return railwayBarState.values[id as RailwayBarFieldId] || '';
+    return '';
   };
   const conditions = (): RailwayFilterConditions => Object.fromEntries(
     Object.entries(filters)
@@ -104,12 +102,8 @@ export const RailwayUI = (() => {
 
   function clearConditions(): void {
     State.trainFilter = '';
-    Object.keys(filters).forEach((id) => {
-      if (isBarMounted() && id in railwayBarState.values) {
-        railwayBarState.values[id as RailwayBarFieldId] = '';
-      }
-      const node = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
-      if (node) node.value = '';
+    RAILWAY_FILTER_IDS.forEach((id) => {
+      railwayBarState.values[id] = '';
     });
   }
 
@@ -122,51 +116,24 @@ export const RailwayUI = (() => {
     const current = value(id);
     const values = [...new Set(options || [])];
     const retained = current && current !== '__missing__' && !values.includes(current) ? current : '';
-    if (isBarMounted()) {
-      if (id === 'filterPassenger') {
-        railwayBarState.passengerOptions = values;
-        railwayBarState.passengerRetained = retained;
-        railwayBarState.passengerMissing = missing;
-        railwayBarState.values.filterPassenger = current;
-      } else if (id === 'filterDeparture') {
-        railwayBarState.departureOptions = values;
-        railwayBarState.departureRetained = retained;
-        railwayBarState.values.filterDeparture = current;
-      } else if (id === 'filterArrival') {
-        railwayBarState.arrivalOptions = values;
-        railwayBarState.arrivalRetained = retained;
-        railwayBarState.values.filterArrival = current;
-      }
-      nextTick(() => {
-        const select = document.getElementById(id) as HTMLSelectElement | null;
-        if (select && select.value !== current) select.value = current;
-      });
-      return;
+    if (id === 'filterPassenger') {
+      railwayBarState.passengerOptions = values;
+      railwayBarState.passengerRetained = retained;
+      railwayBarState.passengerMissing = missing;
+      railwayBarState.values.filterPassenger = current;
+    } else if (id === 'filterDeparture') {
+      railwayBarState.departureOptions = values;
+      railwayBarState.departureRetained = retained;
+      railwayBarState.values.filterDeparture = current;
+    } else if (id === 'filterArrival') {
+      railwayBarState.arrivalOptions = values;
+      railwayBarState.arrivalRetained = retained;
+      railwayBarState.values.filterArrival = current;
     }
-    const select = document.getElementById(id) as HTMLSelectElement | null;
-    if (!select) return;
-    select.innerHTML = '<option value="">全部</option>' + values.map((item) => (
-      `<option value="${esc(item)}">${esc(item)}</option>`
-    )).join('') + (retained ? `<option value="${esc(retained)}">${esc(retained)}（当前范围无此项）</option>` : '')
-      + (missing ? '<option value="__missing__">未识别乘车人</option>' : '');
-    select.value = current;
   }
 
   function syncBusinessOptions(availableTypes: string[] | null): void {
-    if (isBarMounted()) {
-      railwayBarState.allowedBusinessTypes = Array.isArray(availableTypes) ? [...availableTypes] : null;
-      return;
-    }
-    const select = document.getElementById('filterRailwayBusiness') as HTMLSelectElement | null;
-    if (!select || typeof select.querySelectorAll !== 'function') return;
-    const current = select.value;
-    const allowed = Array.isArray(availableTypes) ? new Set(availableTypes) : null;
-    for (const opt of select.querySelectorAll('option')) {
-      if (!opt.value) { opt.hidden = false; opt.disabled = false; continue; }
-      const show = !allowed || opt.value === current || allowed.has(opt.value);
-      opt.hidden = !show;
-      opt.disabled = !show;
-    }
+    railwayBarState.allowedBusinessTypes = Array.isArray(availableTypes) ? [...availableTypes] : null;
   }
 
   async function refreshOptions(isCurrent: () => boolean): Promise<void> {
@@ -184,18 +151,15 @@ export const RailwayUI = (() => {
       const businessTypes = scopeStats.business_types || null;
       if (!State.hasRailway) {
         clearConditions();
-        const type = document.getElementById('filterInvoiceType') as HTMLSelectElement | null;
-        if (type && type.value) type.value = '';
+        if (railwayBarState.invoiceType) railwayBarState.invoiceType = '';
         if (State.groupBy === 'passenger' || State.groupBy === 'corridor') State.groupBy = 'none';
-        const sort = document.getElementById('sortSelect') as HTMLSelectElement | null;
-        if (sort && sort.value === 'travel_date') {
-          sort.value = State.sortField = 'updated';
+        if (State.sortField === 'travel_date') {
+          State.sortField = 'updated';
           State.sortDir = 'desc';
           if (typeof syncSortDirButton === 'function') syncSortDirButton();
         }
       } else if (!State.hasGeneral) {
-        const type = document.getElementById('filterInvoiceType') as HTMLSelectElement | null;
-        if (type && type.value === 'general') type.value = '';
+        if (railwayBarState.invoiceType === 'general') railwayBarState.invoiceType = '';
       }
       fillOptions(
         'filterPassenger',
@@ -208,7 +172,7 @@ export const RailwayUI = (() => {
       syncControls();
     } catch (error) {
       // 选项读取失败时保留界面上已显示的条件；列表本身仍以条目请求为准。
-      if (isCurrent() && document.getElementById('railwayFilters')) syncControls();
+      if (isCurrent()) syncControls();
     }
   }
 
@@ -248,62 +212,26 @@ export const RailwayUI = (() => {
 
   function syncControls(): void {
     const scopeHasRailway = !!State.hasRailway;
-    const scopeHasGeneral = State.hasGeneral !== false;
-    const viewHasRailway = State.viewTypesKnown ? !!State.viewHasRailway : scopeHasRailway;
-    const viewHasGeneral = State.viewTypesKnown ? !!State.viewHasGeneral : scopeHasGeneral;
-    const hasConditions = Object.keys(conditions()).length > 0;
-    const filterType = value('filterInvoiceType');
-    const available = scopeHasRailway || active() || State.groupBy === 'passenger' || State.groupBy === 'corridor';
-    // 「乘车人」与「往返」只在当前视图有铁路客票时出现；没有客票时同时收起并禁用。
-    const showRailwayGroup = viewHasRailway || State.groupBy === 'passenger' || State.groupBy === 'corridor';
-    const showTypeChip = !!filterType || (scopeHasRailway && scopeHasGeneral && viewHasRailway && viewHasGeneral);
-    document.getElementById('invoiceTypeChip')?.classList.toggle('hidden', !showTypeChip);
-    (['passenger', 'corridor'] as const).forEach((mode) => {
-      const option = document.querySelector?.(`#entryGroupSelect option[value="${mode}"]`) as HTMLOptionElement | null;
-      if (option) { option.hidden = !showRailwayGroup; option.disabled = !showRailwayGroup; }
-    });
-    const open = !document.getElementById('advancedPanel')?.classList.contains('hidden');
-    const railwayFiltersEligible = (viewHasRailway || filterType === 'railway' || hasConditions) && filterType !== 'general';
-    const show = railwayFiltersEligible && (filterType === 'railway' || open || hasConditions);
-    document.getElementById('railwayFilters')?.classList.toggle('hidden', !show);
-    document.getElementById('railwayExtraFilters')?.classList.toggle('hidden', !railwayFiltersEligible);
-    const sort = document.getElementById('sortSelect') as HTMLSelectElement | null;
+    const display = deriveRailwayDisplayState(State);
+    const filterType = railwayBarState.invoiceType;
     const entriesLoaded = Array.isArray(State.entries) && State.entries.length > 0;
-    if (sort && sort.value === 'travel_date' && (!scopeHasRailway || filterType === 'general' || (State.viewTypesKnown && entriesLoaded && !viewHasRailway && !active()))) {
-      sort.value = State.sortField = 'updated';
+    if (State.sortField === 'travel_date' && (!scopeHasRailway || filterType === 'general' || (State.viewTypesKnown && entriesLoaded && !display.viewHasRailway && !display.active))) {
+      State.sortField = 'updated';
       State.sortDir = 'desc';
       if (typeof syncSortDirButton === 'function') syncSortDirButton();
     }
-    const sortOption = document.querySelector?.('#sortSelect option[value="travel_date"]') as HTMLOptionElement | null;
-    const showTravelSort = viewHasRailway || (sort?.value === 'travel_date');
-    if (sortOption) { sortOption.hidden = !showTravelSort; sortOption.disabled = !showTravelSort; }
+    (['passenger', 'corridor'] as const).forEach((mode) => {
+      const option = document.querySelector?.(`#entryGroupSelect option[value="${mode}"]`) as HTMLOptionElement | null;
+      if (option) { option.hidden = !display.showRailwayGroup; option.disabled = !display.showRailwayGroup; }
+    });
     const grouping = document.getElementById('entryGroupSelect') as HTMLSelectElement | null;
     if (grouping) grouping.value = State.groupBy;
-    const type = document.getElementById('filterInvoiceType') as HTMLSelectElement | null;
-    type?.closest('.chip-select')?.classList.toggle('is-filtered', !!type.value);
-    Object.keys(filters).forEach((id) => {
-      if (isBarMounted() && id in railwayBarState.values) return;
-      const node = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
-      node?.closest('.railway-filter')?.classList.toggle('is-filtered', !!node?.value);
-    });
-    document.getElementById('filterKeyword')?.setAttribute('placeholder', available
-      ? '搜索姓名、车站、车次、发票号、金额、备注、物资'
-      : '搜索发票号、销售方、金额、备注、物资');
   }
 
   function bind(relist: () => void): void {
-    const type = document.getElementById('filterInvoiceType') as HTMLSelectElement | null;
-    if (!type) return;
-    type.onchange = () => {
-      if (type.value === 'general') {
-        clearConditions();
-        if (State.groupBy === 'passenger' || State.groupBy === 'corridor') State.groupBy = 'none';
-      }
-      syncControls();
-      relist();
-    };
     const filtersHost = document.getElementById('railwayFilters') as RailwayHostElement | null;
-    const canMountVue = typeof document.createElement === 'function'
+    const canMountVue = !railwayBarState.mounted
+      && typeof document.createElement === 'function'
       && !!filtersHost
       && typeof filtersHost.insertBefore === 'function';
     if (canMountVue && filtersHost) {
@@ -324,16 +252,6 @@ export const RailwayUI = (() => {
       });
       filtersHost.__railwayApp = app;
       app.mount(filtersHost);
-      railwayBarState.mounted = true;
-      const trainNode = document.getElementById('filterTrain') as HTMLInputElement | null;
-      if (trainNode) trainNode.onchange = () => { syncControls(); relist(); };
-    } else {
-      Object.keys(filters).forEach((id) => {
-        const node = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
-        if (node) node.onchange = () => { syncControls(); relist(); };
-      });
-      const clearBtn = document.getElementById('clearRailwayFilters');
-      if (clearBtn) clearBtn.onclick = () => { clearConditions(); syncControls(); relist(); };
     }
     // 下拉和工具条的分组按钮都走列表层的 setEntryGrouping，不各自维护一套分组状态。
     const groupSelect = document.getElementById('entryGroupSelect') as HTMLSelectElement | null;

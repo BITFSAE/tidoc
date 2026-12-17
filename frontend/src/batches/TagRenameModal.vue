@@ -9,10 +9,17 @@ const value = ref(props.oldTag);
 const inputRef = ref<HTMLInputElement | null>(null);
 
 function getValue(): string {
-  return inputRef.value?.value ?? value.value;
+  return value.value;
 }
 
-defineExpose({ getValue });
+function focus(): void {
+  const input = inputRef.value;
+  if (!input) return;
+  input.focus();
+  input.select();
+}
+
+defineExpose({ getValue, focus });
 </script>
 
 <template>

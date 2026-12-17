@@ -94,7 +94,7 @@ const TOP_LEVEL_STEMS = new Set([
 function isTopLevelStemOrWorkspace(absPath) {
   const rel = path.relative(FRONTEND_SRC, absPath).replace(/\\/g, '/');
   if (TOP_LEVEL_STEMS.has(rel)) return true;
-  if (rel.startsWith('workspace/') && rel.endsWith('.ts')) return true;
+  if (/^workspace\/[^/]+\.ts$/.test(rel)) return true;
   return false;
 }
 

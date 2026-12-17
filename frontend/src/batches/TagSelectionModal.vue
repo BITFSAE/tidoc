@@ -17,19 +17,25 @@ function setMode(next: 'add' | 'remove'): void {
 }
 
 function submitInput(): void {
-  const value = inputRef.value?.value ?? tagInput.value;
-  void props.onApply(value, mode.value);
+  void props.onApply(tagInput.value, mode.value);
 }
 
 function applyChoice(tag: string): void {
   void props.onApply(tag, mode.value);
 }
+
+function focus(): void {
+  inputRef.value?.focus();
+}
+
+defineExpose({ focus });
 </script>
 
 <template>
   <div class="tag-toolbar">
     <div class="segmented compact">
       <button
+        type="button"
         class="seg"
         :class="{ active: mode === 'add' }"
         data-mode="add"
@@ -38,6 +44,7 @@ function applyChoice(tag: string): void {
         添加
       </button>
       <button
+        type="button"
         class="seg"
         :class="{ active: mode === 'remove' }"
         data-mode="remove"
@@ -60,6 +67,7 @@ function applyChoice(tag: string): void {
     <button
       v-for="item in choices"
       :key="item.tag"
+      type="button"
       class="tag-pick"
       :class="{
         applied: item.count === total,

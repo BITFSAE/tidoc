@@ -1,54 +1,52 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { ApiError, Batch } from '../api';
+import type { ApiError } from '../api';
+import HtmlFragment from '../entries/HtmlFragment';
 import { uiIcon } from '../workspace/common';
 import { REIMB_HISTORY_STAGE_LABELS } from '../workspace/entries';
 import type {
+  BatchReimbDialogState,
   BatchReimbFormValues,
-  BatchReimbHistoryResponse,
-  BatchReimbHistoryRow,
+  BatchReimbursementHistoryItem,
+  BatchReimbursementHistoryResponse,
 } from './types';
 
 const props = defineProps<{
-  batch: Batch;
-  isReimbursed: boolean;
-  isArchived: boolean;
-  canManage: boolean;
-  canMark: boolean;
-  curDate: string;
-  curNote: string;
-  defaultDate: string;
-  statusReason: string;
-  syncError: boolean;
-  precheckWarnText: string;
-  alsoArchiveLabel: string;
-  loadHistory: () => Promise<BatchReimbHistoryResponse>;
+  state: BatchReimbDialogState;
+  loadHistory: () => Promise<BatchReimbursementHistoryResponse>;
 }>();
 
-const dateValue = ref(!props.isReimbursed && props.canMark ? (props.curDate || props.defaultDate) : props.curDate);
-const noteValue = ref(props.isReimbursed && props.canManage && !props.isArchived ? props.curNote : '');
+const dateValue = ref(
+  !props.state.isReimbursed && props.state.canMark
+    ? (props.state.curDate || props.state.defaultDate)
+    : props.state.curDate,
+);
+const noteValue = ref(
+  props.state.isReimbursed && props.state.canManage && !props.state.isArchived
+    ? props.state.curNote
+    : '',
+);
 const alsoArchiveValue = ref(false);
-
-const dateInputRef = ref<HTMLInputElement | null>(null);
-const noteInputRef = ref<HTMLInputElement | null>(null);
-const alsoArchiveRef = ref<HTMLInputElement | null>(null);
 const historyDetailsRef = ref<HTMLDetailsElement | null>(null);
 
 const historyLoaded = ref(false);
 const historyLoading = ref(false);
 const historyError = ref('');
 const historyNeedsUpgrade = ref(false);
-const historyRows = ref<BatchReimbHistoryRow[]>([]);
+const historyRows = ref<BatchReimbursementHistoryItem[]>([]);
 
 const checkCircleIconHtml = uiIcon('checkCircle', 12);
-
 const stageLabels = computed(() => REIMB_HISTORY_STAGE_LABELS as Record<string, string>);
+const showEditFields = computed(() => (
+  (!props.state.isReimbursed && props.state.canMark)
+  || (props.state.isReimbursed && props.state.canManage && !props.state.isArchived)
+));
 
-function fromStageLabel(item: BatchReimbHistoryRow): string {
+function fromStageLabel(item: BatchReimbursementHistoryItem): string {
   return item.from_stage ? (stageLabels.value[item.from_stage] || item.from_stage) : '初始';
 }
 
-function toStageLabel(item: BatchReimbHistoryRow): string {
+function toStageLabel(item: BatchReimbursementHistoryItem): string {
   const stage = item.to_stage || '';
   return stageLabels.value[stage] || stage;
 }
@@ -66,8 +64,8 @@ async function handleHistoryToggle(): Promise<void> {
     historyLoaded.value = true;
     historyNeedsUpgrade.value = !!res?.needs_upgrade;
     historyRows.value = res?.history || [];
-  } catch (e) {
-    historyError.value = (e as ApiError).message || String(e);
+  } catch (err) {
+    historyError.value = (err as ApiError).message || String(err);
   } finally {
     historyLoading.value = false;
   }
@@ -75,9 +73,9 @@ async function handleHistoryToggle(): Promise<void> {
 
 function getFormValues(): BatchReimbFormValues {
   return {
-    date: (dateInputRef.value?.value ?? dateValue.value).trim(),
-    note: (noteInputRef.value?.value ?? noteValue.value).trim(),
-    alsoArchive: !!(alsoArchiveRef.value?.checked ?? alsoArchiveValue.value),
+    date: dateValue.value.trim(),
+    note: noteValue.value.trim(),
+    alsoArchive: alsoArchiveValue.value,
   };
 }
 
@@ -85,75 +83,67 @@ defineExpose({ getFormValues });
 </script>
 
 <template>
-  <template v-if="!isReimbursed">
-    <template v-if="canMark">
-      <p class="reimb-inline-note">
-        将「<b>{{ batch.name }}</b>」整批标为已报销后，批次将锁定（不可移动、删除或改金额，仍可改备注和标签，查看/导出/打印不受影响）。
-      </p>
-      <p v-if="syncError" class="reimb-inline-note is-warn">
-        最近一次同步未成功，当前显示最后已知状态（未收到新更新）。
-      </p>
-      <p v-if="precheckWarnText" class="reimb-inline-note is-warn">{{ precheckWarnText }}</p>
-      <div class="form-grid compact">
-        <div class="form-row">
-          <label for="reimbDate">报销日期（可选）</label>
-          <input id="reimbDate" ref="dateInputRef" v-model="dateValue" type="date" />
-        </div>
-        <div class="form-row">
-          <label for="reimbNote">报销备注（可选）</label>
-          <input id="reimbNote" ref="noteInputRef" v-model="noteValue" placeholder="如：财务单号、到账说明" />
-        </div>
-      </div>
-      <label class="hub-inline-check">
-        <input id="reimbAlsoArchive" ref="alsoArchiveRef" v-model="alsoArchiveValue" type="checkbox" />
-        {{ alsoArchiveLabel }}
-      </label>
-    </template>
-    <template v-else>
-      <p v-if="syncError" class="reimb-inline-note is-warn">
-        最近一次同步未成功，当前显示最后已知状态（未收到新更新）。
-      </p>
-      <div class="reimb-readonly-summary">
-        <div class="reimb-readonly-head">
-          <span class="batch-stage-pill is-organizing"><span>整理中</span></span>
-        </div>
-        <p class="reimb-inline-note">{{ statusReason }}</p>
-      </div>
-    </template>
-  </template>
-  <template v-else>
-    <p v-if="syncError" class="reimb-inline-note is-warn">
-      最近一次同步未成功，当前显示最后已知状态（未收到新更新）。
-    </p>
-    <div class="reimb-readonly-summary">
-      <div class="reimb-readonly-head">
-        <span class="batch-stage-pill is-reimbursed">
-          <span v-if="checkCircleIconHtml" style="display: contents" v-html="checkCircleIconHtml" />
-          <span>已报销</span>
-        </span>
-        <span v-if="curDate" class="reimb-meta-text">日期 {{ curDate }}</span>
-        <span v-if="batch.reimbursement_updated_by" class="reimb-meta-text">操作人 {{ batch.reimbursement_updated_by }}</span>
-      </div>
-      <p v-if="curNote" class="reimb-readonly-note">备注：{{ curNote }}</p>
-      <p v-if="!canManage" class="reimb-inline-note">{{ statusReason }}</p>
+  <p v-if="!state.isReimbursed && state.canMark" class="reimb-inline-note">
+    将「<b>{{ state.batch.name }}</b>」整批标为已报销后，批次将锁定（不可移动、删除或改金额，仍可改备注和标签，查看/导出/打印不受影响）。
+  </p>
+  <p v-if="state.syncError" class="reimb-inline-note is-warn">
+    最近一次同步未成功，当前显示最后已知状态（未收到新更新）。
+  </p>
+  <p v-if="!state.isReimbursed && state.canMark && state.precheckWarnText" class="reimb-inline-note is-warn">
+    {{ state.precheckWarnText }}
+  </p>
+
+  <div v-if="!state.isReimbursed && !state.canMark" class="reimb-readonly-summary">
+    <div class="reimb-readonly-head">
+      <span class="batch-stage-pill is-organizing"><span>整理中</span></span>
     </div>
-    <div v-if="canManage && !isArchived" class="form-grid compact">
-      <div class="form-row">
-        <label for="reimbDate">报销日期（可选）</label>
-        <input id="reimbDate" ref="dateInputRef" v-model="dateValue" type="date" />
-      </div>
-      <div class="form-row">
-        <label for="reimbNote">报销备注（可选）</label>
-        <input id="reimbNote" ref="noteInputRef" v-model="noteValue" placeholder="如：财务单号、到账说明或撤回原因" />
-      </div>
+    <p class="reimb-inline-note">{{ state.statusReason }}</p>
+  </div>
+
+  <div v-if="state.isReimbursed" class="reimb-readonly-summary">
+    <div class="reimb-readonly-head">
+      <span class="batch-stage-pill is-reimbursed">
+        <HtmlFragment v-if="checkCircleIconHtml" :html="checkCircleIconHtml" />
+        <span>已报销</span>
+      </span>
+      <span v-if="state.curDate" class="reimb-meta-text">日期 {{ state.curDate }}</span>
+      <span v-if="state.batch.reimbursement_updated_by" class="reimb-meta-text">操作人 {{ state.batch.reimbursement_updated_by }}</span>
     </div>
-    <template v-if="canManage && isArchived">
-      <p class="reimb-inline-note">撤回已报销后将自动恢复到「在办」。</p>
-      <div class="form-row">
-        <label for="reimbNote">撤回原因（可选）</label>
-        <input id="reimbNote" ref="noteInputRef" v-model="noteValue" placeholder="如：误标、需补充材料" />
-      </div>
-    </template>
+    <p v-if="state.curNote" class="reimb-readonly-note">备注：{{ state.curNote }}</p>
+    <p v-if="!state.canManage" class="reimb-inline-note">{{ state.statusReason }}</p>
+  </div>
+
+  <div v-if="showEditFields" class="form-grid compact">
+    <div class="form-row">
+      <label for="reimbDate">报销日期（可选）</label>
+      <input id="reimbDate" v-model="dateValue" type="date" />
+    </div>
+    <div class="form-row">
+      <label for="reimbNote">报销备注（可选）</label>
+      <input
+        id="reimbNote"
+        v-model="noteValue"
+        :placeholder="state.isReimbursed ? '如：财务单号、到账说明或撤回原因' : '如：财务单号、到账说明'"
+      />
+    </div>
+  </div>
+
+  <label v-if="!state.isReimbursed && state.canMark" class="hub-inline-check">
+    <input
+      id="reimbAlsoArchive"
+      v-model="alsoArchiveValue"
+      type="checkbox"
+      @click="alsoArchiveValue = ($event.target as HTMLInputElement).checked"
+    />
+    {{ state.alsoArchiveLabel }}
+  </label>
+
+  <template v-if="state.isReimbursed && state.canManage && state.isArchived">
+    <p class="reimb-inline-note">撤回已报销后将自动恢复到「在办」。</p>
+    <div class="form-row">
+      <label for="reimbNote">撤回原因（可选）</label>
+      <input id="reimbNote" v-model="noteValue" placeholder="如：误标、需补充材料" />
+    </div>
   </template>
 
   <details

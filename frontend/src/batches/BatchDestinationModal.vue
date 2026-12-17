@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { iconCheck } from '../workspace/common';
+import HtmlFragment from '../entries/HtmlFragment';
+import { iconCheck, uiIcon } from '../workspace/common';
 import type { BatchDestinationItem } from './types';
 
 const props = defineProps<{
@@ -13,7 +14,6 @@ const props = defineProps<{
 const initialSelected = props.options.find((opt) => opt.currentCount === props.total)?.id ?? null;
 const selectedId = ref<string | null>(initialSelected);
 const syncAfterMove = ref(true);
-const syncCheckboxRef = ref<HTMLInputElement | null>(null);
 
 const selectedOption = computed(() => (
   selectedId.value === null
@@ -30,6 +30,7 @@ const destinationHint = computed(() => (
 ));
 
 const checkIconHtml = iconCheck(14);
+const cloudIconHtml = uiIcon('cloud', 12);
 
 function isSelected(opt: BatchDestinationItem): boolean {
   return selectedId.value !== null && selectedId.value === opt.id;
@@ -44,7 +45,7 @@ function handleSelect(opt: BatchDestinationItem): void {
 function getSelection(): { targetId: string | null; syncAfterMove: boolean } {
   return {
     targetId: selectedId.value,
-    syncAfterMove: !!(syncCheckboxRef.value?.checked ?? syncAfterMove.value),
+    syncAfterMove: syncAfterMove.value,
   };
 }
 
@@ -70,23 +71,34 @@ defineExpose({ getSelection });
       <span class="batch-destination-copy">
         <span class="batch-destination-title">
           <b>{{ opt.name }}</b>
+          <HtmlFragment v-if="opt.hubIndicatorHtml" :html="opt.hubIndicatorHtml" />
           <span
-            v-if="opt.sharedMarkHtml"
-            style="display: contents"
-            v-html="opt.sharedMarkHtml"
-          />
+            v-else-if="opt.isShared"
+            class="batch-shared-mark"
+            :title="opt.sharedTitle"
+            :aria-label="opt.sharedTitle"
+          >
+            <HtmlFragment :html="cloudIconHtml" />
+          </span>
         </span>
         <small>{{ opt.meta }}</small>
       </span>
       <span class="batch-destination-state">
         {{ opt.currentCount === total ? '当前' : opt.currentCount > 0 ? `${opt.currentCount}/${total} 条在这里` : '' }}
       </span>
-      <span class="batch-destination-check" aria-hidden="true" v-html="checkIconHtml" />
+      <span class="batch-destination-check" aria-hidden="true">
+        <HtmlFragment :html="checkIconHtml" />
+      </span>
     </button>
   </div>
   <div id="batchDestinationSync" :hidden="!canSyncSelected">
     <label class="hub-inline-check">
-      <input id="batchSyncAfterMove" ref="syncCheckboxRef" v-model="syncAfterMove" type="checkbox" />
+      <input
+        id="batchSyncAfterMove"
+        v-model="syncAfterMove"
+        type="checkbox"
+        @click="syncAfterMove = ($event.target as HTMLInputElement).checked"
+      />
       移动后同步目标共享批次
     </label>
     <p class="hub-inline-note">

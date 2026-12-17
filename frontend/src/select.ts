@@ -16,40 +16,33 @@
  * - 只监听 select 自身的 class / disabled / 子树变化刷新触发器外观，不用全局
  *   MutationObserver，避免观察者回调里改 DOM 触发自激循环。
  * - display:none 藏起来的下拉保持原生，不做包装。
+ * - Vue 组件可直接使用 SelectField（v-model）并共享同一套浮层列表与快捷键控制器。
  * ------------------------------------------------------------------------- */
-import type { CloseMenuOptions, SelectOption, SelectRecord, TidocSelectApi } from './primitives';
-import { createMenuRenderer, mountTrigger } from './select/renderer';
-import type { SelectRuntime } from './select/types';
+import type { SelectOption, SelectRecord, TidocSelectApi } from './primitives';
+import SelectField from './select/SelectField.vue';
+import {
+  closeIfSessionActive,
+  closeMenu,
+  disposeMenuIfIdle,
+  handleTriggerKeydown,
+  isMenuOpen,
+  openMenuSession,
+  refreshOpenSession,
+  repositionOpenMenu,
+} from './select/controller';
+import { mountTrigger } from './select/renderer';
+import type { SelectMenuSession, SelectRuntime } from './select/types';
 
-const WIDTH_CAP = 420;        // 浮层最大宽度（长抬头不撑满整屏）
-const MIN_MENU_WIDTH = 112;
-const MENU_Z = 400;           // 基础层级（低于悬浮提示的 500），实际使用时会压过当前最高的弹窗遮罩
-const EDGE = 8;               // 距视口边缘留白
-const GAP = 6;                // 触发器与浮层间距
-
-const records: SelectRecord[] = [];           // 已增强的下拉记录
+const records: SelectRecord[] = []; // 已增强的下拉记录
 const bySelect = new WeakMap<HTMLSelectElement, SelectRecord>();
 const runtimes = new WeakMap<SelectRecord, SelectRuntime>();
-let openRecord: SelectRecord | null = null;
-let prefix = '';
-let prefixTimer = 0;
-let openFrameId = 0;
 let decodeHolder: HTMLTextAreaElement | null = null;
-let measureCanvas: HTMLCanvasElement | null = null;
 
-const clampValue = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
 const decode = (text: string): string => {
   if (!decodeHolder) decodeHolder = document.createElement('textarea');
   decodeHolder.innerHTML = text;
   return decodeHolder.value;
 };
-
-const menuRenderer = createMenuRenderer({
-  onSelectIndex: (index) => commit(index),
-  onHoverIndex: (index) => {
-    if (openRecord) highlight(openRecord, index);
-  },
-});
 
 // ------------------------------------------------------------------ 原生适配层
 function optionsOf(select: HTMLSelectElement): SelectOption[] {
@@ -62,10 +55,10 @@ function optionsOf(select: HTMLSelectElement): SelectOption[] {
     }));
 }
 
-function currentLabel(record: SelectRecord): string {
-  const option = record.select.selectedIndex >= 0 ? record.select.options[record.select.selectedIndex] : null;
+function currentLabelOf(select: HTMLSelectElement, options: readonly SelectOption[]): string {
+  const option = select.selectedIndex >= 0 ? select.options[select.selectedIndex] : null;
   if (!option || option.hidden) {
-    return record.options[0] ? record.options[0].label : '—';
+    return options[0] ? options[0].label : '—';
   }
   return decode(option.innerHTML).replace(/\s+/g, ' ').trim() || '—';
 }
@@ -79,6 +72,12 @@ function selectAlignStyle(select: HTMLSelectElement): string | undefined {
   return justify || undefined;
 }
 
+function triggerMaxWidth(styles: Pick<CSSStyleDeclaration, 'maxWidth'>): string | undefined {
+  return styles.maxWidth && styles.maxWidth !== 'none' && !styles.maxWidth.endsWith('%')
+    ? styles.maxWidth
+    : undefined;
+}
+
 function syncRecord(record: SelectRecord): void {
   if (record.destroyed) return;
   const runtime = runtimes.get(record);
@@ -87,14 +86,17 @@ function syncRecord(record: SelectRecord): void {
   const hidden = record.select.classList.contains('hidden') || record.select.hidden;
   record.field.classList.toggle('hidden', hidden);
   record.field.classList.toggle('is-disabled', record.select.disabled);
-  if (hidden && openRecord === record) closeMenu();
-  const label = currentLabel(record);
+  if (hidden) closeIfSessionActive(runtime.session);
+  const label = currentLabelOf(record.select, record.options);
   const full = record.options.find((item) => item.value === record.select.value);
   runtime.triggerHandle.update({
     label,
     disabled: record.select.disabled,
-    ariaLabel: full ? full.label : undefined,
+    ariaLabel: full ? full.label : (record.select.getAttribute('aria-label') ?? undefined),
   });
+  if (isMenuOpen(runtime.session)) {
+    renderMenu(record);
+  }
 }
 
 // 包装盒只负责盒子，不负责画
@@ -123,18 +125,17 @@ function measureTrigger(record: SelectRecord, styles: Pick<CSSStyleDeclaration, 
   const runtime = runtimes.get(record);
   if (!runtime) return;
   const isBlock = record.display !== 'inline-block' && record.display !== 'inline-flex';
-  const customMax = Boolean(styles.maxWidth && styles.maxWidth !== 'none' && !styles.maxWidth.endsWith('%'));
   runtime.triggerHandle.update({
     isBlock,
-    maxWidth: customMax ? styles.maxWidth : undefined,
+    maxWidth: triggerMaxWidth(styles),
   });
 }
 
 function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'display' | 'maxWidth'>): SelectRecord | null {
   if (!select || select.tagName !== 'SELECT' || select.multiple) return null;
-  if (bySelect.get(select) || select.closest('.select-field')) return null;  // 已经接管过
+  if (bySelect.get(select) || select.closest('.select-field')) return null; // 已经接管过
   const display = styles.display;
-  if (display === 'none') return null;  // 用 display:none 藏起来的下拉保持原生
+  if (display === 'none') return null; // 用 display:none 藏起来的下拉保持原生
   const parent = select.parentNode;
   if (!parent) return null;
 
@@ -163,24 +164,32 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
   });
   resetFieldPaint(field);
 
+  const initialOptions = optionsOf(select);
+  const hidden = select.classList.contains('hidden') || select.hidden;
+  field.classList.toggle('hidden', hidden);
+  field.classList.toggle('is-disabled', select.disabled);
+
+  const initialLabel = currentLabelOf(select, initialOptions);
+  const initialFull = initialOptions.find((item) => item.value === select.value);
   const isBlock = display !== 'inline-block' && display !== 'inline-flex';
-  const customMax = Boolean(styles.maxWidth && styles.maxWidth !== 'none' && !styles.maxWidth.endsWith('%'));
-  const triggerHandle = mountTrigger({
-    field,
-    label: '—',
+  let record!: SelectRecord;
+  let session!: SelectMenuSession;
+
+  const triggerHandle = mountTrigger(field, {
+    label: initialLabel,
     disabled: select.disabled,
     expanded: false,
-    ariaLabel: select.getAttribute('aria-label') ?? undefined,
+    ariaLabel: initialFull ? initialFull.label : (select.getAttribute('aria-label') ?? undefined),
     justifyContent: selectAlignStyle(select),
     isBlock,
-    maxWidth: customMax ? styles.maxWidth : undefined,
+    maxWidth: triggerMaxWidth(styles),
     onClick: () => {
       if (record.destroyed || record.select.disabled) return;
-      if (openRecord === record) closeMenu();
+      if (isMenuOpen(session)) closeMenu();
       else openMenu(record, -1);
     },
     onKeydown: (event) => {
-      if (!record.destroyed) onTriggerKeydown(event, record);
+      if (!record.destroyed) handleTriggerKeydown(event, session);
     },
   });
 
@@ -189,15 +198,39 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
     if (current) syncRecord(current);
   });
 
-  const record: SelectRecord = {
+  record = {
     select,
     field,
     trigger: triggerHandle.trigger,
     labelNode: triggerHandle.labelNode,
-    options: [],
+    options: initialOptions,
     observer,
-    display,          // 拆包前的显示方式，恢复时用
+    display, // 拆包前的显示方式，恢复时用
     destroyed: false,
+  };
+
+  session = {
+    anchorEl: field,
+    triggerEl: triggerHandle.trigger,
+    isActive: () => !record.destroyed && !record.select.disabled && record.select.isConnected,
+    getOptions: () => {
+      record.options = optionsOf(record.select);
+      return record.options;
+    },
+    getSelectedValue: () => record.select.value,
+    getAriaLabel: () => record.select.getAttribute('aria-label') || '选项',
+    applyValue: (value, _option, index) => {
+      record.activeIndex = index;
+      record.select.value = value;
+      syncRecord(record);
+    },
+    emitChange: () => {
+      record.select.dispatchEvent(new Event('change', { bubbles: true }));
+    },
+    onMenuStateChange: (state) => {
+      if (!state.expanded) record.activeIndex = undefined;
+      triggerHandle.update(state);
+    },
   };
 
   // 原生 select 仍会在 label / 键盘下被激活，直接拦掉它自己的弹出列表
@@ -213,6 +246,7 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
 
   runtimes.set(record, {
     triggerHandle,
+    session,
     onSelectClick,
     onSelectFocus,
   });
@@ -226,18 +260,15 @@ function enhance(select: HTMLSelectElement, styles: Pick<CSSStyleDeclaration, 'd
 
   records.push(record);
   bySelect.set(select, record);
-  syncRecord(record);
-  measureTrigger(record, styles);
   return record;
 }
 
 function destroy(record: SelectRecord): void {
   if (record.destroyed) return;
   record.destroyed = true;
-  if (openRecord === record) closeMenu();
-  record.observer.disconnect();
   const runtime = runtimes.get(record);
   if (runtime) {
+    closeIfSessionActive(runtime.session);
     record.select.removeEventListener('click', runtime.onSelectClick);
     record.select.removeEventListener('focus', runtime.onSelectFocus);
     runtime.triggerHandle.destroy();
@@ -251,228 +282,17 @@ function destroy(record: SelectRecord): void {
 }
 
 // -------------------------------------------------------------------- 浮层
-function menuEl(): HTMLDivElement {
-  return menuRenderer.ensureNode();
-}
-
-function renderMenu(record: SelectRecord): HTMLDivElement {
-  record.options = optionsOf(record.select);
+function renderMenu(record: SelectRecord): void {
+  const runtime = runtimes.get(record);
+  if (!runtime) return;
   // 浮层列表由 SelectMenu.vue 声明渲染，仅在文本溢出时通过 data-tooltip-overflow 显示提示
-  return menuRenderer.update({
-    options: record.options,
-    selectedValue: record.select.value,
-    ariaLabel: record.select.getAttribute('aria-label') || '选项',
-    activeIndex: -1,
-  });
+  refreshOpenSession(runtime.session);
 }
 
 function openMenu(record: SelectRecord, fromIndex?: number): void {
   if (record.destroyed || record.select.disabled) return;
-  if (openRecord && openRecord !== record) closeMenu();
-  const node = renderMenu(record);
-  if (!record.options.length) return;
-  openRecord = record;
-  menuRenderer.update({
-    open: true,
-    phase: 'entering',
-    dropUp: false,
-  });
-  runtimes.get(record)?.triggerHandle.update({
-    expanded: true,
-    controlsId: node.id,
-  });
-  positionMenu(record);
-  if (openFrameId) cancelAnimationFrame(openFrameId);
-  openFrameId = requestAnimationFrame(() => {
-    openFrameId = 0;
-    if (openRecord === record && !node.hidden) {
-      menuRenderer.update({ phase: 'open' });
-    }
-  });
-  const index = typeof fromIndex === 'number' && fromIndex >= 0
-    ? fromIndex
-    : Math.max(0, record.options.findIndex((option) => option.value === record.select.value));
-  highlight(record, index, { scroll: true });
-  document.addEventListener('pointerdown', onDocumentPointerDown, true);
-  window.addEventListener('resize', onViewportChange, true);
-  window.addEventListener('scroll', onViewportChange, true);
-}
-
-// restoreFocus 只在用户主动选中 / 按 Esc 时用；列表被滚动、控件被隐藏等
-// 被动关闭不抢焦点，否则会打断用户当前的操作位置
-function closeMenu({ restoreFocus = false }: CloseMenuOptions = {}): void {
-  if (openFrameId) {
-    cancelAnimationFrame(openFrameId);
-    openFrameId = 0;
-  }
-  window.clearTimeout(prefixTimer);
-  prefixTimer = 0;
-  prefix = '';
-  if (!openRecord) return;
-  const record = openRecord;
-  openRecord = null;
-  record.activeIndex = undefined;
-  menuRenderer.update({
-    open: false,
-    phase: '',
-    dropUp: false,
-    options: [],
-    selectedValue: '',
-    activeIndex: -1,
-  });
-  runtimes.get(record)?.triggerHandle.update({
-    expanded: false,
-    controlsId: undefined,
-    activeDescendantId: undefined,
-  });
-  document.removeEventListener('pointerdown', onDocumentPointerDown, true);
-  window.removeEventListener('resize', onViewportChange, true);
-  window.removeEventListener('scroll', onViewportChange, true);
-  if (restoreFocus && record.trigger.isConnected) record.trigger.focus();
-}
-
-function onDocumentPointerDown(event: PointerEvent): void {
-  if (!openRecord) return;
-  const target = event.target instanceof Node ? event.target : null;
-  if (target && (openRecord.field.contains(target) || menuEl().contains(target))) return;
-  closeMenu();
-}
-
-function onViewportChange(event?: Event): void {
-  if (!openRecord) return;
-  // 浮层内部自身滚动不该关掉它
-  if (event && event.target instanceof Node && menuEl().contains(event.target)) return;
-  if (event && event.target instanceof Node && openRecord.trigger.contains(event.target)) return;
-  closeMenu();
-}
-
-function positionMenu(record: SelectRecord): void {
-  const node = menuEl();
-  const chipHost = record.field.closest<HTMLElement>('.chip-select, .chip-toggle');
-  const anchorEl: HTMLElement = chipHost || record.field;
-  const anchor = anchorEl.getBoundingClientRect();
-  // 宽度要够把选项完整显示出来：列表项被省略号截断会看不出选的是哪个抬头
-  const widest = record.options.reduce((max, option) => Math.max(max, textWidth(option.label)), 0);
-  const width = clampValue(Math.max(anchor.width, widest + 52), MIN_MENU_WIDTH, WIDTH_CAP);
-  node.style.width = width + 'px';
-  if (window.TidocUI?.positionFloating) {
-    const pos = window.TidocUI.positionFloating(node, anchorEl, {
-      placement: 'bottom-start',
-      offset: GAP,
-      padding: EDGE,
-      zIndexBase: MENU_Z,
-    });
-    menuRenderer.update({ dropUp: pos.side === 'top' });
-    return;
-  }
-  // 兜底：脱离 ui-primitives.ts 独立运行时仍正常定位
-  const scrimTop = [...document.querySelectorAll('.modal-mask')]
-    .reduce((max, el) => Math.max(max, parseInt(getComputedStyle(el).zIndex, 10) || 0), 0);
-  node.style.zIndex = String(Math.max(MENU_Z, scrimTop + 2));
-  const height = node.offsetHeight;
-  const below = window.innerHeight - anchor.bottom - EDGE;
-  const above = anchor.top - EDGE;
-  const dropUp = height > below && above > below;
-  const top = dropUp ? anchor.top - GAP - height : anchor.bottom + GAP;
-  const left = clampValue(anchor.left, EDGE, Math.max(EDGE, window.innerWidth - EDGE - width));
-  menuRenderer.update({ dropUp });
-  node.style.top = Math.round(clampValue(top, EDGE, Math.max(EDGE, window.innerHeight - EDGE - height))) + 'px';
-  node.style.left = Math.round(left) + 'px';
-  node.style.setProperty('--transform-origin', dropUp ? 'left bottom' : 'left top');
-}
-
-function textWidth(text: string): number {
-  if (!measureCanvas) measureCanvas = document.createElement('canvas');
-  const context = measureCanvas.getContext('2d');
-  if (!context) return 0;
-  const font = getComputedStyle(document.body).font;
-  if (font) context.font = font;  // WKWebView 可能返回空串，退回 canvas 默认字体
-  return context.measureText(text).width;
-}
-
-function highlight(record: SelectRecord, index: number, { scroll = false }: { scroll?: boolean } = {}): void {
-  const node = menuEl();
-  const items = [...node.querySelectorAll<HTMLElement>('.select-menu-option')];
-  if (!items.length) return;
-  const next = clampValue(index, 0, items.length - 1);
-  menuRenderer.update({ activeIndex: next });
-  if (scroll && typeof items[next].scrollIntoView === 'function') {
-    items[next].scrollIntoView({ block: 'nearest' });
-  }
-  record.activeIndex = next;
-  runtimes.get(record)?.triggerHandle.update({
-    activeDescendantId: items[next].id,
-  });
-}
-
-function commit(index: number): void {
-  const record = openRecord;
-  if (!record) return;
-  const target = Number(index);
-  if (!Number.isInteger(target)) return;
-  const option = record.options[target];
-  if (!option) return;
-  const changed = record.select.value !== option.value;
-  record.select.value = option.value;
-  syncRecord(record);
-  closeMenu({ restoreFocus: true });
-  if (changed) record.select.dispatchEvent(new Event('change', { bubbles: true }));
-}
-
-// ------------------------------------------------------------------ 键盘
-function onTriggerKeydown(event: KeyboardEvent, record: SelectRecord): void {
-  const open = openRecord === record;
-  const items = open ? [...menuEl().querySelectorAll('.select-menu-option')] : [];
-  switch (event.key) {
-    case 'Escape':
-      if (open) { event.preventDefault(); event.stopPropagation(); closeMenu({ restoreFocus: true }); }
-      return;
-    case 'Tab':
-      if (open) closeMenu();
-      return;
-    case 'Enter':
-    case ' ':
-    case 'Spacebar':
-      event.preventDefault();
-      if (open) commit(record.activeIndex ?? 0); else openMenu(record, -1);
-      return;
-    case 'ArrowDown':
-    case 'ArrowUp': {
-      event.preventDefault();
-      if (!open) { openMenu(record, -1); return; }
-      if (!items.length) return;   // 浮层已开但已无选项：让下一次打开重建
-      const step = event.key === 'ArrowDown' ? 1 : -1;
-      const next = (record.activeIndex ?? 0) + step;
-      highlight(record, next < 0 ? items.length - 1 : (next >= items.length ? 0 : next), { scroll: true });
-      return;
-    }
-    case 'Home':
-      if (open) { event.preventDefault(); highlight(record, 0, { scroll: true }); }
-      return;
-    case 'End':
-      if (open) { event.preventDefault(); highlight(record, items.length - 1, { scroll: true }); }
-      return;
-    case 'Backspace':
-      if (open) { event.preventDefault(); prefix = prefix.slice(0, -1); }
-      return;
-    default:
-      break;
-  }
-  // 原生 select 的「输入首字母跳转」不能退化
-  if (open && event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
-    event.preventDefault();
-    window.clearTimeout(prefixTimer);
-    prefix += event.key;
-    prefixTimer = window.setTimeout(() => { prefix = ''; }, 700);
-    const lower = prefix.toLowerCase();
-    const single = prefix.length === 1;
-    const from = single ? (record.activeIndex ?? 0) + 1 : 0;
-    for (let offset = 0; offset < items.length; offset += 1) {
-      const index = (from + offset) % items.length;
-      const label = record.options[index]?.label.toLowerCase() || '';
-      if (label.startsWith(lower)) { highlight(record, index, { scroll: true }); return; }
-    }
-  }
+  const runtime = runtimes.get(record);
+  if (runtime) openMenuSession(runtime.session, fromIndex);
 }
 
 // ------------------------------------------------------------------ 对外
@@ -525,8 +345,8 @@ function patchValueSetter(): void {
 // 弹窗关闭、详情列表整段重绘后，被换掉的原生 select 连同包装一起失效，顺手回收
 function prune(): void {
   records.slice().forEach((record) => { if (!record.select.isConnected) destroy(record); });
-  if (records.length === 0 && !openRecord) {
-    menuRenderer.dispose();
+  if (records.length === 0) {
+    disposeMenuIfIdle();
   }
 }
 
@@ -535,11 +355,12 @@ if (typeof window !== 'undefined') {
   window.addEventListener('resize', () => {
     prune();
     records.forEach((record) => measureTrigger(record));
-    if (openRecord) positionMenu(openRecord);
+    repositionOpenMenu();
   });
 }
 
 patchValueSetter();
 
+export { SelectField };
 export const TidocSelect: TidocSelectApi = { enhanceSelects, prune, close: closeMenu };
 if (typeof window !== 'undefined') window.TidocSelect = TidocSelect;

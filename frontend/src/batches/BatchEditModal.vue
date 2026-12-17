@@ -12,16 +12,19 @@ const props = defineProps<{
 const name = ref(props.batch.name || '');
 const note = ref(props.batch.note || '');
 const nameInputRef = ref<HTMLInputElement | null>(null);
-const noteInputRef = ref<HTMLTextAreaElement | null>(null);
 
 function getValues(): BatchFormValues {
   return {
-    name: nameInputRef.value?.value ?? name.value,
-    note: noteInputRef.value?.value ?? note.value,
+    name: name.value,
+    note: note.value,
   };
 }
 
-defineExpose({ getValues });
+function focus(): void {
+  nameInputRef.value?.focus();
+}
+
+defineExpose({ getValues, focus });
 </script>
 
 <template>
@@ -33,7 +36,6 @@ defineExpose({ getValues });
     <label>批次备注（可选）</label>
     <textarea
       id="bNote"
-      ref="noteInputRef"
       v-model="note"
       rows="3"
       style="width:100%;font-family:inherit;font-size:13px;padding:10px;border-radius:9px;border:1px solid var(--line);resize:vertical"

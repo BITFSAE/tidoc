@@ -140,6 +140,7 @@ SHOTS = [
 
 # 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
 INSPECT_SHOTS = [
+    Shot("batch-profile", scene="batch-profile", kind="dialog"),
     Shot("detail-material-delete", scene="detail-material-delete", kind="dialog", expect_width=880, size=(1200, 1800)),
     *(Shot(f"detail-return-{mode}", scene=f"detail-return-{mode}", lossless=True)
       for mode in ("close", "next", "escape", "mask", "x", "refresh", "relist")),

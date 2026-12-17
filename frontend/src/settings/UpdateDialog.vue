@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { I, wrapSvg, isPrerelease, fmtBytes, fmtCheckTime } from '../workspace/common';
+import { updateState } from '../workspace/state';
+import {
+  coreUpdateProgressView,
+  coreUpdateStage,
+  handleTopbarUpdateAction,
+  type UpdateRuntime,
+} from '../workspace/startup';
 import type { AppInfo, UpdateComponentConfig, UpdateItem, UpdateStatus } from './types';
 
 export interface UpdateDialogState {
@@ -33,6 +40,11 @@ const updates = computed(() => props.state.status?.updates || []);
 const availableItems = computed(() => updates.value.filter((item) => item.available));
 const coreUpdate = computed(() => availableItems.value.find((item) => item.component === 'core'));
 const checkedAt = computed(() => fmtCheckTime(props.state.status?.checked_at ?? ''));
+const runtime = computed(() => (updateState.coreUpdateRuntime || {}) as UpdateRuntime);
+const coreAutoState = computed(() => runtime.value.state || '');
+const coreAutoBusy = computed(() => coreAutoState.value === 'downloading' || coreAutoState.value === 'installing');
+const coreStage = computed(() => coreUpdateStage(runtime.value));
+const coreProgress = computed(() => coreUpdateProgressView(runtime.value));
 
 const summaryTitle = computed(() => {
   if (!availableItems.value.length) return '已经是最新版本';
@@ -47,6 +59,30 @@ const summarySubtitle = computed(() => {
 
 function installableOf(u: UpdateItem): UpdateComponentConfig | null {
   return u.manifest_missing ? null : (props.components[u.component] || null);
+}
+
+function isCoreAutoActive(u: UpdateItem): boolean {
+  if (u.component !== 'core' || !u.available) return false;
+  if (['downloading', 'ready', 'failed', 'installing'].includes(coreAutoState.value)) return true;
+  return !!(u.asset?.auto_update && runtime.value.install_supported);
+}
+
+function coreAutoBadgeClass(): string {
+  return coreAutoState.value === 'ready' ? 'pending' : 'available';
+}
+
+function coreAutoBadgeText(): string {
+  if (coreAutoState.value === 'ready') return '已下载';
+  if (coreAutoState.value === 'failed') return '下载失败';
+  if (coreAutoBusy.value) return coreStage.value.short;
+  return '可更新';
+}
+
+function coreAutoButtonText(): string {
+  if (coreAutoState.value === 'ready') return '重启更新';
+  if (coreAutoState.value === 'failed') return '重试下载';
+  if (coreAutoBusy.value) return coreStage.value.label.replace(/^正在/, '');
+  return '下载更新';
 }
 
 function badgeClass(u: UpdateItem): string {
@@ -158,7 +194,9 @@ function notesOf(u: UpdateItem): string[] {
               <div class="update-component-title">
                 <b>{{ u.name || u.component }}</b>
                 <span v-if="u.component === 'core'" data-core-update-state>
-                  <span class="update-badge" :class="badgeClass(u)">{{ badgeText(u) }}</span>
+                  <span class="update-badge" :class="isCoreAutoActive(u) ? coreAutoBadgeClass() : badgeClass(u)">
+                    {{ isCoreAutoActive(u) ? coreAutoBadgeText() : badgeText(u) }}
+                  </span>
                 </span>
                 <span v-else class="update-badge" :class="badgeClass(u)">{{ badgeText(u) }}</span>
                 <span v-if="u.available && isPrerelease(u.latest_version ?? '')" class="update-badge beta">测试版</span>
@@ -178,6 +216,14 @@ function notesOf(u: UpdateItem): string[] {
                 @click="onInstallComponent(u.component)"
               >{{ installButtonText(u) }}</button>
               <button
+                v-else-if="isCoreAutoActive(u)"
+                class="btn small"
+                :data-restart-core="coreAutoState === 'ready' ? '' : undefined"
+                :data-download-core="coreAutoState !== 'ready' && !coreAutoBusy ? '' : undefined"
+                :disabled="state.busy || coreAutoBusy"
+                @click="handleTopbarUpdateAction()"
+              >{{ coreAutoButtonText() }}</button>
+              <button
                 v-else-if="u.available && u.downloaded"
                 class="btn small"
                 data-open-core
@@ -194,7 +240,29 @@ function notesOf(u: UpdateItem): string[] {
             </div>
           </div>
 
-          <div v-if="u.component === 'core'" data-core-update-progress></div>
+          <div v-if="u.component === 'core'" data-core-update-progress>
+            <div v-if="isCoreAutoActive(u) && coreAutoBusy" class="update-operation-status" aria-busy="true">
+              <div
+                v-if="coreProgress.determinate"
+                class="update-progress determinate"
+                role="progressbar"
+                aria-label="下载更新"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="coreProgress.percent"
+              ><span :style="{ width: `${coreProgress.percent}%` }"></span></div>
+              <div
+                v-else
+                class="update-progress"
+                role="progressbar"
+                :aria-label="coreProgress.stageLabel"
+              ><span></span></div>
+              <div class="hint">{{ coreProgress.hintText }}</div>
+            </div>
+            <div v-else-if="isCoreAutoActive(u) && coreAutoState === 'failed'" class="hint warn">
+              {{ runtime.error || '更新下载失败' }}
+            </div>
+          </div>
           <ul v-if="u.available && notesOf(u).length" class="update-notes">
             <li v-for="(note, idx) in notesOf(u).slice(0, 3)" :key="idx">{{ note }}</li>
           </ul>

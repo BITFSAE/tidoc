@@ -1,4 +1,4 @@
-import { h, render } from 'vue';
+import { Teleport, h, render } from 'vue';
 import SelectMenu from './SelectMenu.vue';
 import SelectTrigger from './SelectTrigger.vue';
 import type {
@@ -13,10 +13,17 @@ import type {
 type TriggerInitProps = Omit<TriggerRenderProps, 'onNodes'>;
 type MenuCallbacks = Pick<MenuRenderProps, 'onSelectIndex' | 'onHoverIndex'>;
 
+function hasChanged<T extends object>(prev: T, patch: Partial<T>): boolean {
+  for (const key of Object.keys(patch) as (keyof T)[]) {
+    if (patch[key] !== prev[key]) return true;
+  }
+  return false;
+}
+
 /**
- * 挂载单个触发器 Vue 组件到宿主容器，并通过 Teleport 渲染到 `.select-field` 内。
+ * 将触发器 Vue 组件通过 Teleport 挂载到 `.select-field` 内，并在 patch 无变化时跳过重绘。
  */
-export function mountTrigger(initial: TriggerInitProps): TriggerMountHandle {
+export function mountTrigger(field: HTMLSpanElement, initial: TriggerInitProps): TriggerMountHandle {
   const host = document.createElement('div');
   let mountedNodes: { trigger: HTMLButtonElement; labelNode: HTMLElement } | null = null;
   let props: TriggerRenderProps = {
@@ -27,7 +34,11 @@ export function mountTrigger(initial: TriggerInitProps): TriggerMountHandle {
   };
   let destroyed = false;
 
-  render(h(SelectTrigger, props), host);
+  const renderIntoField = () => {
+    render(h(Teleport, { to: field }, [h(SelectTrigger, props)]), host);
+  };
+
+  renderIntoField();
   if (!mountedNodes) {
     render(null, host);
     throw new Error('SelectTrigger failed to mount');
@@ -38,9 +49,9 @@ export function mountTrigger(initial: TriggerInitProps): TriggerMountHandle {
     trigger,
     labelNode,
     update(patch: TriggerPatch): void {
-      if (destroyed) return;
+      if (destroyed || !hasChanged(props, patch)) return;
       props = { ...props, ...patch };
-      render(h(SelectTrigger, props), host);
+      renderIntoField();
     },
     destroy(): void {
       if (destroyed) return;
@@ -95,9 +106,10 @@ export function createMenuRenderer(callbacks: MenuCallbacks): MenuMountHandle {
       return ensureMounted();
     },
     update(patch: MenuPatch): HTMLDivElement {
-      props = { ...props, ...patch };
+      const changed = hasChanged(props, patch);
+      if (changed) props = { ...props, ...patch };
       if (menuNode && menuNode.isConnected && host) {
-        render(h(SelectMenu, props), host);
+        if (changed) render(h(SelectMenu, props), host);
         return menuNode;
       }
       return ensureMounted();

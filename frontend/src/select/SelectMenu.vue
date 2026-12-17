@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue';
-import type { MenuPhase, SelectOption } from './types';
+import type { MenuPhase, SelectOptionItem } from './types';
 
 const props = defineProps<{
   open: boolean;
   phase: MenuPhase;
   ariaLabel: string;
-  options: readonly SelectOption[];
+  options: readonly SelectOptionItem[];
   selectedValue: string;
   activeIndex: number;
   dropUp: boolean;
@@ -32,7 +32,7 @@ function handleClick(event: MouseEvent): void {
 function handleMouseover(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target : null;
   const option = target?.closest<HTMLElement>('.select-menu-option');
-  if (!option) return;
+  if (!option || option.getAttribute('aria-disabled') === 'true') return;
   const index = Number(option.dataset.index);
   if (Number.isInteger(index)) props.onHoverIndex(index);
 }
@@ -69,11 +69,13 @@ onBeforeUnmount(() => {
         :class="{
           'is-selected': option.value === selectedValue,
           'is-active': index === activeIndex,
+          'is-disabled': Boolean(option.disabled),
         }"
         role="option"
         :data-index="index"
         :data-value="encodeValue(option.value)"
         :aria-selected="option.value === selectedValue ? 'true' : 'false'"
+        :aria-disabled="option.disabled ? 'true' : undefined"
       >
         <span class="select-menu-label" :data-tooltip-overflow="option.label">{{ option.label }}</span>
         <span class="select-menu-check" aria-hidden="true">

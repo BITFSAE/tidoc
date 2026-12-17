@@ -1,17 +1,28 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import type { BatchProfileOption } from './types';
+import { computed, nextTick, ref } from 'vue';
+import SelectField from '../select/SelectField.vue';
+import { profileState } from '../workspace/state';
+import { openQuickProfileCreate } from '../workspace/startup';
 
 const props = defineProps<{
-  profiles: BatchProfileOption[];
   selectedId: string;
 }>();
 
-const selectRef = ref<HTMLSelectElement | null>(null);
 const selectedValue = ref(props.selectedId);
 
+const picker = ref<InstanceType<typeof SelectField>>();
+const options = computed(() => profileState.profiles.map(p => ({
+  value: p.id, label: `${p.name} · ${p.reviewer}`,
+})));
+function createProfile(): void {
+  openQuickProfileCreate((profile) => {
+    selectedValue.value = profile.id;
+    void nextTick(() => picker.value?.focus());
+  });
+}
+
 function getProfileId(): string {
-  return selectRef.value?.value ?? selectedValue.value;
+  return selectedValue.value;
 }
 
 defineExpose({ getProfileId });
@@ -21,16 +32,12 @@ defineExpose({ getProfileId });
   <div class="form-row">
     <label>改为报账人</label>
     <div class="profile-picker-row">
-      <select id="batchProfileSelect" ref="selectRef" v-model="selectedValue">
-        <option v-for="p in profiles" :key="p.id" :value="p.id">
-          {{ p.name }} · {{ p.reviewer }}
-        </option>
-      </select>
+      <SelectField ref="picker" id="batchProfileSelect" v-model="selectedValue"
+        :options="options" aria-label="改为报账人" block />
       <button
         type="button"
         class="btn small ghost profile-create-btn"
-        data-create-profile
-        data-profile-target="#batchProfileSelect"
+        @click="createProfile"
       >
         新建报账人
       </button>

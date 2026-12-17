@@ -3,37 +3,76 @@ from tests.test_selection_performance import run_selection
 
 
 SETUP = r"""
-document.getElementById = id => document.querySelector('#' + id);
-document.querySelectorAll = () => [];
-const ids = ['filterInvoiceType', 'filterPassenger', 'filterRailwayBusiness', 'filterDeparture',
-  'filterArrival', 'filterTravelFrom', 'filterTravelTo', 'filterTrain', 'filterKeyword', 'sortSelect'];
-ids.forEach(id => { const node = document.getElementById(id); node.value = ''; node.closest = () => null; });
 const sale = {id:'sale', invoice_type:'railway', total:'492.50', invoice_date:'2026-11-27',
   invoice_no:'26999000000000000001', profile_id:'owner', railway:{passenger_name:'示例旅客',
   departure_station:'合肥南', arrival_station:'北京南', travel_date:'2026-11-23',
   departure_time:'11:41', train_number:'G56', business_type:'sale', seat_class:'二等座'}};
 const refund = {...sale, id:'fee', total:'49.00', railway:{...sale.railway, business_type:'refund'}};
+
+function mountFilterToolbar() {
+  globalThis.HubUI = { ...globalThis.HubUI, isConnected: () => false, renderBatchBar() {} };
+  const host = document.body.appendChild(document.createElement('div'));
+  const app = Vue.createApp(loadComponent('workspace/FilterToolbar'));
+  app.mount(host);
+  return {
+    host,
+    unmount() {
+      app.unmount();
+      host.remove();
+    },
+  };
+}
 """
 
 
 def test_filters_keep_billing_travel_and_claimant_separate_and_clear_railway_only():
     run_selection(SETUP + r"""
-State.batchFilter = 'current-batch';
-State.profileFilter = 'owner';
-State.dateFrom = '2026-11-27';
-document.getElementById('filterInvoiceType').value = 'railway';
-document.getElementById('filterPassenger').value = '示例旅客';
-document.getElementById('filterDeparture').value = '合肥南';
-document.getElementById('filterTravelTo').value = '2026-11-23';
-let f = currentFilters();
-assert.equal(f.batch_id, 'current-batch'); assert.equal(f.profile_id, 'owner');
-assert.equal(f.date_from, '2026-11-27'); assert.equal(f.travel_date_to, '2026-11-23');
-assert.equal(f.passenger_name, '示例旅客'); assert.equal(f.departure_station, '合肥南');
-RailwayUI.clearConditions();
-f = currentFilters();
-assert.equal(f.invoice_type, 'railway'); assert.equal(f.profile_id, 'owner');
-assert.equal(f.date_from, '2026-11-27'); assert.equal(f.passenger_name, undefined);
-assert.equal(f.travel_date_to, undefined); assert.equal(f.batch_id, 'current-batch');
+(async () => {
+  syncFilterControlStates = () => {};
+  refreshEntries = async () => {};
+  const toolbar = mountFilterToolbar();
+  State.batchFilter = 'current-batch';
+  State.profileFilter = 'owner';
+  State.dateFrom = '2026-11-27';
+  State.hasRailway = true;
+  State.hasGeneral = true;
+  State.railwayOptions = {
+    has_railway: true,
+    has_general: true,
+    passenger_names: ['示例旅客'],
+    departure_stations: ['合肥南'],
+    arrival_stations: ['北京南'],
+  };
+  RailwayUI.syncView([sale]);
+  await Vue.nextTick();
+
+  const setSelect = (id, val) => {
+    const el = document.getElementById(id);
+    el.value = val;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  setSelect('filterInvoiceType', 'railway');
+  setSelect('filterPassenger', '示例旅客');
+  setSelect('filterDeparture', '合肥南');
+  setSelect('filterTravelTo', '2026-11-23');
+  await Vue.nextTick();
+
+  let f = currentFilters();
+  assert.equal(f.batch_id, 'current-batch'); assert.equal(f.profile_id, 'owner');
+  assert.equal(f.date_from, '2026-11-27'); assert.equal(f.travel_date_to, '2026-11-23');
+  assert.equal(f.passenger_name, '示例旅客'); assert.equal(f.departure_station, '合肥南');
+
+  RailwayUI.clearConditions();
+  await Vue.nextTick();
+  f = currentFilters();
+  assert.equal(f.invoice_type, 'railway'); assert.equal(f.profile_id, 'owner');
+  assert.equal(f.date_from, '2026-11-27'); assert.equal(f.passenger_name, undefined);
+  assert.equal(f.travel_date_to, undefined); assert.equal(f.batch_id, 'current-batch');
+  assert.equal(document.getElementById('filterPassenger').value, '');
+  assert.equal(document.getElementById('filterTravelTo').value, '');
+  assert.equal(document.getElementById('filterInvoiceType').value, 'railway');
+  toolbar.unmount();
+})().catch(error => {console.error(error); process.exitCode = 1;});
 """, railway=True)
 
 
@@ -160,85 +199,92 @@ def test_options_response_respects_current_scope_and_stale_results():
 def test_type_chip_and_passenger_group_visibility_follow_scope_and_view():
     run_selection(SETUP + r"""
 (async () => {
-  const mkNode = (initialHidden = false) => {
-    const classes = new Set(initialHidden ? ['hidden'] : []);
-    return {
-      value: '', innerHTML: '', hidden: initialHidden, disabled: initialHidden,
-      attrs: {},
-      classList: {
-        toggle: (name, force) => { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name); },
-        remove: (name) => { classes.delete(name); },
-        contains: (name) => classes.has(name),
-      },
-      closest: () => null,
-      setAttribute: function(k, v) { this.attrs[k] = v; },
-    };
-  };
-  const nodes = {
-    invoiceTypeChip: mkNode(true),
-    railwayFilters: mkNode(true),
-    railwayExtraFilters: mkNode(true),
-    entryGroupSelect: mkNode(false),
-    advancedPanel: mkNode(true),
-    filterKeyword: mkNode(false),
-  };
-  const passengerOpt = { hidden: false, disabled: false };
-  const corridorOpt = { hidden: false, disabled: false };
-  const travelSortOpt = { hidden: false, disabled: false };
-  const prevGetById = document.getElementById;
-  const prevQuerySelector = document.querySelector.bind(document);
-  document.getElementById = (id) => nodes[id] || prevGetById(id);
-  document.querySelector = (sel) => sel.includes('value="passenger"') ? passengerOpt
-    : sel.includes('value="corridor"') ? corridorOpt
-    : sel.includes('travel_date') ? travelSortOpt : prevQuerySelector(sel);
+  syncFilterControlStates = () => {};
+  refreshEntries = async () => {};
+  const groupSelect = document.createElement('select');
+  groupSelect.id = 'entryGroupSelect';
+  for (const mode of ['none', 'title', 'profile', 'tag', 'passenger', 'corridor']) {
+    const opt = document.createElement('option');
+    opt.value = mode;
+    groupSelect.appendChild(opt);
+  }
+  document.body.appendChild(groupSelect);
+  const toolbar = mountFilterToolbar();
+
+  const invoiceTypeChip = () => document.getElementById('invoiceTypeChip');
+  const passengerOpt = () => document.querySelector('#entryGroupSelect option[value="passenger"]');
+  const corridorOpt = () => document.querySelector('#entryGroupSelect option[value="corridor"]');
+  const travelSortOpt = () => document.querySelector('#sortSelect option[value="travel_date"]');
 
   const ordinary = { id: 'ord', invoice_type: 'general' };
   const refreshWith = async (opts, entries) => {
     globalThis.Api = { railwayFilterOptions: async () => opts };
     await RailwayUI.refreshOptions(() => true);
     if (entries) RailwayUI.syncView(entries);
+    await Vue.nextTick();
   };
 
   // Mixed batch + mixed view: both type chip and passenger grouping option are visible.
   await refreshWith({ has_railway: true, has_general: true, passenger_names: ['示例旅客'] }, [sale, ordinary]);
-  assert.equal(nodes.invoiceTypeChip.classList.contains('hidden'), false);
-  assert.equal(passengerOpt.hidden, false);
-  assert.equal(corridorOpt.hidden, false);
+  assert.equal(invoiceTypeChip().classList.contains('hidden'), false);
+  assert.equal(passengerOpt().hidden, false);
+  assert.equal(corridorOpt().hidden, false);
+  assert.match(document.getElementById('filterKeyword').getAttribute('placeholder'), /车站、车次/);
 
-  // Switch into an ordinary-only batch: clears/hides passenger option and type chip.
+  // Opening advanced panel shows railway filters when eligible.
+  document.getElementById('advancedToggle').click();
+  await Vue.nextTick();
+  assert.equal(document.getElementById('railwayFilters').classList.contains('hidden'), false);
+  assert.equal(document.getElementById('railwayExtraFilters').classList.contains('hidden'), false);
+
+  // Switch into an ordinary-only batch: clears/hides passenger option, railway filters, and type chip.
   State.groupBy = 'passenger';
-  document.getElementById('filterInvoiceType').value = 'railway';
+  const typeSel = document.getElementById('filterInvoiceType');
+  typeSel.value = 'railway';
+  typeSel.dispatchEvent(new Event('change', { bubbles: true }));
   await refreshWith({ has_railway: false, has_general: true, passenger_names: [] }, [ordinary]);
   assert.equal(State.hasRailway, false);
   assert.equal(State.groupBy, 'none');
-  assert.equal(document.getElementById('filterInvoiceType').value, '');
-  assert.equal(nodes.invoiceTypeChip.classList.contains('hidden'), true);
-  assert.equal(passengerOpt.hidden, true);
-  assert.equal(passengerOpt.disabled, true);
-  assert.equal(corridorOpt.hidden, true);
-  assert.equal(corridorOpt.disabled, true);
-  assert.equal(travelSortOpt.hidden, true);
+  assert.equal(typeSel.value, '');
+  assert.equal(invoiceTypeChip().classList.contains('hidden'), true);
+  assert.equal(passengerOpt().hidden, true);
+  assert.equal(passengerOpt().disabled, true);
+  assert.equal(corridorOpt().hidden, true);
+  assert.equal(corridorOpt().disabled, true);
+  assert.equal(travelSortOpt().hidden, true);
+  assert.equal(document.getElementById('railwayFilters').classList.contains('hidden'), true);
+  assert.doesNotMatch(document.getElementById('filterKeyword').getAttribute('placeholder'), /车站、车次/);
 
   // Railway-only batch: passenger group is visible, but top type chip stays hidden.
   await refreshWith({ has_railway: true, has_general: false, passenger_names: ['示例旅客'] }, [sale]);
-  assert.equal(nodes.invoiceTypeChip.classList.contains('hidden'), true);
-  assert.equal(passengerOpt.hidden, false);
-  assert.equal(corridorOpt.hidden, false);
+  assert.equal(invoiceTypeChip().classList.contains('hidden'), true);
+  assert.equal(passengerOpt().hidden, false);
+  assert.equal(corridorOpt().hidden, false);
 
   // Mixed batch narrowed to ordinary-only current view: hides passenger option & unchosen type chip.
   State.groupBy = 'corridor';
   await refreshWith({ has_railway: true, has_general: true, passenger_names: ['示例旅客'] }, [ordinary]);
   assert.equal(State.groupBy, 'none');
-  assert.equal(nodes.invoiceTypeChip.classList.contains('hidden'), true);
-  assert.equal(passengerOpt.hidden, true);
-  assert.equal(corridorOpt.hidden, true);
+  assert.equal(invoiceTypeChip().classList.contains('hidden'), true);
+  assert.equal(passengerOpt().hidden, true);
+  assert.equal(corridorOpt().hidden, true);
 
   // Explicit filter selection keeps type chip visible so user can reset to 全部.
-  document.getElementById('filterInvoiceType').value = 'general';
+  typeSel.value = 'general';
+  typeSel.dispatchEvent(new Event('change', { bubbles: true }));
   RailwayUI.syncView([ordinary]);
-  assert.equal(nodes.invoiceTypeChip.classList.contains('hidden'), false);
-  assert.equal(passengerOpt.hidden, true);
-  assert.equal(corridorOpt.hidden, true);
+  await Vue.nextTick();
+  assert.equal(invoiceTypeChip().classList.contains('hidden'), false);
+  assert.equal(passengerOpt().hidden, true);
+  assert.equal(corridorOpt().hidden, true);
+
+  // Clear-all resets invoiceType reactively as well.
+  globalThis.renderBatchFolders = () => {};
+  document.getElementById('clearFilters').click();
+  await Vue.nextTick();
+  assert.equal(typeSel.value, '');
+  toolbar.unmount();
+  groupSelect.remove();
 })().catch(error => {console.error(error); process.exitCode = 1;});
 """, railway=True)
 
@@ -310,125 +356,82 @@ assert.ok(genActions.includes('data-card-action="detail"'));
 
 def test_toolbar_title_profile_tag_and_sort_reset_adapt_to_current_entries():
     run_selection(SETUP + r"""
-State.profiles = [{ id: 'p1', name: '张三' }, { id: 'p2', name: '李四' }];
-State.scopeOptions = {
-  titles: ['抬头甲', '抬头乙'],
-  profile_ids: ['p1', 'p2'],
-  tags: ['差旅', '办公'],
-  has_railway: true,
-  has_general: true,
-  has_missing_passenger: false,
-  business_types: ['sale'],
-};
-State.hasRailway = true;
-State.hasGeneral = true;
-State.railwayOptions = {
-  has_railway: true, has_general: true,
-  passenger_names: ['旅客甲', '旅客乙'],
-  departure_stations: ['北京南', '合肥南'],
-  arrival_stations: ['上海虹桥', '北京南'],
-};
-
-const mkOpt = (value, text) => ({ value, innerHTML: text, hidden: false, disabled: false });
-const mkSel = (id, opts = []) => {
-  const chipClasses = new Set();
-  const chip = {
-    classList: {
-      toggle: (name, force) => { if (force === undefined ? !chipClasses.has(name) : force) chipClasses.add(name); else chipClasses.delete(name); },
-      contains: (name) => chipClasses.has(name),
-    },
+(async () => {
+  const toolbar = mountFilterToolbar();
+  State.profiles = [{ id: 'p1', name: '张三' }, { id: 'p2', name: '李四' }];
+  State.scopeOptions = {
+    titles: ['抬头甲', '抬头乙'],
+    profile_ids: ['p1', 'p2'],
+    tags: ['差旅', '办公'],
+    has_railway: true,
+    has_general: true,
+    has_missing_passenger: false,
+    business_types: ['sale'],
   };
-  let html = '';
-  const s = {
-    id, value: '',
-    _opts: opts,
-    options: opts,
-    children: [],
-    get innerHTML() { return html; },
-    set innerHTML(v) {
-      html = v;
-      const matches = [...String(v).matchAll(/<option value="([^"]*)"[^>]*>([^<]*)<\/option>/g)];
-      s._opts = matches.map((m) => mkOpt(m[1], m[2]));
-      s.options = s._opts;
-    },
-    appendChild(o) { s._opts.push(o); return o; },
-    querySelectorAll() { return s._opts; },
-    querySelector(q) { return s._opts.find((o) => q.includes(o.value)) || null; },
-    closest: () => chip,
-    _chip: chip,
+  State.hasRailway = true;
+  State.hasGeneral = true;
+  State.railwayOptions = {
+    has_railway: true, has_general: true,
+    passenger_names: ['旅客甲', '旅客乙'],
+    departure_stations: ['北京南', '合肥南'],
+    arrival_stations: ['上海虹桥', '北京南'],
   };
-  return s;
-};
-const selNodes = {
-  filterTitle: mkSel('filterTitle'),
-  filterProfile: mkSel('filterProfile'),
-  filterTag: mkSel('filterTag'),
-  filterPassenger: mkSel('filterPassenger'),
-  filterDeparture: mkSel('filterDeparture'),
-  filterArrival: mkSel('filterArrival'),
-  filterRailwayBusiness: mkSel('filterRailwayBusiness', [mkOpt('', '全部'), mkOpt('sale', '乘车票'), mkOpt('refund', '退票费')]),
-  filterCheck: mkSel('filterCheck', [mkOpt('', '全部'), mkOpt('pass', '通过'), mkOpt('warning', '提醒'), mkOpt('blocked', '严重')]),
-  filterNotes: mkSel('filterNotes', [mkOpt('', '全部'), mkOpt('yes', '有'), mkOpt('no', '无')]),
-  filterPaymentCount: mkSel('filterPaymentCount', [mkOpt('', '全部'), mkOpt('none', '无'), mkOpt('multiple', '多张')]),
-  sortSelect: mkSel('sortSelect', [mkOpt('updated', '最近更新'), mkOpt('travel_date', '乘车时间')]),
-};
-globalThis.document.createElement = () => ({ value: '', textContent: '', hidden: false, disabled: false });
-const prevGetById = document.getElementById;
-const prevQS = document.querySelector.bind(document);
-document.getElementById = (id) => selNodes[id] || prevGetById(id);
-document.querySelector = (sel) => {
-  if (sel.startsWith('#') && selNodes[sel.slice(1)]) return selNodes[sel.slice(1)];
-  if (sel.includes('#sortSelect')) return selNodes.sortSelect.querySelector(sel);
-  return prevQS(sel);
-};
 
-let dirSyncCalls = 0;
-syncSortDirButton = () => { dirSyncCalls++; };
-State.sortDir = 'asc';
-selNodes.sortSelect.value = 'travel_date';
+  let dirSyncCalls = 0;
+  syncSortDirButton = () => { dirSyncCalls++; };
+  State.sortField = 'travel_date';
+  State.sortDir = 'asc';
+  await Vue.nextTick();
 
-// Narrow visible view to 1 general entry with only profile p1, title 抬头甲, no tags, pass check, no notes, 0 payment screenshots.
-const oneGeneral = [{
-  id: 'e1', invoice_type: 'general', title: '抬头甲', profile_id: 'p1', tags: [],
-  check_status: 'pass', fields: { notes: { current: '' } }, attachment_types: {},
-}];
-State.entries = oneGeneral;
-RailwayUI.syncView(oneGeneral);
-syncViewFilterControls(oneGeneral);
+  // Narrow visible view to 1 general entry with only profile p1, title 抬头甲, no tags, pass check, no notes, 0 payment screenshots.
+  const oneGeneral = [{
+    id: 'e1', invoice_type: 'general', title: '抬头甲', profile_id: 'p1', tags: [],
+    check_status: 'pass', fields: { notes: { current: '' } }, attachment_types: {},
+  }];
+  State.entries = oneGeneral;
+  RailwayUI.syncView(oneGeneral);
+  syncViewFilterControls(oneGeneral);
+  await Vue.nextTick();
 
-assert.deepEqual(selNodes.filterTitle._opts.map((o) => o.value), ['', '抬头甲']);
-assert.equal(selNodes.filterTag._chip.classList.contains('hidden'), true);
-assert.equal(selNodes.filterProfile._chip.classList.contains('hidden'), true);
-assert.equal(selNodes.sortSelect.value, 'updated');
-assert.equal(State.sortDir, 'desc');
-assert.equal(dirSyncCalls, 1);
-assert.equal(selNodes.filterCheck._opts.find((o) => o.value === 'warning').hidden, true);
-assert.equal(selNodes.filterPaymentCount._opts.find((o) => o.value === 'multiple').hidden, true);
+  const optionValues = (id) => [...document.querySelectorAll(`#${id} option`)].map((o) => o.value);
+  assert.deepEqual(optionValues('filterTitle'), ['', '抬头甲']);
+  assert.equal(document.getElementById('filterTag').closest('.chip-select').classList.contains('hidden'), true);
+  assert.equal(document.getElementById('filterProfile').closest('.chip-select').classList.contains('hidden'), true);
+  assert.equal(document.getElementById('sortSelect').value, 'updated');
+  assert.equal(State.sortDir, 'desc');
+  assert.equal(dirSyncCalls, 1);
+  assert.equal(document.querySelector('#filterCheck option[value="blocked"]').hidden, true);
+  assert.equal(document.querySelector('#filterPaymentCount option[value="multiple"]').hidden, true);
 
-// 选项在取列表之前刷新：范围外的筛选值清掉，列表随后按新范围重新取，不留看不见的条件。
-State.scopeOptions = { titles: ['抬头甲'], profile_ids: ['p1'], tags: ['办公'] };
-selNodes.filterProfile.value = State.profileFilter = 'p2';
-applyProfileOptions(State.scopeOptions, oneGeneral);
-assert.deepEqual(selNodes.filterProfile._opts.map((o) => o.value), ['', 'p1']);
-assert.equal(selNodes.filterProfile.value, '');
+  // 选项在取列表之前刷新：范围外的筛选值清掉，列表随后按新范围重新取，不留看不见的条件。
+  State.scopeOptions = { titles: ['抬头甲'], profile_ids: ['p1'], tags: ['办公'] };
+  State.profileFilter = 'p2';
+  applyProfileOptions(State.scopeOptions, oneGeneral);
+  await Vue.nextTick();
+  assert.deepEqual(optionValues('filterProfile'), ['', 'p1']);
+  assert.equal(document.getElementById('filterProfile').value, '');
 
-State.tagFilter = '差旅';
-applyTagOptions({ tags: ['办公'] }, oneGeneral);
-assert.equal(State.tagFilter, '');
-assert.deepEqual(selNodes.filterTag._opts.map((o) => o.value), ['', '办公']);
-assert.equal(selNodes.filterTag.value, '');
+  State.tagFilter = '差旅';
+  applyTagOptions({ tags: ['办公'] }, oneGeneral);
+  await Vue.nextTick();
+  assert.equal(State.tagFilter, '');
+  assert.deepEqual(optionValues('filterTag'), ['', '办公']);
+  assert.equal(document.getElementById('filterTag').value, '');
 
-State.activeTitle = '抬头乙';
-applyTitleOptions(null, { titles: ['抬头甲'] }, oneGeneral);
-assert.deepEqual(selNodes.filterTitle._opts.map((o) => o.value), ['', '抬头甲']);
-assert.equal(selNodes.filterTitle.value, '');
+  State.activeTitle = '抬头乙';
+  applyTitleOptions(null, { titles: ['抬头甲'] }, oneGeneral);
+  await Vue.nextTick();
+  assert.deepEqual(optionValues('filterTitle'), ['', '抬头甲']);
+  assert.equal(document.getElementById('filterTitle').value, '');
 
-// 仍在范围里的报账人保留选中值，可见列表里没有他的条目也不把筛选重置成「全部」。
-selNodes.filterProfile.value = State.profileFilter = 'p1';
-applyProfileOptions({ profile_ids: ['p1', 'p2'] }, [{ ...oneGeneral, profile_id: 'p2' }]);
-assert.deepEqual(selNodes.filterProfile._opts.map((o) => o.value), ['', 'p1', 'p2']);
-assert.equal(selNodes.filterProfile.value, 'p1');
-
+  // 仍在范围里的报账人保留选中值，可见列表里没有他的条目也不把筛选重置成「全部」。
+  State.profileFilter = 'p1';
+  applyProfileOptions({ profile_ids: ['p1', 'p2'] }, [{ ...oneGeneral[0], profile_id: 'p2' }]);
+  await Vue.nextTick();
+  assert.deepEqual(optionValues('filterProfile'), ['', 'p1', 'p2']);
+  assert.equal(document.getElementById('filterProfile').value, 'p1');
+  toolbar.unmount();
+})().catch(error => {console.error(error); process.exitCode = 1;});
 """, railway=True)
 
 

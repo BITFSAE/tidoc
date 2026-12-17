@@ -11,8 +11,6 @@ import {
   paymentAttachmentBadgeInfo,
 } from './helpers';
 import type {
-  AttachmentDeleteResult,
-  AttachmentMutationResult,
   DetailReopenFn,
   EntryAttachment,
   EntryDetail,
@@ -44,90 +42,83 @@ function isLive(att: EntryAttachment): boolean {
   return isLiveEntryAttachment(att, props.entry);
 }
 
-async function onChangeRole(ev: Event): Promise<void> {
-  const roleId = (ev.target as HTMLSelectElement).value;
-  if (!roleId) return;
+async function preparePaymentAi(kind: string, path?: string): Promise<string | null> {
+  if (kind !== 'payment_screenshot' || !path) return null;
+  return PaymentAiUI.prepare([path]);
+}
+
+async function runRowAction(action: () => Promise<void>): Promise<void> {
   try {
-    const jobId = roleId === 'payment_screenshot' && props.attachment.abs_path
-      ? await PaymentAiUI.prepare([props.attachment.abs_path])
-      : null;
-    await Api.reclassifyAttachment(props.attachment.id, roleId, jobId);
-    toast('材料角色已更新', 'ok');
-    await props.onReopen({ affectsStatus: true });
+    await action();
   } catch (err) {
-    toast((err as Error).message, 'err');
+    toast(err instanceof Error ? err.message : String(err), 'err');
   }
 }
 
-async function onChangeType(ev: Event): Promise<void> {
+function onChangeRole(ev: Event): Promise<void> {
+  const roleId = (ev.target as HTMLSelectElement).value;
+  if (!roleId) return Promise.resolve();
+  return runRowAction(async () => {
+    const jobId = await preparePaymentAi(roleId, props.attachment.abs_path);
+    await Api.reclassifyAttachment(props.attachment.id, roleId, jobId);
+    toast('材料角色已更新', 'ok');
+    await props.onReopen({ affectsStatus: true });
+  });
+}
+
+function onChangeType(ev: Event): Promise<void> {
   const nextType = (ev.target as HTMLSelectElement).value;
-  try {
-    const jobId = nextType === 'payment_screenshot' && props.attachment.abs_path
-      ? await PaymentAiUI.prepare([props.attachment.abs_path])
-      : null;
-    const result = (await Api.updateAttachment(props.attachment.id, {
+  return runRowAction(async () => {
+    const jobId = await preparePaymentAi(nextType, props.attachment.abs_path);
+    const result = await Api.updateAttachment(props.attachment.id, {
       type: nextType,
-      payment_ai_job_id: jobId,
-    })) as AttachmentMutationResult;
+      payment_ai_job_id: jobId ?? undefined,
+    });
     const reset = result.paid_amount_reset;
     toast(
       reset?.reset ? `材料类型已更新，实付已恢复为 ${fmtMoney(reset.value)}` : '材料类型已更新',
       'ok',
     );
     await props.onReopen({ affectsStatus: true });
-  } catch (err) {
-    toast((err as Error).message, 'err');
-  }
+  });
 }
 
-async function onChangeNote(ev: Event): Promise<void> {
+function onChangeNote(ev: Event): Promise<void> {
   const note = (ev.target as HTMLInputElement).value;
-  try {
+  return runRowAction(async () => {
     await Api.updateAttachment(props.attachment.id, { note });
     toast('材料备注已保存', 'ok');
-  } catch (err) {
-    toast((err as Error).message, 'err');
-  }
+  });
 }
 
-async function onOpen(): Promise<void> {
-  try {
-    await Api.openAttachment(props.attachment.id);
-  } catch (err) {
-    toast((err as Error).message, 'err');
-  }
+function onOpen(): Promise<void> {
+  return runRowAction(() => Api.openAttachment(props.attachment.id).then(() => undefined));
 }
 
-async function onReveal(): Promise<void> {
-  try {
-    await Api.revealAttachment(props.attachment.id);
-  } catch (err) {
-    toast((err as Error).message, 'err');
-  }
+function onReveal(): Promise<void> {
+  return runRowAction(() => Api.revealAttachment(props.attachment.id).then(() => undefined));
 }
 
-async function onReplace(): Promise<void> {
-  try {
+function onReplace(): Promise<void> {
+  return runRowAction(async () => {
     const type = props.attachment.type;
     const res = await Api.pickFiles(false);
     const path = (res.paths || [])[0];
     if (!path) return;
-    const jobId = type === 'payment_screenshot' ? await PaymentAiUI.prepare([path]) : null;
-    const result = (await Api.updateAttachment(props.attachment.id, {
+    const jobId = await preparePaymentAi(type, path);
+    const result = await Api.updateAttachment(props.attachment.id, {
       src_path: path,
       type,
-      payment_ai_job_id: jobId,
-    })) as AttachmentMutationResult;
+      payment_ai_job_id: jobId ?? undefined,
+    });
     toast(result.cleanup_warning || '材料已替换', result.cleanup_warning ? 'err' : 'ok');
     await props.onReopen({ affectsStatus: true });
-  } catch (err) {
-    toast((err as Error).message, 'err');
-  }
+  });
 }
 
-async function onDelete(): Promise<void> {
-  try {
-    const result = (await Api.deleteAttachment(props.attachment.id)) as AttachmentDeleteResult;
+function onDelete(): Promise<void> {
+  return runRowAction(async () => {
+    const result = await Api.deleteAttachment(props.attachment.id);
     await props.onReopen({ affectsStatus: true });
     const reset = result.paid_amount_reset;
     const message = reset?.reset
@@ -137,9 +128,7 @@ async function onDelete(): Promise<void> {
       result.cleanup_warning ? `${message}；${result.cleanup_warning}` : message,
       result.cleanup_warning ? 'err' : 'ok',
     );
-  } catch (err) {
-    toast((err as Error).message, 'err');
-  }
+  });
 }
 </script>
 

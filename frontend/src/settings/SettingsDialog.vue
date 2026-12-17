@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, type Ref } from 'vue';
+import HtmlFragment from '../entries/HtmlFragment';
 import PaymentAiSettings from '../payment/PaymentAiSettings.vue';
 import { PaymentAiUI } from '../payment-ai-ui';
 import { AdapterUI } from '../adapter-ui';
@@ -85,10 +86,12 @@ const ocrKeySecret = ref('');
 const ocrSaveBusy = ref(false);
 const ocrClearBusy = ref(false);
 
-const githubIconHtml = computed(() => wrapSvg(I.github, 14));
-const globeIconHtml = computed(() => wrapSvg(I.globe, 14));
-const bilibiliIconHtml = computed(() => wrapSvg(I.bilibili, 14));
-const docIconHtml = computed(() => wrapSvg(I.doc, 14));
+const aboutLinks = computed(() => [
+  { id: 'setRepo', label: 'GitHub', url: props.state.appInfo.repository, icon: wrapSvg(I.github, 14) },
+  { id: 'setDocsSite', label: '文档站', url: DOCS_SITE_URL, icon: wrapSvg(I.globe, 14) },
+  { id: 'setBilibili', label: '视频说明', url: BILIBILI_GUIDE_URL, icon: wrapSvg(I.bilibili, 14) },
+  { id: 'setDocGuide', label: '说明文档', url: DOC_GUIDE_URL, icon: wrapSvg(I.doc, 14) },
+]);
 
 const profileSummaryText = computed(() => {
   const count = State.profiles.length;
@@ -98,7 +101,7 @@ const profileSummaryText = computed(() => {
 });
 
 const hasAvailableUpdate = computed(() =>
-  (State.updateStatus?.updates || []).some((item: any) => item.available),
+  (State.updateStatus?.updates || []).some((item) => item.available),
 );
 
 const openExportsLabel = computed(() => {
@@ -196,41 +199,50 @@ async function onChangeThemeMode(ev: Event): Promise<void> {
   }
 }
 
-async function onToggleMultiClaimant(ev: Event): Promise<void> {
+async function runSwitchToggle(
+  ev: Event,
+  busy: Ref<boolean>,
+  apply: (enabled: boolean) => Promise<void>,
+): Promise<void> {
   const input = ev.target as HTMLInputElement;
   const enabled = input.checked;
-  const value = enabled ? '1' : '0';
-  multiClaimantBusy.value = true;
+  busy.value = true;
   try {
+    await apply(enabled);
+  } catch (e) {
+    input.checked = !enabled;
+    toast(e instanceof Error ? e.message : String(e), 'err');
+  } finally {
+    busy.value = false;
+  }
+}
+
+function onToggleMultiClaimant(ev: Event): Promise<void> {
+  return runSwitchToggle(ev, multiClaimantBusy, async (enabled) => {
+    const value = enabled ? '1' : '0';
     await Api.setAppPreference(MULTI_CLAIMANT_KEY, value);
     State.multiClaimantMode = enabled;
     props.state.multiMode = enabled;
     localStorage.setItem(MULTI_CLAIMANT_KEY, value);
     toast('已保存', 'ok');
-  } catch (e) {
-    input.checked = !enabled;
-    toast((e as Error).message, 'err');
-  } finally {
-    multiClaimantBusy.value = false;
-  }
+  });
 }
 
-async function onToggleShowCreatedAt(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement;
-  const enabled = input.checked;
-  showCreatedAtBusy.value = true;
-  try {
+function onToggleShowCreatedAt(ev: Event): Promise<void> {
+  return runSwitchToggle(ev, showCreatedAtBusy, async (enabled) => {
     await Api.setAppPreference(SHOW_CREATED_AT_KEY, enabled ? '1' : '0');
     State.showCreatedAt = enabled;
     props.state.showCreatedAtMode = enabled;
     renderEntries();
     toast('已保存', 'ok');
-  } catch (e) {
-    input.checked = !enabled;
-    toast((e as Error).message, 'err');
-  } finally {
-    showCreatedAtBusy.value = false;
-  }
+  });
+}
+
+async function saveVerificationWatchDir(dir: string, message: string): Promise<void> {
+  const result = await Api.setInvoiceVerificationPreferences({ watch_directory: dir });
+  State.verificationWatchDirectory = result.watch_directory || '';
+  props.state.verificationWatchDir = State.verificationWatchDirectory;
+  toast(message, 'ok');
 }
 
 async function onPickVerificationWatch(): Promise<void> {
@@ -238,14 +250,9 @@ async function onPickVerificationWatch(): Promise<void> {
   try {
     const picked = await Api.pickFolder();
     if (!picked.path) return;
-    const result = await Api.setInvoiceVerificationPreferences({
-      watch_directory: picked.path,
-    });
-    State.verificationWatchDirectory = result.watch_directory || '';
-    props.state.verificationWatchDir = State.verificationWatchDirectory;
-    toast('查验单归档目录已保存', 'ok');
+    await saveVerificationWatchDir(picked.path, '查验单归档目录已保存');
   } catch (e) {
-    toast((e as Error).message, 'err');
+    toast(e instanceof Error ? e.message : String(e), 'err');
   } finally {
     watchPickBusy.value = false;
   }
@@ -254,24 +261,16 @@ async function onPickVerificationWatch(): Promise<void> {
 async function onClearVerificationWatch(): Promise<void> {
   watchClearBusy.value = true;
   try {
-    const result = await Api.setInvoiceVerificationPreferences({
-      watch_directory: '',
-    });
-    State.verificationWatchDirectory = result.watch_directory || '';
-    props.state.verificationWatchDir = State.verificationWatchDirectory;
-    toast('已恢复默认监测目录', 'ok');
+    await saveVerificationWatchDir('', '已恢复默认监测目录');
   } catch (e) {
-    toast((e as Error).message, 'err');
+    toast(e instanceof Error ? e.message : String(e), 'err');
   } finally {
     watchClearBusy.value = false;
   }
 }
 
-async function onToggleVerificationTrash(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement;
-  const enabled = input.checked;
-  verificationTrashBusy.value = true;
-  try {
+function onToggleVerificationTrash(ev: Event): Promise<void> {
+  return runSwitchToggle(ev, verificationTrashBusy, async (enabled) => {
     const result = await Api.setInvoiceVerificationPreferences({
       trash_source_after_archive: enabled,
     });
@@ -283,19 +282,11 @@ async function onToggleVerificationTrash(ev: Event): Promise<void> {
         : '归档后将保留原 PDF',
       'ok',
     );
-  } catch (e) {
-    input.checked = !enabled;
-    toast((e as Error).message, 'err');
-  } finally {
-    verificationTrashBusy.value = false;
-  }
+  });
 }
 
-async function onToggleVerificationAuto(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement;
-  const enabled = input.checked;
-  verificationAutoBusy.value = true;
-  try {
+function onToggleVerificationAuto(ev: Event): Promise<void> {
+  return runSwitchToggle(ev, verificationAutoBusy, async (enabled) => {
     const result = await Api.setInvoiceVerificationPreferences({ auto_captcha: enabled });
     State.verificationAutoCaptcha = !!result.auto_captcha;
     props.state.verificationAuto = State.verificationAutoCaptcha;
@@ -306,19 +297,11 @@ async function onToggleVerificationAuto(ev: Event): Promise<void> {
         : '已关闭，在线查验需要在官网手动填写验证码',
       'ok',
     );
-  } catch (e) {
-    input.checked = !enabled;
-    toast((e as Error).message, 'err');
-  } finally {
-    verificationAutoBusy.value = false;
-  }
+  });
 }
 
-async function onToggleAutoUpdate(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement;
-  const enabled = input.checked;
-  autoUpdateBusy.value = true;
-  try {
+function onToggleAutoUpdate(ev: Event): Promise<void> {
+  return runSwitchToggle(ev, autoUpdateBusy, async (enabled) => {
     await Api.setAppPreference(AUTO_UPDATE_KEY, enabled ? '1' : '0');
     props.state.autoUpdateMode = enabled;
     if (enabled) {
@@ -329,31 +312,25 @@ async function onToggleAutoUpdate(ev: Event): Promise<void> {
       scheduleAutoUpdateCheck({ reason: 'disabled' });
       toast('已关闭自动检查', 'ok');
     }
-  } catch (e) {
-    input.checked = !enabled;
-    toast((e as Error).message, 'err');
-  } finally {
-    autoUpdateBusy.value = false;
-  }
+  });
 }
 
-async function onToggleBetaChannel(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement;
-  const enabled = input.checked;
-  betaChannelBusy.value = true;
-  try {
+function onToggleBetaChannel(ev: Event): Promise<void> {
+  return runSwitchToggle(ev, betaChannelBusy, async (enabled) => {
     await Api.setUpdateChannel(enabled ? 'beta' : 'stable');
     props.state.betaChannel = enabled;
     setUpdateNotice(null);
     toast(enabled ? '已开启测试版更新' : '已改为只接收正式版', 'ok');
     // 立即按新通道检查一次（自动检查关闭时只等下次手动检查）。
     if (props.state.autoUpdateMode) maybeAutoCheckUpdates(true);
-  } catch (e) {
-    input.checked = !enabled;
-    toast((e as Error).message, 'err');
-  } finally {
-    betaChannelBusy.value = false;
-  }
+  });
+}
+
+async function syncOcrStatus(): Promise<void> {
+  const nextOcr = await Api.ocrComponentStatus();
+  State.ocrStatus = nextOcr;
+  props.state.ocrStatus = nextOcr;
+  refreshOcrStatus();
 }
 
 async function onSaveOcrKey(): Promise<void> {
@@ -366,15 +343,12 @@ async function onSaveOcrKey(): Promise<void> {
   ocrSaveBusy.value = true;
   try {
     await Api.saveOcrCredentials(keyId, secret);
-    const nextOcr = (await Api.ocrComponentStatus()) as typeof props.state.ocrStatus;
-    State.ocrStatus = nextOcr;
-    props.state.ocrStatus = nextOcr;
+    await syncOcrStatus();
     ocrKeyId.value = '';
     ocrKeySecret.value = '';
-    refreshOcrStatus();
     toast('阿里云密钥已保存', 'ok');
   } catch (e) {
-    toast((e as Error).message, 'err');
+    toast(e instanceof Error ? e.message : String(e), 'err');
   } finally {
     ocrSaveBusy.value = false;
   }
@@ -391,13 +365,10 @@ async function onClearOcrKey(): Promise<void> {
   ocrClearBusy.value = true;
   try {
     await Api.clearOcrCredentials();
-    const nextOcr = (await Api.ocrComponentStatus()) as typeof props.state.ocrStatus;
-    State.ocrStatus = nextOcr;
-    props.state.ocrStatus = nextOcr;
-    refreshOcrStatus();
+    await syncOcrStatus();
     toast('已清除阿里云密钥', 'ok');
   } catch (e) {
-    toast((e as Error).message, 'err');
+    toast(e instanceof Error ? e.message : String(e), 'err');
   } finally {
     ocrClearBusy.value = false;
   }
@@ -412,40 +383,46 @@ function openPath(path: string): void {
   Api.openPath(path).catch((e) => toast((e as Error).message, 'err'));
 }
 
-async function onMigrateData(): Promise<void> {
-  const ok = await confirmDialog({
-    title: '迁移数据到新位置？',
-    message: '接下来请选择一个空文件夹。迁移过程中请勿关闭软件。',
-    confirmText: '选择文件夹',
-  });
+async function migrateDataRoot(
+  confirmOpts: { title: string; message: string; confirmText: string },
+  run: () => Promise<{ changed: boolean }>,
+  successMessage: string,
+): Promise<void> {
+  const ok = await confirmDialog(confirmOpts);
   if (!ok) return;
   try {
-    const r = await Api.chooseAndMigrateDataRoot();
-    if (r && r.changed) {
-      toast('数据已迁移到新位置', 'ok');
+    const r = await run();
+    if (r?.changed) {
+      toast(successMessage, 'ok');
       props.onCloseAndReopen();
     }
   } catch (e) {
-    toast((e as Error).message, 'err');
+    toast(e instanceof Error ? e.message : String(e), 'err');
   }
 }
 
-async function onResetData(): Promise<void> {
-  const ok = await confirmDialog({
-    title: '迁回系统默认位置？',
-    message: '数据会从当前位置迁回系统默认位置。迁移过程中请勿关闭软件。',
-    confirmText: '开始迁移',
-  });
-  if (!ok) return;
-  try {
-    const r = await Api.resetDataRootToDefault();
-    if (r && r.changed) {
-      toast('已恢复默认位置', 'ok');
-      props.onCloseAndReopen();
-    }
-  } catch (e) {
-    toast((e as Error).message, 'err');
-  }
+function onMigrateData(): Promise<void> {
+  return migrateDataRoot(
+    {
+      title: '迁移数据到新位置？',
+      message: '接下来请选择一个空文件夹。迁移过程中请勿关闭软件。',
+      confirmText: '选择文件夹',
+    },
+    () => Api.chooseAndMigrateDataRoot(),
+    '数据已迁移到新位置',
+  );
+}
+
+function onResetData(): Promise<void> {
+  return migrateDataRoot(
+    {
+      title: '迁回系统默认位置？',
+      message: '数据会从当前位置迁回系统默认位置。迁移过程中请勿关闭软件。',
+      confirmText: '开始迁移',
+    },
+    () => Api.resetDataRootToDefault(),
+    '已恢复默认位置',
+  );
 }
 
 async function onCleanupCache(): Promise<void> {
@@ -857,21 +834,15 @@ async function onCleanupBackups(): Promise<void> {
           <span>出品</span>
         </div>
         <div class="settings-about-actions">
-          <button class="link-btn with-icon" id="setRepo" @click="openExternal(state.appInfo.repository)">
-            <span style="display: contents" v-html="githubIconHtml" />
-            <span>GitHub</span>
-          </button>
-          <button class="link-btn with-icon" id="setDocsSite" @click="openExternal(DOCS_SITE_URL)">
-            <span style="display: contents" v-html="globeIconHtml" />
-            <span>文档站</span>
-          </button>
-          <button class="link-btn with-icon" id="setBilibili" @click="openExternal(BILIBILI_GUIDE_URL)">
-            <span style="display: contents" v-html="bilibiliIconHtml" />
-            <span>视频说明</span>
-          </button>
-          <button class="link-btn with-icon" id="setDocGuide" @click="openExternal(DOC_GUIDE_URL)">
-            <span style="display: contents" v-html="docIconHtml" />
-            <span>说明文档</span>
+          <button
+            v-for="link in aboutLinks"
+            :key="link.id"
+            :id="link.id"
+            class="link-btn with-icon"
+            @click="openExternal(link.url)"
+          >
+            <HtmlFragment :html="link.icon" />
+            <span>{{ link.label }}</span>
           </button>
           <button class="link-btn" id="setGuide" @click="onOpenGuide()">使用提示</button>
           <button

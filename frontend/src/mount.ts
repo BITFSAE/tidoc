@@ -7,6 +7,9 @@ export interface MountedVue<TExposed = Record<string, unknown>> {
   unmount: () => void;
 }
 
+const pendingSelectRoots = new Set<HTMLElement>();
+let selectFlushScheduled = false;
+
 export function mountVue<TExposed = Record<string, unknown>>(
   host: HTMLElement,
   component: Component,
@@ -24,9 +27,21 @@ export function mountVue<TExposed = Record<string, unknown>>(
 }
 
 export function syncNativeSelects(root: HTMLElement | null | undefined): void {
+  if (!root) return;
+  pendingSelectRoots.add(root);
+  if (selectFlushScheduled) return;
+  selectFlushScheduled = true;
   nextTick(() => {
-    if (root && root.isConnected) {
-      enhanceNativeSelects(root);
+    selectFlushScheduled = false;
+    const roots = [...pendingSelectRoots];
+    pendingSelectRoots.clear();
+    for (const target of roots) {
+      if (!target.isConnected) continue;
+      // 若外层容器也在本轮刷新队列里，跳过其子容器避免重复扫描。
+      const coveredByAncestor = roots.some((other) => other !== target && other.isConnected && other.contains(target));
+      if (!coveredByAncestor) {
+        enhanceNativeSelects(target);
+      }
     }
   });
 }

@@ -9,14 +9,13 @@ const props = defineProps<{
 }>();
 
 const deleteEntries = ref(false);
-const checkboxRef = ref<HTMLInputElement | null>(null);
 
 watch(deleteEntries, (checked) => {
   props.onToggle(checked);
 });
 
 function isDeleteEntries(): boolean {
-  return !!(checkboxRef.value?.checked ?? deleteEntries.value);
+  return deleteEntries.value;
 }
 
 defineExpose({ isDeleteEntries });
@@ -32,10 +31,10 @@ defineExpose({ isDeleteEntries });
   </div>
   <label v-if="count" class="batch-delete-option" :class="{ 'is-selected': deleteEntries }">
     <input
-      ref="checkboxRef"
       v-model="deleteEntries"
       type="checkbox"
       name="batchDeleteEntries"
+      @click="deleteEntries = ($event.target as HTMLInputElement).checked"
     />
     <span><b>同时永久删除条目</b><small>将删除 {{ count }} 个条目及其全部材料，此操作不可恢复。</small></span>
   </label>

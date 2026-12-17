@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
+import HtmlFragment from '../entries/HtmlFragment';
 import { I, fmtMoney, wrapSvg } from '../workspace/common';
 import type { LockedFieldCommitFn } from './types';
 
@@ -66,7 +67,7 @@ function onKeydown(ev: KeyboardEvent): void {
 </script>
 
 <template>
-  <span class="k field-locked-label">{{ label }}<span class="lock-icon" v-html="lockIconHtml"></span></span>
+  <span class="k field-locked-label">{{ label }}<span class="lock-icon"><HtmlFragment :html="lockIconHtml" /></span></span>
   <span
     :data-locked="field"
     :class="{

@@ -41,7 +41,7 @@ function openLink(url: string) {
       </span>
     </div>
     <div class="topbar-actions">
-      <button id="hubBtn" @click="HubUI.openWorkspace()" class="btn ghost icon-text hidden" title="加入或查看共享批次">
+      <button id="hubBtn" @click="HubUI.openWorkspace()" class="btn ghost icon-text" :class="{ hidden: !HubUI.isConnected() }" title="加入或查看共享批次">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="M12 12v5m0-5-2 2m2-2 2 2"/></svg>
         <span>共享批次</span>
       </button>

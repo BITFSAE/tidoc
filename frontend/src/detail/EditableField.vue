@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import HtmlFragment from '../entries/HtmlFragment';
 import { iconPencil } from '../workspace/common';
 import type { EditableFieldCommitFn, EntryFieldValue } from './types';
 
@@ -23,7 +24,7 @@ watch(() => props.fieldValue?.current, (next) => {
 });
 
 const modified = computed(() => props.field !== 'notes' && Boolean(props.fieldValue?.modified));
-const modifiedInnerHtml = `${iconPencil(11)}已人工修改`;
+const pencilIconHtml = iconPencil(11);
 const isDisabled = computed(() => props.reimbLocked && props.field !== 'notes');
 
 function onChange(): void {
@@ -34,7 +35,7 @@ function onChange(): void {
 
 <template>
   <div class="form-row" :style="full ? 'grid-column:1/-1' : undefined">
-    <label>{{ label }}<span v-if="modified" class="field-modified-mark" v-html="modifiedInnerHtml"></span></label>
+    <label>{{ label }}<span v-if="modified" class="field-modified-mark"><HtmlFragment :html="pencilIconHtml" />已人工修改</span></label>
     <textarea
       v-if="field === 'notes'"
       v-model="draft"

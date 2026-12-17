@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+import { computed, nextTick, reactive, ref } from 'vue';
 import { Api } from '../../api';
-import type { SchemeDefinition, SchemeRecord } from '../../adapter/types';
+import HtmlFragment from '../../entries/HtmlFragment';
 import {
   CHECK_LABEL,
   baseName,
@@ -15,6 +15,7 @@ import {
   wrapSvg,
 } from '../common';
 import { checkMessageLines } from '../entries';
+import { openQuickProfileCreate } from '../startup';
 import { State } from '../state';
 import {
   ENTRY_ROLE_HINTS,
@@ -23,12 +24,15 @@ import {
 } from '../create';
 import type {
   EntryMaterialPickKey,
-  EntryRoleDescriptor,
+  MaterialRole,
   NewEntryFormValues,
   NewEntryPickKey,
   NewEntryPicks,
   NewEntryTitleChoice,
-  ParseFilesPreviewResult,
+  ParseFilesResult,
+  Profile,
+  SchemeDefinition,
+  SchemeRecord,
 } from './types';
 
 const props = defineProps<{
@@ -37,13 +41,18 @@ const props = defineProps<{
   initialSchemeId: string;
   initialTitle: string;
   titleChoices: NewEntryTitleChoice[];
-  profileOptionsMarkup: string;
   initialProfileId: string;
+  profiles?: Profile[];
 }>();
+
+const availableProfiles = computed(() => props.profiles ?? State.profiles);
+const resolveInitialProfileId = () => (
+  props.initialProfileId || State.currentProfileId || availableProfiles.value[0]?.id || ''
+);
 
 const schemeId = ref(props.initialSchemeId);
 const title = ref(props.initialTitle);
-const claimantId = ref(props.initialProfileId);
+const claimantId = ref(resolveInitialProfileId());
 
 const schemeSelectRef = ref<HTMLSelectElement | null>(null);
 const titleSelectRef = ref<HTMLSelectElement | null>(null);
@@ -57,7 +66,7 @@ const picked = reactive<NewEntryPicks>({
   inspection: null,
 });
 
-const previewResult = ref<ParseFilesPreviewResult | null>(null);
+const previewResult = ref<ParseFilesResult | null>(null);
 let previewSeq = 0;
 
 const currentSchemeDefinition = computed<SchemeDefinition | null>(() => (
@@ -66,7 +75,7 @@ const currentSchemeDefinition = computed<SchemeDefinition | null>(() => (
   || null
 ));
 
-const materialRoles = computed<EntryRoleDescriptor[]>(() => (
+const materialRoles = computed<MaterialRole[]>(() => (
   entryMaterialRoles(currentSchemeDefinition.value)
 ));
 
@@ -80,19 +89,22 @@ const xmlIcon = wrapSvg(iconXml(), 16);
 const imageIcon = wrapSvg(iconImage(), 16);
 const inspectIcon = wrapSvg(iconInspect(), 16);
 
-interface MaterialTileView {
-  key: EntryMaterialPickKey;
+interface UploadTileView {
+  key: NewEntryPickKey;
   label: string;
   hint: string;
   action: string;
   icon: string;
   hasFile: boolean;
   fileName: string;
+  isMaterial: boolean;
 }
 
-function roleLabel(role: EntryRoleDescriptor, key: EntryMaterialPickKey): string {
-  return role.label || { payment: '付款截图', physical: '实物图', inspection: '查验单' }[key];
-}
+const DEFAULT_ROLE_LABELS: Record<EntryMaterialPickKey, string> = {
+  payment: '付款截图',
+  physical: '实物图',
+  inspection: '查验单',
+};
 
 function isPicked(key: NewEntryPickKey): boolean {
   if (key === 'payment') return picked.payments.length > 0;
@@ -108,11 +120,33 @@ function pickDisplayName(key: NewEntryPickKey, label: string): string {
   return path ? String(baseName(path) || '') : '';
 }
 
-const materialTiles = computed<MaterialTileView[]>(() => (
-  materialRoles.value.map((role) => {
+const uploadTiles = computed<UploadTileView[]>(() => {
+  const invoiceTiles: UploadTileView[] = [
+    {
+      key: 'pdf',
+      label: '发票 PDF',
+      hint: '推荐上传',
+      action: isPicked('pdf') ? '已选' : '选择文件',
+      icon: pdfIcon,
+      hasFile: isPicked('pdf'),
+      fileName: pickDisplayName('pdf', '发票 PDF'),
+      isMaterial: false,
+    },
+    {
+      key: 'xml',
+      label: '发票 XML',
+      hint: '识别更准',
+      action: isPicked('xml') ? '已选' : '选择文件',
+      icon: xmlIcon,
+      hasFile: isPicked('xml'),
+      fileName: pickDisplayName('xml', '发票 XML'),
+      isMaterial: false,
+    },
+  ];
+  const materialTiles: UploadTileView[] = materialRoles.value.map((role) => {
     const key = ENTRY_ROLE_KEYS[role.id];
     const single = key === 'inspection';
-    const label = roleLabel(role, key);
+    const label = role.label || DEFAULT_ROLE_LABELS[key];
     const hasFile = isPicked(key);
     return {
       key,
@@ -122,19 +156,24 @@ const materialTiles = computed<MaterialTileView[]>(() => (
       icon: single ? inspectIcon : imageIcon,
       hasFile,
       fileName: pickDisplayName(key, label),
+      isMaterial: true,
     };
-  })
-));
+  });
+  return [...invoiceTiles, ...materialTiles];
+});
+
+function resolveSchemeId(): string | null {
+  return props.schemes.length > 1
+    ? (schemeSelectRef.value?.value || schemeId.value || null)
+    : null;
+}
 
 async function preview(): Promise<void> {
   if (!picked.xml && !picked.pdf) return;
   const seq = ++previewSeq;
   const progress = taskProgress('正在识别发票信息…');
   try {
-    const activeSchemeId = props.schemes.length > 1
-      ? (schemeSelectRef.value?.value || schemeId.value || null)
-      : null;
-    const result = await Api.parseFiles(picked.xml, picked.pdf, activeSchemeId) as ParseFilesPreviewResult;
+    const result = await Api.parseFiles(picked.xml, picked.pdf, resolveSchemeId());
     if (seq !== previewSeq) return;
     previewResult.value = result;
     const buyerName = result.parsed.buyer_name;
@@ -174,27 +213,25 @@ function onSchemeChange(): void {
   void preview();
 }
 
-function onClaimantChange(event: Event): void {
-  const target = event.target;
-  if (target instanceof HTMLSelectElement) {
-    claimantId.value = target.value;
-  }
+function onCreateProfile(): void {
+  openQuickProfileCreate(async (profile) => {
+    claimantId.value = profile.id;
+    await nextTick();
+    claimantSelectRef.value?.focus();
+  });
 }
 
 function getValues(): NewEntryFormValues {
   const resolvedProfileId = claimantSelectRef.value?.value
     || claimantId.value
     || State.currentProfileId
-    || State.profiles[0]?.id
+    || availableProfiles.value[0]?.id
     || '';
   const resolvedTitle = titleSelectRef.value?.value ?? title.value;
-  const resolvedSchemeId = props.schemes.length > 1
-    ? (schemeSelectRef.value?.value || schemeId.value || null)
-    : null;
   return {
     profileId: resolvedProfileId,
     title: resolvedTitle,
-    schemeId: resolvedSchemeId,
+    schemeId: resolveSchemeId(),
     picks: {
       xml: picked.xml,
       pdf: picked.pdf,
@@ -229,15 +266,17 @@ defineExpose({ getValues });
     <div class="profile-picker-row">
       <select
         ref="claimantSelectRef"
+        v-model="claimantId"
         data-claimant-select
-        @change="onClaimantChange"
-        v-html="profileOptionsMarkup"
-      />
+      >
+        <option v-for="p in availableProfiles" :key="p.id" :value="p.id">
+          {{ p.name }} · {{ p.reviewer }}
+        </option>
+      </select>
       <button
         type="button"
         class="btn small ghost profile-create-btn"
-        data-create-profile
-        data-profile-target="[data-claimant-select]"
+        @click="onCreateProfile"
       >
         新建报账人
       </button>
@@ -246,50 +285,18 @@ defineExpose({ getValues });
 
   <div class="upload-grid">
     <button
-      type="button"
-      class="upload-tile"
-      :class="{ 'has-file': isPicked('pdf') }"
-      data-tile="pdf"
-      data-pick="pdf"
-      @click="pickFor('pdf')"
-    >
-      <div class="ut-head">
-        <span class="ut-title"><span style="display:contents" v-html="pdfIcon" /> 发票 PDF</span>
-        <span class="ut-action">{{ isPicked('pdf') ? '已选' : '选择文件' }}</span>
-      </div>
-      <div class="ut-hint">推荐上传</div>
-      <div id="ne-pdf-name" class="ut-name" :hidden="!isPicked('pdf')">{{ pickDisplayName('pdf', '发票 PDF') }}</div>
-    </button>
-
-    <button
-      type="button"
-      class="upload-tile"
-      :class="{ 'has-file': isPicked('xml') }"
-      data-tile="xml"
-      data-pick="xml"
-      @click="pickFor('xml')"
-    >
-      <div class="ut-head">
-        <span class="ut-title"><span style="display:contents" v-html="xmlIcon" /> 发票 XML</span>
-        <span class="ut-action">{{ isPicked('xml') ? '已选' : '选择文件' }}</span>
-      </div>
-      <div class="ut-hint">识别更准</div>
-      <div id="ne-xml-name" class="ut-name" :hidden="!isPicked('xml')">{{ pickDisplayName('xml', '发票 XML') }}</div>
-    </button>
-
-    <button
-      v-for="tile in materialTiles"
+      v-for="tile in uploadTiles"
       :key="tile.key"
       type="button"
       class="upload-tile"
       :class="{ 'has-file': tile.hasFile }"
       :data-tile="tile.key"
       :data-pick="tile.key"
-      data-material-tile
+      :data-material-tile="tile.isMaterial ? '' : undefined"
       @click="pickFor(tile.key)"
     >
       <div class="ut-head">
-        <span class="ut-title"><span style="display:contents" v-html="tile.icon" /> {{ tile.label }}</span>
+        <span class="ut-title"><HtmlFragment :html="tile.icon" /> {{ tile.label }}</span>
         <span class="ut-action">{{ tile.action }}</span>
       </div>
       <div class="ut-hint">{{ tile.hint }}</div>

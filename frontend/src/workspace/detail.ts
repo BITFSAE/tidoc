@@ -18,7 +18,6 @@ import {
   entryCards,
   syncEntryCardFocus,
   restoreEntryDetailFocus,
-  type WorkspaceEntry,
 } from './entries';
 import { onlineVerificationFlow } from './actions';
 import { modal, mkBtn } from './modal';
@@ -38,9 +37,24 @@ export let detailOpenSequence = 0;
 
 export function detailEntryIds(): string[] {
   const cards = typeof entryCards === 'function' ? entryCards() : [];
-  const ids = cards.map((card: HTMLElement) => card?.dataset?.entryId).filter(Boolean) as string[];
+  const ids = cards
+    .map((card: HTMLElement) => card?.dataset?.entryId)
+    .filter((id): id is string => Boolean(id));
   if (ids.length) return ids;
-  return (State.entries || []).map((entry: { id?: string }) => entry?.id).filter(Boolean) as string[];
+  return (State.entries || [])
+    .map((entry) => entry?.id)
+    .filter((id): id is string => Boolean(id));
+}
+
+function blurActiveDetailInput(container: HTMLElement | null | undefined): void {
+  const activeEl = document.activeElement;
+  if (
+    activeEl instanceof HTMLElement
+    && container?.contains(activeEl)
+    && activeEl.matches('[data-edit], .locked-input, .cell-input')
+  ) {
+    activeEl.blur();
+  }
 }
 
 export function buildDetailNav(
@@ -97,7 +111,7 @@ export async function openEntryDetail(
 
   const body = el('div') as HTMLElement;
   const railway = typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e);
-  const reimbBatch = (entryReimbursedBatch(e as unknown as WorkspaceEntry) || null) as EntryBatchSummary | null;
+  const reimbBatch = (entryReimbursedBatch(e) || null) as EntryBatchSummary | null;
   const reimbLocked = !!reimbBatch;
 
   const pendingDetailSaves = new Set<Promise<unknown>>();
@@ -109,14 +123,7 @@ export async function openEntryDetail(
     return p;
   };
   const flushDetailSaves = async (): Promise<boolean> => {
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLElement
-      && body.contains(activeEl)
-      && activeEl.matches('[data-edit], .locked-input, .cell-input')
-    ) {
-      activeEl.blur();
-    }
+    blurActiveDetailInput(body);
     while (pendingDetailSaves.size) {
       const results = await Promise.all([...pendingDetailSaves]);
       if (results.some((ok) => ok === false)) return false;
@@ -133,14 +140,14 @@ export async function openEntryDetail(
     && (State.paymentAiAvailable || payments.some((a) => a.recognition_status))
   );
   const payAiFlagged = (e.check_lines || []).some((line) => line.category === 'payment' && !line.reviewed);
-  const hubBannerHtml = HubUI.detailBannerHtml(e as any);
+  const hubBannerHtml = HubUI.detailBannerHtml(e);
   const vueApp = createApp(EntryDetailModal, {
     entry: e,
     reimbBatch,
     reimbLocked,
     railway,
     hubBannerHtml,
-    showOcrSection: Boolean(e.ocr_recognized || (!railway && (State.ocrStatus as { available?: boolean } | null)?.available)),
+    showOcrSection: Boolean(e.ocr_recognized || (!railway && State.ocrStatus?.available)),
     showPayAiSection,
     payAiFlagged,
     trackDetailSave,
@@ -155,7 +162,7 @@ export async function openEntryDetail(
 
   HubUI.bindDetailBanner(
     body,
-    e as any,
+    e,
     async () => {
       await reopen({ affectsStatus: true });
     },
@@ -168,26 +175,19 @@ export async function openEntryDetail(
     if (pos < 0) return false;
     const targetId = ids[pos + delta];
     if (!targetId) return false;
-    const activeEl = document.activeElement;
-    if (
-      activeEl instanceof HTMLElement
-      && mm?.mask?.contains(activeEl)
-      && activeEl.matches('[data-edit], .locked-input, .cell-input')
-    ) {
-      activeEl.blur();
-    }
+    blurActiveDetailInput(mm?.mask);
     const focusNav = fromButton ? (delta < 0 ? 'prev' : 'next') : '';
     void openEntryDetail(targetId, null, { replaceModal: mm, focusNav });
     return true;
   };
   const navControl = buildDetailNav(entryId, stepDetail);
   const hubAction = typeof HubUI !== 'undefined' && typeof HubUI.detailHeaderAction === 'function'
-    ? HubUI.detailHeaderAction(e as any, async () => { await reopen({ relist: true }); })
+    ? HubUI.detailHeaderAction(e, async () => { await reopen({ relist: true }); })
     : null;
   const prevMask = navOptions.replaceModal?.mask || null;
   mm = modal({
     title: railway
-      ? `铁路电子客票${RailwayUI.facts(e as any).business_type === 'refund' ? ' · 退票费' : ''}`
+      ? `铁路电子客票${RailwayUI.facts(e).business_type === 'refund' ? ' · 退票费' : ''}`
       : e.seller || (e.invoice_no ? '发票 ' + e.invoice_no : '报账条目'),
     headerActions: [navControl, hubAction].filter(Boolean) as HTMLElement[],
     replace: prevMask || undefined,
@@ -274,7 +274,7 @@ export async function openEntryDetail(
     if (!canStepDetail()) return;
     stepDetail(ev.button === 3 ? -1 : 1, false);
   });
-  AdapterUI.decorateEntry(body, e as any, () => reopen({ affectsStatus: true }));
+  AdapterUI.decorateEntry(body, e, () => reopen({ affectsStatus: true }));
   if (reimbLocked) {
     body.querySelectorAll('.adapter-entry button').forEach((node) => {
       const btn = node as HTMLButtonElement;

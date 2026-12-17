@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, shallowRef, ref } from 'vue';
+import { computed, ref, shallowRef, watch } from 'vue';
 import { Api } from '../api';
 import { RailwayUI } from '../railway-ui';
 import RailwayDetailSummary from '../railway/RailwayDetailSummary.vue';
 import { State } from '../workspace/state';
 import { CHECK_LABEL, toast } from '../workspace/common';
-import { profileOptionsHtml } from '../workspace/startup';
 import CheckLines from '../entries/CheckLines.vue';
 import { syncEntryAfterChange } from '../workspace/entries';
 import LockedField from './LockedField.vue';
@@ -14,6 +13,7 @@ import DetailAttachments from './DetailAttachments.vue';
 import DetailItemsTable from './DetailItemsTable.vue';
 import DetailPaymentAi from './DetailPaymentAi.vue';
 import DetailHistory from './DetailHistory.vue';
+import DetailProfilePicker from './DetailProfilePicker.vue';
 import { completenessLineText } from './helpers';
 import type {
   DetailReopenFn,
@@ -21,6 +21,7 @@ import type {
   EntryBatchSummary,
   EntryDetail,
   ModalApi,
+  Profile,
 } from './types';
 
 const props = defineProps<{
@@ -32,6 +33,7 @@ const props = defineProps<{
   showOcrSection: boolean;
   showPayAiSection: boolean;
   payAiFlagged: boolean;
+  profiles?: Profile[];
   trackDetailSave: DetailSaveTracker;
   getModal: () => ModalApi;
   onReopen: DetailReopenFn;
@@ -60,59 +62,62 @@ async function review(texts: string[], reviewed: boolean) {
   }
 }
 
+const availableProfiles = computed(() => props.profiles ?? State.profiles);
+const resolveProfileId = (id?: string | null) => id || State.currentProfileId || availableProfiles.value[0]?.id || '';
+const selectedProfileId = ref(resolveProfileId(props.entry.profile_id));
+
+watch(() => props.entry.profile_id, (next) => {
+  selectedProfileId.value = resolveProfileId(next);
+});
+
 const fields = computed(() => props.entry.fields || {});
 const ticketNumber = computed(() => (
-  props.railway ? (RailwayUI.facts(props.entry as any).ticket_number || '未识别') : ''
+  props.railway ? (RailwayUI.facts(props.entry).ticket_number || '未识别') : ''
 ));
-const profileOptionsMarkup = profileOptionsHtml(props.entry.profile_id);
 const completenessText = computed(() => completenessLineText(props.entry));
 
-function onProfileChange(ev: Event): void {
-  if (props.reimbLocked) return;
-  const profileId = (ev.target as HTMLSelectElement).value;
-  void props.trackDetailSave(async () => {
+function runDetailSave(action: () => Promise<void>, successMessage: string): Promise<boolean> {
+  return props.trackDetailSave(async () => {
     try {
-      await Api.updateEntryProfile(props.entry.id, profileId, State.currentProfileId);
-      toast('报账人已更新', 'ok');
-      await props.onReopen({ relist: true });
+      await action();
+      toast(successMessage, 'ok');
       return true;
     } catch (err) {
-      toast((err as Error).message, 'err');
+      toast(err instanceof Error ? err.message : String(err), 'err');
       return false;
     }
   });
+}
+
+function onProfileChange(profileId: string): void {
+  if (props.reimbLocked) return;
+  void runDetailSave(async () => {
+    try {
+      await Api.updateEntryProfile(props.entry.id, profileId, State.currentProfileId);
+      await props.onReopen({ relist: true });
+    } catch (err) {
+      selectedProfileId.value = resolveProfileId(props.entry.profile_id);
+      throw err;
+    }
+  }, '报账人已更新');
 }
 
 function onLockedCommit(field: string, nextValue: string): Promise<boolean> {
-  return props.trackDetailSave(async () => {
-    try {
-      await Api.correctLocked(props.entry.id, field, nextValue, State.currentProfileId);
-      toast('已修改并记下', 'ok');
-      await props.onReopen({ relist: true });
-      return true;
-    } catch (err) {
-      toast((err as Error).message, 'err');
-      return false;
-    }
-  });
+  return runDetailSave(async () => {
+    await Api.correctLocked(props.entry.id, field, nextValue, State.currentProfileId);
+    await props.onReopen({ relist: true });
+  }, '已修改并记下');
 }
 
 function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
-  return props.trackDetailSave(async () => {
-    try {
-      await Api.updateField(props.entry.id, field, nextValue, State.currentProfileId);
-      toast('已保存', 'ok');
-      await syncEntryAfterChange(props.entry.id, {
-        searchable: field === 'actual_item_name' || field === 'notes',
-        notes: field === 'notes',
-        affectsStatus: field === 'paid_amount',
-      });
-      return true;
-    } catch (err) {
-      toast((err as Error).message, 'err');
-      return false;
-    }
-  });
+  return runDetailSave(async () => {
+    await Api.updateField(props.entry.id, field, nextValue, State.currentProfileId);
+    await syncEntryAfterChange(props.entry.id, {
+      searchable: field === 'actual_item_name' || field === 'notes',
+      notes: field === 'notes',
+      affectsStatus: field === 'paid_amount',
+    });
+  }, '已保存');
 }
 </script>
 
@@ -189,22 +194,14 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
         </template>
         <template v-if="!railway">
           <span class="k">报账人</span>
-          <span class="profile-picker-row compact">
-            <select
-              id="deProfile"
-              class="detail-profile-select"
-              :disabled="reimbLocked"
-              @change="onProfileChange"
-              v-html="profileOptionsMarkup"
-            ></select>
-            <button
-              v-if="!reimbLocked"
-              type="button"
-              class="btn small ghost profile-create-btn"
-              data-create-profile
-              data-profile-target="#deProfile"
-            >新建</button>
-          </span>
+          <DetailProfilePicker
+            v-model="selectedProfileId"
+            :profiles="availableProfiles"
+            select-id="deProfile"
+            select-class="detail-profile-select"
+            :disabled="reimbLocked"
+            @change="onProfileChange"
+          />
         </template>
       </div>
       <div data-check-block><CheckLines :entry="reviewEntry" :busy="reviewing" :on-review="review" /></div>
@@ -214,22 +211,14 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
       <h3>{{ railway ? '报账信息' : '需要手动确认' }}<span class="h3-line"></span></h3>
       <div v-if="railway" class="kv compact railway-owner">
         <span class="k">报账人</span>
-        <span class="profile-picker-row compact">
-          <select
-            id="deProfile"
-            class="detail-profile-select"
-            :disabled="reimbLocked"
-            @change="onProfileChange"
-            v-html="profileOptionsMarkup"
-          ></select>
-          <button
-            v-if="!reimbLocked"
-            type="button"
-            class="btn small ghost profile-create-btn"
-            data-create-profile
-            data-profile-target="#deProfile"
-          >新建</button>
-        </span>
+        <DetailProfilePicker
+          v-model="selectedProfileId"
+          :profiles="availableProfiles"
+          select-id="deProfile"
+          select-class="detail-profile-select"
+          :disabled="reimbLocked"
+          @change="onProfileChange"
+        />
       </div>
       <div class="form-grid compact">
         <EditableField

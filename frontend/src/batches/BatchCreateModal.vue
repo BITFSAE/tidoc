@@ -10,18 +10,20 @@ const name = ref('');
 const note = ref('');
 const shared = ref(false);
 const nameInputRef = ref<HTMLInputElement | null>(null);
-const noteInputRef = ref<HTMLInputElement | null>(null);
-const sharedInputRef = ref<HTMLInputElement | null>(null);
 
 function getValues(): BatchCreateValues {
   return {
-    name: nameInputRef.value?.value ?? name.value,
-    note: noteInputRef.value?.value ?? note.value,
-    shared: !!(sharedInputRef.value?.checked ?? shared.value),
+    name: name.value,
+    note: note.value,
+    shared: shared.value,
   };
 }
 
-defineExpose({ getValues });
+function focus(): void {
+  nameInputRef.value?.focus();
+}
+
+defineExpose({ getValues, focus });
 </script>
 
 <template>
@@ -31,10 +33,15 @@ defineExpose({ getValues });
   </div>
   <div class="form-row">
     <label>批次备注（可选）</label>
-    <input id="bNote" ref="noteInputRef" v-model="note" placeholder="备注这批的用途或注意事项" />
+    <input id="bNote" v-model="note" placeholder="备注这批的用途或注意事项" />
   </div>
   <label v-if="canShare" class="hub-inline-check">
-    <input id="bShared" ref="sharedInputRef" v-model="shared" type="checkbox" />
+    <input
+      id="bShared"
+      v-model="shared"
+      type="checkbox"
+      @click="shared = ($event.target as HTMLInputElement).checked"
+    />
     同时创建同名共享批次并同步
   </label>
 </template>

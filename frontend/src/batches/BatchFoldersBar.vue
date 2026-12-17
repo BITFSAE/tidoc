@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, onUpdated, ref } from 'vue';
 import type { Batch } from '../api';
-import { uiIcon, iconNote } from '../workspace/common';
+import HtmlFragment from '../entries/HtmlFragment';
+import { iconNote, uiIcon } from '../workspace/common';
+import { isBatchReimbursed } from '../workspace/entries';
 import {
   ARCHIVED_BATCH_ID,
   UNBATCHED_BATCH_ID,
   inArchivedShelf,
   inUnbatchedView,
 } from '../workspace/filters';
-import { isBatchReimbursed } from '../workspace/entries';
-import { State } from '../workspace/state';
+import { batchState } from '../workspace/state';
 import type { BatchFolderBarState, BatchMenuOptions } from './types';
 
 const props = defineProps<{
@@ -31,7 +32,7 @@ const shelf = computed(() => {
 
 const visibleBatches = computed(() => {
   void props.barState.syncSeq;
-  const batches = (State.batches || []) as Batch[];
+  const batches = (batchState.batches || []) as Batch[];
   return shelf.value
     ? batches.filter((b) => b.archived)
     : batches.filter((b) => !b.archived);
@@ -136,7 +137,7 @@ onUpdated(() => {
       :data-folder="UNBATCHED_BATCH_ID"
       @click="onFocusBatch(UNBATCHED_BATCH_ID)"
     >
-      <span>未进批次</span><small>{{ State.unbatchedCount }} 条</small>
+      <span>未进批次</span><small>{{ batchState.unbatchedCount }} 条</small>
     </button>
     <span
       v-for="batch in visibleBatches"
@@ -145,7 +146,7 @@ onUpdated(() => {
       :class="{
         archived: !!batch.archived,
         reimbursed: isBatchReimbursed(batch),
-        active: State.batchFilter === batch.id,
+        active: batchState.batchFilter === batch.id,
       }"
       :data-folder="batch.id"
       @click="handleChipClick($event, batch.id)"
@@ -155,18 +156,15 @@ onUpdated(() => {
       <button type="button" class="folder-open">
         <span class="folder-title">
           <span :data-tooltip-overflow="batch.name">{{ batch.name }}</span>
-          <span
-            v-if="getHubIndicatorHtml(batch)"
-            style="display: contents"
-            v-html="getHubIndicatorHtml(batch)"
-          />
+          <HtmlFragment v-if="getHubIndicatorHtml(batch)" :html="getHubIndicatorHtml(batch)" />
           <span
             v-if="isBatchReimbursed(batch)"
             class="batch-reimb-mark"
             :title="reimbTip(batch)"
             :aria-label="reimbTip(batch)"
-            v-html="checkCircleIconHtml"
-          />
+          >
+            <HtmlFragment :html="checkCircleIconHtml" />
+          </span>
         </span>
         <small v-if="!batch.archived">
           {{ batch.stats?.count || 0 }} 条<template v-if="batch.stats?.incomplete"> · <span class="miss">缺 {{ batch.stats.incomplete }}</span></template>
@@ -176,8 +174,9 @@ onUpdated(() => {
         v-if="batch.note"
         class="batch-folder-note"
         :data-tooltip="`批次备注：${batch.note}`"
-        v-html="noteIconHtml"
-      />
+      >
+        <HtmlFragment :html="noteIconHtml" />
+      </span>
       <button
         type="button"
         class="folder-menu"
@@ -186,7 +185,7 @@ onUpdated(() => {
         aria-label="批次菜单"
         @click.stop="handleMenuClick($event, batch)"
       >
-        <span v-if="moreIconHtml" style="display: contents" v-html="moreIconHtml" />
+        <HtmlFragment v-if="moreIconHtml" :html="moreIconHtml" />
         <template v-else>⋯</template>
       </button>
     </span>

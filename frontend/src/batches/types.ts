@@ -1,20 +1,53 @@
-import type { Batch, Entry, Profile, SharedBatchLink } from '../api';
+import type {
+  Batch,
+  BatchDeleteResult,
+  BatchListResponse,
+  BatchReimbursementHistoryItem,
+  BatchReimbursementHistoryResponse,
+  Entry,
+  EntryBatchMembership,
+  Profile,
+  SharedBatchLink,
+} from '../api';
 import type { HubBatchLink } from '../hub/types';
+import type { ModalApi } from '../workspace/modal';
 
+export type {
+  Batch,
+  BatchDeleteResult,
+  BatchListResponse,
+  BatchReimbursementHistoryItem,
+  BatchReimbursementHistoryResponse,
+  Entry,
+  EntryBatchMembership,
+  Profile,
+  SharedBatchLink,
+};
+
+export type BatchLike = Partial<Batch> & { id: string; name: string };
 export type BatchShareMeta = SharedBatchLink | HubBatchLink;
+export type BatchModalHandle = ModalApi;
 
 export interface BatchMenuOptions {
   keyboard?: boolean;
 }
 
+export type BatchMenuEntry =
+  | { kind: 'sep'; id: string }
+  | {
+      kind: 'item';
+      id: string;
+      label: string;
+      icon?: string;
+      danger?: boolean;
+      disabled?: boolean;
+      title?: string;
+      action: () => unknown;
+    };
+
 export interface BatchFolderBarState {
   trackEpoch: number;
   syncSeq: number;
-}
-
-export interface BatchDeleteResult {
-  deleted_entries?: number;
-  cleanup_warning?: string;
 }
 
 export interface BatchDestinationItem {
@@ -24,29 +57,32 @@ export interface BatchDestinationItem {
   currentCount: number;
   total: number;
   batch: Batch | null;
-  sharedMarkHtml: string;
+  hubIndicatorHtml: string;
+  sharedTitle: string;
   canSync: boolean;
   isShared: boolean;
-}
-
-export interface BatchReimbHistoryRow {
-  from_stage?: string;
-  to_stage?: string;
-  stage_date?: string;
-  note?: string;
-  actor_name?: string;
-  changed_at?: string;
-}
-
-export interface BatchReimbHistoryResponse {
-  history?: BatchReimbHistoryRow[];
-  needs_upgrade?: boolean;
 }
 
 export interface BatchReimbFormValues {
   date: string;
   note: string;
   alsoArchive: boolean;
+}
+
+export interface BatchReimbDialogState {
+  batch: BatchLike;
+  isReimbursed: boolean;
+  isArchived: boolean;
+  canManage: boolean;
+  canMark: boolean;
+  isEmptyBatch: boolean;
+  curDate: string;
+  curNote: string;
+  defaultDate: string;
+  statusReason: string;
+  syncError: boolean;
+  precheckWarnText: string;
+  alsoArchiveLabel: string;
 }
 
 export interface TagChoiceItem {
@@ -65,4 +101,9 @@ export interface BatchCreateValues extends BatchFormValues {
 
 export type BatchSelectionArg = string[] | Event | undefined;
 export type BatchEntrySummary = Pick<Entry, 'id'> & Partial<Entry>;
-export type BatchProfileOption = Pick<Profile, 'id' | 'name' | 'reviewer'>;
+
+export interface BatchFlowCallbacks {
+  loadBatches: () => Promise<unknown>;
+  focusBatch: (batchId?: string | null) => Promise<unknown>;
+  refreshEntries: () => Promise<unknown>;
+}

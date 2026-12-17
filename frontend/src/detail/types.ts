@@ -1,5 +1,6 @@
 import type {
   ApiRecord,
+  AttachmentDeleteResult,
   AttachmentType,
   CheckLine,
   Entry,
@@ -10,12 +11,15 @@ import type {
   EntryItem,
   FieldHistoryItem,
   MaterialRole,
+  PaymentAiResultItem,
+  PaymentAiResultView,
   Profile,
 } from '../api';
 import type { ModalApi } from '../adapter/types';
 
 export type {
   ApiRecord,
+  AttachmentDeleteResult,
   AttachmentType,
   CheckLine,
   Entry,
@@ -27,6 +31,8 @@ export type {
   FieldHistoryItem,
   MaterialRole,
   ModalApi,
+  PaymentAiResultItem,
+  PaymentAiResultView,
   Profile,
 };
 
@@ -46,23 +52,6 @@ export type DetailReopenFn = (options?: DetailReopenOptions) => Promise<void>;
 
 export type DetailSaveTracker = <T>(fn: () => Promise<T>) => Promise<T>;
 
-export interface AttachmentMutationResult extends EntryAttachment {
-  cleanup_warning?: string;
-  paid_amount_reset?: {
-    reset: boolean;
-    value: string;
-  };
-}
-
-export interface AttachmentDeleteResult {
-  cleanup_warning?: string;
-  paid_amount_reset?: {
-    reset: boolean;
-    value: string;
-  };
-  [key: string]: any;
-}
-
 export interface AttachmentGroupSpec {
   key: string;
   label: string;
@@ -72,24 +61,6 @@ export interface AttachmentGroupSpec {
   addType: AttachmentType | string;
   roleId: string;
   online: boolean;
-}
-
-export interface PaymentAiResultItem {
-  name: string;
-  amount?: string;
-  status: string;
-  message?: string;
-}
-
-export interface PaymentAiResultView {
-  items?: PaymentAiResultItem[];
-  compare_to?: 'paid' | 'invoice' | string;
-  recognized_total?: string | number | null;
-  paid?: string;
-  invoice_total?: string;
-  mismatch?: boolean;
-  settled?: boolean;
-  available?: boolean;
 }
 
 export type LockedFieldCommitFn = (field: string, nextValue: string) => Promise<boolean>;

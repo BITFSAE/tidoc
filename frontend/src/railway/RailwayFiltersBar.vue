@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted } from 'vue';
 import { railwayBarState } from './state';
 import { RAILWAY_BUSINESS_OPTIONS, type RailwayBarFieldId } from './types';
 
@@ -6,6 +7,14 @@ const props = defineProps<{
   onFilterChange: () => void;
   onClear: () => void;
 }>();
+
+onMounted(() => {
+  railwayBarState.mounted = true;
+});
+
+onBeforeUnmount(() => {
+  railwayBarState.mounted = false;
+});
 
 function onFieldChange(id: RailwayBarFieldId, event: Event): void {
   const target = event.target as HTMLSelectElement | HTMLInputElement;
@@ -26,26 +35,23 @@ function isBusinessHidden(optionValue: string): boolean {
     <span>乘车人</span>
     <select
       id="filterPassenger"
+      v-model="railwayBarState.values.filterPassenger"
       aria-label="乘车人"
-      :value="railwayBarState.values.filterPassenger"
       @change="onFieldChange('filterPassenger', $event)"
     >
-      <option value="" :selected="railwayBarState.values.filterPassenger === ''">全部</option>
+      <option value="">全部</option>
       <option
         v-for="item in railwayBarState.passengerOptions"
         :key="item"
         :value="item"
-        :selected="railwayBarState.values.filterPassenger === item"
       >{{ item }}</option>
       <option
         v-if="railwayBarState.passengerRetained"
         :value="railwayBarState.passengerRetained"
-        :selected="railwayBarState.values.filterPassenger === railwayBarState.passengerRetained"
       >{{ railwayBarState.passengerRetained }}（当前范围无此项）</option>
       <option
         v-if="railwayBarState.passengerMissing"
         value="__missing__"
-        :selected="railwayBarState.values.filterPassenger === '__missing__'"
       >未识别乘车人</option>
     </select>
   </label>
@@ -53,8 +59,8 @@ function isBusinessHidden(optionValue: string): boolean {
     <span>业务</span>
     <select
       id="filterRailwayBusiness"
+      v-model="railwayBarState.values.filterRailwayBusiness"
       aria-label="客票业务类型"
-      :value="railwayBarState.values.filterRailwayBusiness"
       @change="onFieldChange('filterRailwayBusiness', $event)"
     >
       <option value="">全部</option>
@@ -71,21 +77,19 @@ function isBusinessHidden(optionValue: string): boolean {
     <span>出发站</span>
     <select
       id="filterDeparture"
+      v-model="railwayBarState.values.filterDeparture"
       aria-label="出发站"
-      :value="railwayBarState.values.filterDeparture"
       @change="onFieldChange('filterDeparture', $event)"
     >
-      <option value="" :selected="railwayBarState.values.filterDeparture === ''">全部</option>
+      <option value="">全部</option>
       <option
         v-for="item in railwayBarState.departureOptions"
         :key="item"
         :value="item"
-        :selected="railwayBarState.values.filterDeparture === item"
       >{{ item }}</option>
       <option
         v-if="railwayBarState.departureRetained"
         :value="railwayBarState.departureRetained"
-        :selected="railwayBarState.values.filterDeparture === railwayBarState.departureRetained"
       >{{ railwayBarState.departureRetained }}（当前范围无此项）</option>
     </select>
   </label>
@@ -93,21 +97,19 @@ function isBusinessHidden(optionValue: string): boolean {
     <span>到达站</span>
     <select
       id="filterArrival"
+      v-model="railwayBarState.values.filterArrival"
       aria-label="到达站"
-      :value="railwayBarState.values.filterArrival"
       @change="onFieldChange('filterArrival', $event)"
     >
-      <option value="" :selected="railwayBarState.values.filterArrival === ''">全部</option>
+      <option value="">全部</option>
       <option
         v-for="item in railwayBarState.arrivalOptions"
         :key="item"
         :value="item"
-        :selected="railwayBarState.values.filterArrival === item"
       >{{ item }}</option>
       <option
         v-if="railwayBarState.arrivalRetained"
         :value="railwayBarState.arrivalRetained"
-        :selected="railwayBarState.values.filterArrival === railwayBarState.arrivalRetained"
       >{{ railwayBarState.arrivalRetained }}（当前范围无此项）</option>
     </select>
   </label>

@@ -40,9 +40,9 @@ async function load(): Promise<void> {
   loading.value = true;
   errorMsg.value = '';
   try {
-    view.value = (await Api.paymentAiResult(props.entryId)) as PaymentAiResultView;
+    view.value = await Api.paymentAiResult(props.entryId);
   } catch (err) {
-    errorMsg.value = (err as Error).message;
+    errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {
     loading.value = false;
   }

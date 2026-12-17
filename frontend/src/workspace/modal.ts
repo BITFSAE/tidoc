@@ -1,9 +1,10 @@
+import type { Component } from 'vue';
 import { mountVue } from '../mount';
 import ModalFrame from '../dialogs/ModalFrame.vue';
 import ConfirmDialog from '../dialogs/ConfirmDialog.vue';
 import ModalLoadingBody from '../dialogs/ModalLoadingBody.vue';
 import { $, el, esc } from './common';
-import { handleSecondaryLaunch, enhanceNativeSelects, setupInlineProfileCreation } from './startup';
+import { handleSecondaryLaunch, enhanceNativeSelects } from './startup';
 
 // ------------------------------------------------------------------ 通用弹层
 export let modalSequence = 0;
@@ -28,6 +29,14 @@ interface ModalFrameExposed {
     body: HTMLDivElement | null;
     foot: HTMLDivElement | null;
   };
+  getBodyComponent?: <T = unknown>() => T | null;
+}
+
+function setElementInert(node: HTMLElement, inert: boolean): void {
+  if (node.inert !== inert) node.inert = inert;
+  if (typeof HTMLElement !== 'undefined' && !('inert' in HTMLElement.prototype)) {
+    node.toggleAttribute('inert', inert);
+  }
 }
 
 // 只有最上层弹窗可交互：下层弹窗和主界面设为 inert，键盘焦点和点击都不会漏到后面。
@@ -35,12 +44,11 @@ export function syncModalLayers() {
   const root = $('#modalRoot') as HTMLElement | null;
   const masks = [...(root?.children || [])] as ModalMaskElement[];
   masks.forEach((mask, index) => {
-    const inert = index < masks.length - 1;
-    if (mask.inert !== inert) mask.inert = inert;
+    setElementInert(mask, index < masks.length - 1);
     mask.style.zIndex = String(51 + index);
   });
   const app = $('#app') as HTMLElement | null;
-  if (app && app.inert !== (masks.length > 0)) app.inert = masks.length > 0;
+  if (app) setElementInert(app, masks.length > 0);
 }
 
 /*
@@ -57,6 +65,7 @@ export interface ModalApi {
   foot: HTMLElement;
   close(): void;
   requestClose(): Promise<void>;
+  getBodyComponent?<T = unknown>(): T | null;
 }
 
 interface ModalOptions {
@@ -65,6 +74,8 @@ interface ModalOptions {
   titleChip?: { cls: string; text: string };
   headerActions?: HTMLElement[];
   body?: HTMLElement | string;
+  bodyComponent?: Component;
+  bodyProps?: Record<string, unknown>;
   footer?: HTMLElement[];
   wide?: boolean;
   compact?: boolean;
@@ -75,7 +86,7 @@ interface ModalOptions {
   replace?: ModalMaskElement;
 }
 
-export function modal({ title, subhead, titleChip, headerActions = [], body, footer, wide, compact, onClose, key, guard, transient, replace }: ModalOptions): ModalApi {
+export function modal({ title, subhead, titleChip, headerActions = [], body, bodyComponent, bodyProps, footer, wide, compact, onClose, key, guard, transient, replace }: ModalOptions): ModalApi {
   const existing = key && !replace ? (findModalByKey(key) as ModalMaskElement | null) : null;
   if (existing && existing._api) {
     ($('.modal', existing) as HTMLElement | null)?.focus({ preventScroll: true });
@@ -145,6 +156,8 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
     compact,
     headerActions,
     body,
+    bodyComponent,
+    bodyProps,
     footer,
     onRequestClose: () => { void requestClose(); },
   });
@@ -206,7 +219,6 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
   });
   // 弹窗里的下拉是 innerHTML 直接生成的，创建后统一接入自绘组件
   enhanceNativeSelects(bodyEl);
-  setupInlineProfileCreation(bodyEl);
   box.focus({ preventScroll: true });
   // 内容从文本框开始的窗口，直接把光标放进去，打开就能输入；以下拉或按钮开头的窗口保持焦点在窗口上。
   const firstControl = [...bodyEl.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].find(isFocusable);
@@ -215,7 +227,14 @@ export function modal({ title, subhead, titleChip, headerActions = [], body, foo
     firstControl.focus({ preventScroll: true });
     try { firstControl.setSelectionRange(firstControl.value.length, firstControl.value.length); } catch (e) { /* number、date 没有光标位置 */ }
   }
-  const api: ModalApi = { mask, body: bodyEl, close, requestClose, foot };
+  const api: ModalApi = {
+    mask,
+    body: bodyEl,
+    close,
+    requestClose,
+    foot,
+    getBodyComponent: <T = unknown>() => mounted.instance.getBodyComponent?.<T>() ?? null,
+  };
   mask._api = api;
   return api;
 }
@@ -237,19 +256,15 @@ export function confirmDialog({ title, message, confirmText = '确定', cancelTe
       dialog.close();
       resolve(value);
     };
-    const body = el('div') as HTMLDivElement;
-    const { unmount } = mountVue(body, ConfirmDialog, { message });
     const cancelBtn = mkBtn(cancelText, 'ghost', () => finish(false));
     const okBtn = mkBtn(confirmText, danger ? 'danger' : 'primary', () => finish(true));
     dialog = modal({
       title,
       compact: true,
-      body,
+      bodyComponent: ConfirmDialog,
+      bodyProps: { message },
       transient: true,
-      onClose: () => {
-        unmount();
-        finish(false);
-      },
+      onClose: () => finish(false),
       footer: [cancelBtn, okBtn],
     });
     (danger ? cancelBtn : okBtn).focus();
@@ -271,16 +286,14 @@ export async function openOnce<T>(
     ($('.modal', existing) as HTMLElement | null)?.focus({ preventScroll: true });
     return undefined;
   }
-  const body = el('div') as HTMLDivElement;
-  const { unmount } = mountVue(body, ModalLoadingBody, { wide });
   let pending!: ModalApi;
   pending = modal({
     title,
     key,
-    body,
+    bodyComponent: ModalLoadingBody,
+    bodyProps: { wide },
     wide,
     compact,
-    onClose: unmount,
     footer: [mkBtn('关闭', 'ghost', () => pending.close())],
   });
   pending.mask.classList.add('is-deferred');

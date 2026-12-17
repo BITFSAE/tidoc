@@ -2,8 +2,11 @@ import type { SelectOption, SelectRecord } from '../primitives';
 
 export type MenuPhase = '' | 'entering' | 'open';
 
+export interface SelectOptionItem extends SelectOption {
+  disabled?: boolean;
+}
+
 export interface TriggerRenderProps {
-  field: HTMLSpanElement;
   label: string;
   disabled: boolean;
   expanded: boolean;
@@ -13,18 +16,19 @@ export interface TriggerRenderProps {
   justifyContent?: string;
   isBlock: boolean;
   maxWidth?: string;
+  triggerId?: string;
   onClick: (event: MouseEvent) => void;
   onKeydown: (event: KeyboardEvent) => void;
   onNodes?: (nodes: { trigger: HTMLButtonElement; labelNode: HTMLElement } | null) => void;
 }
 
-export type TriggerPatch = Partial<Omit<TriggerRenderProps, 'field' | 'onClick' | 'onKeydown' | 'onNodes'>>;
+export type TriggerPatch = Partial<Omit<TriggerRenderProps, 'onClick' | 'onKeydown' | 'onNodes'>>;
 
 export interface MenuRenderProps {
   open: boolean;
   phase: MenuPhase;
   ariaLabel: string;
-  options: readonly SelectOption[];
+  options: readonly SelectOptionItem[];
   selectedValue: string;
   activeIndex: number;
   dropUp: boolean;
@@ -48,8 +52,27 @@ export interface MenuMountHandle {
   dispose: () => void;
 }
 
+export interface SelectMenuState {
+  expanded: boolean;
+  controlsId?: string;
+  activeDescendantId?: string;
+}
+
+export interface SelectMenuSession {
+  readonly anchorEl: HTMLElement;
+  readonly triggerEl: HTMLElement;
+  isActive: () => boolean;
+  getOptions: () => readonly SelectOptionItem[];
+  getSelectedValue: () => string;
+  getAriaLabel: () => string;
+  applyValue: (value: string, option: SelectOptionItem, index: number) => void;
+  emitChange?: (value: string) => void;
+  onMenuStateChange: (state: SelectMenuState) => void;
+}
+
 export interface SelectRuntime {
   triggerHandle: TriggerMountHandle;
+  session: SelectMenuSession;
   onSelectClick: (event: MouseEvent) => void;
   onSelectFocus: () => void;
 }

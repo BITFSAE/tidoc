@@ -494,6 +494,15 @@ SHIM = """<script>(function () {
         });
       });
     },
+    "batch-profile": function () {
+      until(function () { return cards().length >= 2; }, function () {
+        cards().slice(0, 2).forEach(function (card) { selectEntryFromCard(card.dataset.entryId); });
+        until(function () { return document.querySelector("#changeProfileBtn:not(:disabled)"); }, function (button) {
+          button.click();
+          until(function () { return document.getElementById("batchProfileSelect"); }, settle);
+        });
+      });
+    },
     "batch-toolbar": function () {
       until(function () { return cards().length >= 3; }, function () {
         cards().slice(0, 3).forEach(function (card) { selectEntryFromCard(card.dataset.entryId); });

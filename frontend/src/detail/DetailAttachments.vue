@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { AdapterUI } from '../adapter-ui';
+import HtmlFragment from '../entries/HtmlFragment';
 import { toast, uiIcon } from '../workspace/common';
 import { addAttachmentFlow, setupMaterialDrop } from '../workspace/drop';
 import DetailAttachmentRow from './DetailAttachmentRow.vue';
@@ -17,6 +18,7 @@ const props = defineProps<{
 }>();
 
 const dropZoneRef = ref<HTMLElement | null>(null);
+const uploadIcon = uiIcon('upload', 14);
 
 const roles = computed(() => sortedEntryMaterialRoles(props.entry));
 const reclassifiableRoles = computed(() => (
@@ -26,8 +28,6 @@ const grouped = computed(() => buildAttachmentGroups(props.entry, props.railway)
 
 onMounted(() => {
   if (!props.reimbLocked && dropZoneRef.value) {
-    const iconSvg = uiIcon('upload', 14);
-    if (iconSvg) dropZoneRef.value.insertAdjacentHTML('afterbegin', iconSvg);
     setupMaterialDrop(dropZoneRef.value, props.entry.id, async () => {
       toast('材料已添加', 'ok');
       await props.onReopen({ affectsStatus: true });
@@ -38,7 +38,7 @@ onMounted(() => {
 function onAddGroupMaterial(spec: AttachmentGroupSpec): void {
   if (spec.roleId) {
     const role = (props.entry.material_roles || []).find((item) => item.id === spec.roleId);
-    if (role) AdapterUI.attachRole(props.entry as any, role as any, () => props.onReopen({ affectsStatus: true }));
+    if (role) AdapterUI.attachRole(props.entry, role, () => props.onReopen({ affectsStatus: true }));
     return;
   }
   void addAttachmentFlow(props.entry.id, props.getModal(), spec.addType);
@@ -49,6 +49,7 @@ function onAddGroupMaterial(spec: AttachmentGroupSpec): void {
   <div class="detail-section">
     <h3>报账材料<span class="h3-line"></span></h3>
     <div v-if="!reimbLocked" ref="dropZoneRef" class="material-drop" id="materialDrop">
+      <HtmlFragment v-if="uploadIcon" :html="uploadIcon" />
       <b>拖拽或粘贴材料到此</b>
       <span>粘贴图片直接作为付款截图</span>
     </div>

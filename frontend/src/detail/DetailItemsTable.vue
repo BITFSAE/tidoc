@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
+import HtmlFragment from '../entries/HtmlFragment';
 import { CLOSE_ICON, fmtMoney, fmtQuantity, toast } from '../workspace/common';
 import { syncEntryAfterChange } from '../workspace/entries';
 import type { DetailReopenFn, DetailSaveTracker, EntryItem } from './types';
@@ -135,17 +136,7 @@ function onCellKeydown(ev: KeyboardEvent, item: EntryItem, field: ItemField): vo
     const idx = ordered.findIndex((entry) => entry.item.id === item.id && entry.field === field);
     const next = ordered[ev.shiftKey ? idx - 1 : idx + 1];
     void commitEdit(item, field);
-    if (next) {
-      const nextKey = cellKey(next.item.id, next.field);
-      draftValues[nextKey] = origValues[nextKey] ?? rawCellValue(next.item, next.field);
-      editingCell.value = { id: next.item.id, field: next.field };
-      void nextTick(() => {
-        const nextInp = cellInputRefs.get(nextKey);
-        if (!nextInp) return;
-        nextInp.focus();
-        nextInp.select();
-      });
-    }
+    if (next) startEdit(next.item, next.field);
   }
 }
 
@@ -215,8 +206,7 @@ async function addItem(): Promise<void> {
               :data-del-item="it.id"
               title="删除此行"
               @click="deleteItem(it.id)"
-              v-html="CLOSE_ICON"
-            ></button>
+            ><HtmlFragment :html="CLOSE_ICON" /></button>
           </td>
         </tr>
       </tbody>

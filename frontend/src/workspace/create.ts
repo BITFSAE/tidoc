@@ -8,7 +8,7 @@ import {
   taskProgress,
   toast,
 } from './common';
-import { knownTitleValues, profileOptionsHtml } from './startup';
+import { knownTitleValues } from './startup';
 import { actualBatchId, refreshEntries } from './filters';
 import { isBatchReimbursed } from './entries';
 import { settlePaymentAmountAfterAdd } from './actions';
@@ -17,21 +17,16 @@ import { openProfileManager } from './profiles';
 import NewEntryModal from './create/NewEntryModal.vue';
 import type {
   EntryMaterialPickKey,
-  EntryRoleDescriptor,
+  MaterialRole,
   NewEntryFormValues,
   NewEntryPickKey,
   NewEntryTitleChoice,
+  SchemeDefinition,
 } from './create/types';
-import type { MaterialRole, ModalApi, SchemeDefinition, SchemeRecord } from '../adapter/types';
+import type { ModalApi } from '../adapter/types';
 
-export type { EntryMaterialPickKey, EntryRoleDescriptor, NewEntryPickKey };
+export type { EntryMaterialPickKey, MaterialRole, NewEntryPickKey };
 
-interface StateWithSchemes {
-  schemes?: SchemeRecord[];
-  scheme?: SchemeRecord | null;
-}
-
-// ------------------------------------------------------------------ 新建条目
 // 新建条目弹窗里的材料卡：付款截图、实物图、查验单，按方案定义取舍和排序。
 export const ENTRY_ROLE_KEYS: Record<string, EntryMaterialPickKey> = {
   payment_screenshot: 'payment',
@@ -39,25 +34,25 @@ export const ENTRY_ROLE_KEYS: Record<string, EntryMaterialPickKey> = {
   inspection_pdf: 'inspection',
 };
 
-export const ENTRY_ROLE_HINTS: Record<string, (role: EntryRoleDescriptor) => string> = {
+export const ENTRY_ROLE_HINTS: Record<string, (role: MaterialRole) => string> = {
   payment_screenshot: (role) => `可多张 · ${(role.min_count || 0) > 0 ? '必需' : '浅色背景'}`,
   physical_image: (role) => `可多张 · ${(role.min_count || 0) > 0 ? '必需' : '可选'}`,
   inspection_pdf: (role) => ((role.min_count || 0) > 0 ? '必需' : '可选'),
 };
 
-export const ENTRY_ROLE_DEFAULTS: EntryRoleDescriptor[] = [
+export const ENTRY_ROLE_DEFAULTS: MaterialRole[] = [
   { id: 'payment_screenshot', label: '付款截图', order: 1 },
   { id: 'physical_image', label: '实物图', order: 3 },
   { id: 'inspection_pdf', label: '查验单 PDF', order: 4 },
 ];
 
-export function entryMaterialRoles(definition?: Partial<SchemeDefinition> | null): EntryRoleDescriptor[] {
+export function entryMaterialRoles(definition?: Partial<SchemeDefinition> | null): MaterialRole[] {
   if (!definition) return ENTRY_ROLE_DEFAULTS;
   const declared = Array.isArray(definition.declared_materials)
     ? new Set(definition.declared_materials)
     : null;
   return (definition.materials || [])
-    .filter((role: MaterialRole) => (
+    .filter((role) => (
       ENTRY_ROLE_KEYS[role.id]
       && role.presentation !== 'hidden'
       && (!declared || declared.has(role.id) || (role.min_count || 0) > 0)
@@ -65,6 +60,7 @@ export function entryMaterialRoles(definition?: Partial<SchemeDefinition> | null
     .sort((a, b) => (a.order || 0) - (b.order || 0));
 }
 
+// ------------------------------------------------------------------ 新建条目
 export function openNewEntry(): void {
   if (!State.currentProfileId) {
     toast('请先创建报账人', 'err');
@@ -72,10 +68,9 @@ export function openNewEntry(): void {
     return;
   }
 
-  const stateSchemes = State as typeof State & StateWithSchemes;
-  const schemes = stateSchemes.schemes || [];
-  const fallbackDefinition = stateSchemes.scheme?.definition || null;
-  const initialSchemeId = stateSchemes.scheme?.id || schemes[0]?.id || '';
+  const schemes = State.schemes || [];
+  const fallbackDefinition = State.scheme?.definition || null;
+  const initialSchemeId = State.scheme?.id || schemes[0]?.id || '';
   const initialTitle = State.defaultEntryTitle || '';
   const titleChoices: NewEntryTitleChoice[] = [
     ...new Set([...knownTitleValues(), initialTitle].filter(Boolean)),
@@ -84,7 +79,6 @@ export function openNewEntry(): void {
     label: (TITLE_SHORT as Record<string, string>)[value] || value,
   }));
   const initialProfileId = State.currentProfileId || State.profiles[0]?.id || '';
-  const profileOptionsMarkup = profileOptionsHtml(initialProfileId);
 
   const body = el('div') as HTMLElement;
   const mounted = mountVue<{ getValues: () => NewEntryFormValues }>(body, NewEntryModal, {
@@ -93,7 +87,6 @@ export function openNewEntry(): void {
     initialSchemeId,
     initialTitle,
     titleChoices,
-    profileOptionsMarkup,
     initialProfileId,
   });
 
@@ -103,7 +96,7 @@ export function openNewEntry(): void {
     const values = mounted.instance.getValues();
     const picked = values.picks;
     const curBatchId = actualBatchId();
-    const curBatchObj = curBatchId ? State.batches.find((b: { id: string }) => b.id === curBatchId) : null;
+    const curBatchObj = curBatchId ? State.batches.find((b) => b.id === curBatchId) : null;
     const focusedReimbursed = !!(curBatchObj && isBatchReimbursed(curBatchObj));
     const targetBatchId = (curBatchId && !focusedReimbursed && !curBatchObj?.archived) ? curBatchId : null;
     window.TidocUI?.setBusy(saveBtn, true, '保存中…');

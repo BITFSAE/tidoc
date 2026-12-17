@@ -143,7 +143,7 @@ export function buildAttachmentGroups(
     return { groups, loose };
   }
 
-  const reqs = (State.materialRequirements || {}) as Record<string, boolean>;
+  const reqs = State.materialRequirements || {};
   const legacyGroup = (key: string, label: string, types: string[], hint: string): AttachmentGroupSpec => ({
     key,
     label,

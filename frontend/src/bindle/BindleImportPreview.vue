@@ -8,7 +8,6 @@ import type {
   BindleBatchRecord,
   BindleImportPreviewOptions,
   BindleInspection,
-  BindlePreviewActions,
   BindlePreviewFooterState,
   MaterialRole,
   SchemeRecord,
@@ -26,7 +25,6 @@ const props = defineProps<{
   sourceScheme: string | null;
   onFooterUpdate: (state: BindlePreviewFooterState) => void;
   onChangeScheme: (schemeId: string, resetSelect: () => void) => Promise<void>;
-  onRegisterActions: (actions: BindlePreviewActions) => void;
 }>();
 
 const reviewBoxRef = ref<HTMLElement | null>(null);
@@ -96,7 +94,11 @@ const {
   updateRoleMapping,
   applyBulkConflictPreset,
   onSchemeChange,
+  collectImport,
+  startReview,
 } = useBindleImportPreview(props, { reviewBoxRef });
+
+defineExpose({ collectImport, startReview });
 </script>
 
 <template>

@@ -28,7 +28,6 @@ import {
 } from '../batches/shared';
 import {
   runManageTagsFlow,
-  runRenameTagFlow,
   runTagSelectionFlow,
 } from '../batches/tags';
 import type {
@@ -37,7 +36,6 @@ import type {
   BatchFolderBarState,
   BatchLike,
   BatchMenuOptions,
-  BatchModalHandle,
   BatchSelectionArg,
 } from '../batches/types';
 import { mountVue, type MountedVue } from '../mount';
@@ -57,7 +55,7 @@ import {
 } from './startup';
 import { batchState, selectionState } from './state';
 
-export type { BatchLike, BatchModalHandle };
+export type { BatchLike };
 export { batchSharedInfo, batchSharedMarkHtml };
 
 const flowCallbacks: BatchFlowCallbacks = {
@@ -102,8 +100,8 @@ export function applyBatchListing(result: BatchListResponse | Batch[] | null | u
   renderBatchFolders();
 }
 
-export let renderedBatchShelf: boolean | null = null;
-export let renderedBatchFilter: string | null = null;
+let renderedBatchShelf: boolean | null = null;
+let renderedBatchFilter: string | null = null;
 
 let mountedFolderBar: MountedVue | null = null;
 let mountedFolderHost: HTMLElement | null = null;
@@ -213,10 +211,6 @@ export function focusBatch(batchId?: string | null): Promise<unknown> {
   return refreshEntries();
 }
 
-export function hasArchivedBatches(): boolean {
-  return batchState.batches.some((batch) => batch.archived);
-}
-
 export function openBatchMenu(
   x: number,
   y: number,
@@ -245,17 +239,8 @@ export function renameBatchFlow(b: BatchLike): Promise<void> {
   return runRenameBatchFlow(b, flowCallbacks);
 }
 
-export let batchReimbursementOpening = false;
-export let batchReimbursementDialog: BatchModalHandle | null = null;
-
 export function openBatchReimbursementDialog(batchSummary: BatchLike): Promise<void> {
-  return runBatchReimbursementDialog(batchSummary, {
-    ...flowCallbacks,
-    isOpenOrOpening: () => batchReimbursementOpening || Boolean(batchReimbursementDialog?.mask?.isConnected),
-    setOpening: (opening) => { batchReimbursementOpening = opening; },
-    getDialog: () => batchReimbursementDialog,
-    setDialog: (dialog) => { batchReimbursementDialog = dialog; },
-  });
+  return runBatchReimbursementDialog(batchSummary, flowCallbacks);
 }
 
 export function newBatchFlow(presetIds?: string[]): Promise<void> {
@@ -263,10 +248,7 @@ export function newBatchFlow(presetIds?: string[]): Promise<void> {
 }
 
 export function addSelectionToBatch(idsArg?: BatchSelectionArg): Promise<void> {
-  return runAddSelectionToBatch(idsArg, {
-    ...flowCallbacks,
-    createBatch: (ids) => newBatchFlow(ids),
-  });
+  return runAddSelectionToBatch(idsArg, flowCallbacks);
 }
 
 export function openEntryBatchFlow(entry: BatchEntrySummary): Promise<void> {
@@ -286,8 +268,4 @@ export function changeSelectionProfile(
 
 export function manageTagsFlow(): Promise<void> {
   return runManageTagsFlow(flowCallbacks);
-}
-
-export function renameTagFlow(oldTag: string): void {
-  runRenameTagFlow(oldTag, flowCallbacks);
 }

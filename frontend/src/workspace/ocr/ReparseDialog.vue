@@ -12,8 +12,6 @@ const props = defineProps<{
 
 const recognizeInvoice = ref(Boolean(props.pending || props.newer));
 const forceNewer = ref(false);
-const invoiceInputRef = ref<HTMLInputElement | null>(null);
-const newerInputRef = ref<HTMLInputElement | null>(null);
 
 const invoiceSummary = computed(() => {
   if (!props.total) return '所选条目没有发票文件';
@@ -22,8 +20,8 @@ const invoiceSummary = computed(() => {
 
 function getSelection(): ReparseSelection {
   return {
-    recognizeInvoice: Boolean(invoiceInputRef.value?.checked ?? recognizeInvoice.value),
-    forceNewer: props.newer > 0 ? Boolean(newerInputRef.value?.checked ?? forceNewer.value) : false,
+    recognizeInvoice: recognizeInvoice.value,
+    forceNewer: props.newer > 0 && forceNewer.value,
   };
 }
 
@@ -35,7 +33,6 @@ defineExpose({ getSelection });
     <label class="recognition-choice" :class="{ disabled: !total }">
       <input
         id="recognizeInvoice"
-        ref="invoiceInputRef"
         v-model="recognizeInvoice"
         type="checkbox"
         :disabled="!total"
@@ -50,7 +47,7 @@ defineExpose({ getSelection });
   <template v-if="newer">
     <p class="hint">部分结果来自更新的识别方法，建议先检查软件更新。</p>
     <label class="recognition-choice">
-      <input id="recognizeNewer" ref="newerInputRef" v-model="forceNewer" type="checkbox" />
+      <input id="recognizeNewer" v-model="forceNewer" type="checkbox" />
       <span>仍用本机方法重新识别这 {{ newer }} 张发票</span>
     </label>
   </template>

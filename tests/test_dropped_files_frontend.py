@@ -160,16 +160,9 @@ assert.equal(rows[1].overlapCount, 1);
 def test_batch_bindles_preinspect_share_new_batch_handle_failures_stop_and_append():
     run_selection(r"""
 let dialogOpts;
-const maskNode = document.createElement('div');
-const modalRoot = document.querySelector('#modalRoot');
 globalThis.AdapterUI = {chooser: () => ''};
 globalThis.toast = () => {};
-modal = options => {
-  dialogOpts = options;
-  maskNode.replaceChildren(options.body);
-  modalRoot.appendChild(maskNode);
-  return {mask: maskNode, body: options.body, close() { options.onClose?.(); }};
-};
+observeDialogs(dialog => { dialogOpts = dialog; });
 batchState.batches = [];
 batchState.allTags = ['历史标签'];
 profileState.currentProfileId = 'person';

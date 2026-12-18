@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { Batch } from '../api';
+import type { BatchLike } from './types';
 import { fmtMoney } from '../workspace/common';
 
 const props = defineProps<{
-  batch: Batch;
+  batch: BatchLike;
 }>();
 
 const count = computed(() => Number(props.batch.stats?.count || 0));

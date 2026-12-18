@@ -51,25 +51,6 @@ export type TidocEntry = Pick<Entry, 'id'> &
     hub?: HubEntryMeta | null;
   };
 
-export interface ModalHandle {
-  mask?: HTMLElement;
-  body?: HTMLElement;
-  foot?: HTMLElement;
-  closed?: boolean;
-  close: () => void;
-  requestClose?: () => Promise<void>;
-}
-
-export interface ModalOptions {
-  title: string;
-  footer: HTMLElement[];
-  wide?: boolean;
-  compact?: boolean;
-  key?: string;
-  guard?: () => boolean | Promise<boolean>;
-  onClose?: () => void;
-}
-
 export type OnDoneCallback = (res?: unknown) => void | Promise<void>;
 export type BeforeActionCallback = () => boolean | void | Promise<boolean | void>;
 

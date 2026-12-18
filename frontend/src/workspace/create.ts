@@ -1,10 +1,8 @@
 import { PaymentAiUI } from '../payment-ai-ui';
 import { Api } from '../api';
-import { mountVue } from '../mount';
 import { batchState, preferenceState, profileState } from './state';
 import {
   TITLE_SHORT,
-  el,
   taskProgress,
   toast,
 } from './common';
@@ -80,20 +78,11 @@ export function openNewEntry(): void {
   }));
   const initialProfileId = profileState.currentProfileId || profileState.profiles[0]?.id || '';
 
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValues: () => NewEntryFormValues }>(body, NewEntryModal, {
-    schemes,
-    fallbackDefinition,
-    initialSchemeId,
-    initialTitle,
-    titleChoices,
-    initialProfileId,
-  });
-
   let saveBtn: HTMLButtonElement | null = null;
   let m!: ModalApi;
   const create = async (): Promise<void> => {
-    const values = mounted.instance.getValues();
+    const values = m.getBodyComponent<{ getValues: () => NewEntryFormValues }>()?.getValues();
+    if (!values) return;
     const picked = values.picks;
     const curBatchId = actualBatchId();
     const curBatchObj = curBatchId ? batchState.batches.find((b) => b.id === curBatchId) : null;
@@ -142,8 +131,15 @@ export function openNewEntry(): void {
     title: '新建报账条目',
     subhead: '上传 PDF / XML 自动识别，材料不齐可先存草稿',
     wide: true,
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: NewEntryModal,
+    bodyProps: {
+      schemes,
+      fallbackDefinition,
+      initialSchemeId,
+      initialTitle,
+      titleChoices,
+      initialProfileId,
+    },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
       saveBtn,

@@ -197,6 +197,18 @@ export function availableBindleSchemes(): SchemeRecord[] {
   return Array.isArray(list) ? list : [];
 }
 
+export function resolveInitialBindleScheme(
+  preferred: string | null | undefined,
+  schemes: SchemeRecord[],
+): string {
+  return (
+    preferred ||
+    profileState.scheme?.id ||
+    (schemes.length > 1 ? schemes[0]?.id : '') ||
+    ''
+  );
+}
+
 export function normalizeBindleBatches(
   result: unknown,
   fallback: BindleBatchRecord[] = [],

@@ -1,26 +1,34 @@
 <script setup lang="ts">
-import { computed, reactive } from 'vue';
+import { computed, onBeforeUnmount, reactive, watch } from 'vue';
 import { Api } from '../api';
-import { QR_STAGE_LABEL, type QrFetchResponse, type QrReport, type QrReportFailure } from '../qr-ticket';
+import { QR_STAGE_LABEL, retryQrTicket, type QrReport, type QrReportFailure } from '../qr-ticket';
 import { toast } from '../workspace/common';
-import { cleanupDroppedPaths } from '../workspace/drop';
 import { asTransferErrorMessage } from './helpers';
 import type { BatchScanResult } from './types';
 
 const props = defineProps<{
-  report: QrReport;
+  report?: QrReport | null;
   standalone?: boolean;
+  onRetryPreview?: (scan: BatchScanResult, label: string, paths: string[]) => void;
 }>();
 
-const emit = defineEmits<{
-  'retry-preview': [scan: BatchScanResult, label: string, paths: string[]];
-}>();
+let disposed = false;
+onBeforeUnmount(() => { disposed = true; });
 
 type RetryState = 'idle' | 'retrying' | 'done';
 const retryStates = reactive<Record<number, RetryState>>({});
 
-const fetched = computed(() => props.report.fetched || []);
-const failed = computed(() => props.report.failed || []);
+watch(
+  () => props.report,
+  () => {
+    for (const key of Object.keys(retryStates)) {
+      delete retryStates[Number(key)];
+    }
+  },
+);
+
+const fetched = computed(() => props.report?.fetched || []);
+const failed = computed(() => props.report?.failed || []);
 const warned = computed(() => fetched.value.filter((item) => (item.warnings || []).length > 0));
 const hasRows = computed(() => fetched.value.length > 0 || failed.value.length > 0);
 const allSuccessClean = computed(() => hasRows.value && !failed.value.length && !warned.value.length);
@@ -50,20 +58,11 @@ function retryButtonText(index: number): string {
 
 async function handleRetry(item: QrReportFailure, index: number): Promise<void> {
   if (!item.open_url || retryStates[index] === 'retrying' || retryStates[index] === 'done') return;
+  const activeReport = props.report;
   retryStates[index] = 'retrying';
-  let paths: string[] = [];
-  try {
-    const data = (await Api.fetchInvoiceByQr('', { retry_url: item.open_url })) as QrFetchResponse;
-    paths = data.paths || [];
-    if (!paths.length) throw new Error('没有取回发票文件，请稍后再试。');
-    const scan = (await Api.scanFiles(paths)) as BatchScanResult;
-    emit('retry-preview', scan, '二维码取票重试', paths);
-    paths = [];
-    retryStates[index] = 'done';
-  } catch (error) {
-    await cleanupDroppedPaths(paths);
-    retryStates[index] = 'idle';
-    toast(asTransferErrorMessage(error) || '取票失败，请稍后重试', 'err');
+  const ok = await retryQrTicket(item, props.onRetryPreview, () => !disposed && props.report === activeReport);
+  if (props.report === activeReport) {
+    retryStates[index] = ok ? 'done' : 'idle';
   }
 }
 
@@ -74,14 +73,14 @@ function handleOpenUrl(item: QrReportFailure): void {
 </script>
 
 <template>
-  <template v-if="hasRows">
+  <div v-if="hasRows" :class="standalone ? 'qr-report-dialog' : undefined">
     <div v-if="allSuccessClean" class="hint ok qr-report-head">
-      已从税务平台取回 {{ fetched.length }} 张发票的文件。<small v-if="report.duplicates">另有 {{ report.duplicates }} 张图片的发票号码重复，已合并。</small>
+      已从税务平台取回 {{ fetched.length }} 张发票的文件。<small v-if="report?.duplicates">另有 {{ report.duplicates }} 张图片的发票号码重复，已合并。</small>
     </div>
     <div v-else class="qr-report" :class="{ 'has-error': failed.length > 0 }">
-      <div v-if="!standalone || report.duplicates || openableCount > 0" class="qr-report-head">
+      <div v-if="!standalone || report?.duplicates || openableCount > 0" class="qr-report-head">
         <template v-if="!standalone">二维码取票：{{ summaryText }}</template>
-        <small v-if="report.duplicates">另有 {{ report.duplicates }} 张图片的发票号码重复，已合并。</small>
+        <small v-if="report?.duplicates">另有 {{ report.duplicates }} 张图片的发票号码重复，已合并。</small>
         <small v-if="openableCount > 0">下载 PDF / XML 后，把文件拖进软件即可。</small>
       </div>
       <div v-for="(item, index) in failed" :key="`fail-${index}`" class="qr-report-row err">
@@ -116,5 +115,5 @@ function handleOpenUrl(item: QrReportFailure): void {
         <span>{{ item.warnings.join('；') }}</span>
       </div>
     </div>
-  </template>
+  </div>
 </template>

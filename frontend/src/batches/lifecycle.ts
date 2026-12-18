@@ -1,24 +1,17 @@
 import { AdapterUI } from '../adapter-ui';
 import { Api, type Batch, type BatchDeleteResult } from '../api';
 import { HubUI } from '../hub-ui';
-import { mountVue } from '../mount';
-import { el, toast } from '../workspace/common';
+import { toast } from '../workspace/common';
 import { isBatchReimbursed, selectionHasReimbursed } from '../workspace/entries';
 import { ARCHIVED_BATCH_ID } from '../workspace/filters';
-import { mkBtn, modal } from '../workspace/modal';
+import { mkBtn, modal, type ModalApi } from '../workspace/modal';
 import { batchState, selectionState } from '../workspace/state';
 import BatchArchiveModal from './BatchArchiveModal.vue';
 import BatchCreateModal from './BatchCreateModal.vue';
 import BatchDeleteModal from './BatchDeleteModal.vue';
 import BatchEditModal from './BatchEditModal.vue';
 import { asErrMessage, asHubBatch, isHubAdmin, isHubConnected } from './shared';
-import type {
-  BatchCreateValues,
-  BatchFlowCallbacks,
-  BatchFormValues,
-  BatchLike,
-  BatchModalHandle,
-} from './types';
+import type { BatchFlowCallbacks, BatchLike } from './types';
 
 export async function runDeleteBatchFlow(
   batchSummary: BatchLike,
@@ -42,20 +35,9 @@ export async function runDeleteBatchFlow(
   }
 
   const count = Number(batch.count || batch.entry_ids?.length || 0);
-  const body = el('div', 'batch-delete-confirm') as HTMLElement;
-  let dialog: BatchModalHandle;
-  let deleteBtn: HTMLButtonElement;
-
-  const mounted = mountVue<{ isDeleteEntries: () => boolean }>(body, BatchDeleteModal, {
-    batch,
-    count,
-    onToggle: (deleteEntries: boolean) => {
-      if (deleteBtn) deleteBtn.textContent = deleteEntries ? '永久删除批次和条目' : '删除批次';
-    },
-  });
-
-  deleteBtn = mkBtn('删除批次', 'danger', async () => {
-    const deleteEntries = mounted.instance.isDeleteEntries();
+  let dialog!: ModalApi;
+  const deleteBtn = mkBtn('删除批次', 'danger', async () => {
+    const deleteEntries = dialog.getBodyComponent<InstanceType<typeof BatchDeleteModal>>()?.isDeleteEntries() ?? false;
     deleteBtn.disabled = true;
     try {
       const wasFocused = batchState.batchFilter === batch!.id;
@@ -82,8 +64,14 @@ export async function runDeleteBatchFlow(
   dialog = modal({
     title: '删除批次',
     compact: true,
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: BatchDeleteModal,
+    bodyProps: {
+      batch,
+      count,
+      onToggle: (deleteEntries: boolean) => {
+        deleteBtn.textContent = deleteEntries ? '永久删除批次和条目' : '删除批次';
+      },
+    },
     footer: [mkBtn('取消', 'ghost', () => dialog.close()), deleteBtn],
   });
 }
@@ -104,13 +92,11 @@ export async function runArchiveBatchFlow(
     return;
   }
 
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue(body, BatchArchiveModal, { batch });
   const dialog = modal({
     title: '确认归档批次',
     compact: true,
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: BatchArchiveModal,
+    bodyProps: { batch },
     footer: [
       mkBtn('取消', 'ghost', () => dialog.close()),
       mkBtn('确认归档', 'primary', async () => {
@@ -133,24 +119,19 @@ export async function runRenameBatchFlow(
   batch: BatchLike,
   callbacks: Pick<BatchFlowCallbacks, 'refreshEntries'>,
 ): Promise<void> {
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValues: () => BatchFormValues; focus: () => void }>(
-    body,
-    BatchEditModal,
-    {
+  const dialog = modal({
+    title: '编辑批次',
+    bodyComponent: BatchEditModal,
+    bodyProps: {
       batch,
       reimbursed: isBatchReimbursed(batch),
       onOpenBatchFields: () => { void AdapterUI.batchFields(batch.id); },
     },
-  );
-  const dialog = modal({
-    title: '编辑批次',
-    body,
-    onClose: () => mounted.unmount(),
     footer: [
       mkBtn('取消', 'ghost', () => dialog.close()),
       mkBtn('保存', 'primary', async () => {
-        const values = mounted.instance.getValues();
+        const values = dialog.getBodyComponent<InstanceType<typeof BatchEditModal>>()?.getValues();
+        if (!values) return;
         const name = values.name.trim();
         if (!name) {
           toast('名称不能为空', 'err');
@@ -167,7 +148,7 @@ export async function runRenameBatchFlow(
       }),
     ],
   });
-  setTimeout(() => mounted.instance.focus?.(), 20);
+  setTimeout(() => dialog.getBodyComponent<InstanceType<typeof BatchEditModal>>()?.focus(), 20);
 }
 
 export async function runCreateBatchFlow(
@@ -180,23 +161,19 @@ export async function runCreateBatchFlow(
     return;
   }
   const canShare = isHubConnected() && isHubAdmin();
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValues: () => BatchCreateValues; focus: () => void }>(
-    body,
-    BatchCreateModal,
-    { canShare },
-  );
   let busy = false;
   const dialog = modal({
     title: ids.length ? `新建批次 · ${ids.length} 条` : '新建批次',
-    body,
+    bodyComponent: BatchCreateModal,
+    bodyProps: { canShare },
     guard: () => !busy,
-    onClose: () => mounted.unmount(),
     footer: [
       mkBtn('取消', 'ghost', () => { if (!busy) dialog.close(); }),
       mkBtn('创建', 'primary', async () => {
         if (busy) return;
-        const { name: rawName, note, shared } = mounted.instance.getValues();
+        const values = dialog.getBodyComponent<InstanceType<typeof BatchCreateModal>>()?.getValues();
+        if (!values) return;
+        const { name: rawName, note, shared } = values;
         const name = rawName.trim();
         if (!name) {
           toast('请填批次名称', 'err');
@@ -239,5 +216,5 @@ export async function runCreateBatchFlow(
       }),
     ],
   });
-  setTimeout(() => mounted.instance.focus?.(), 20);
+  setTimeout(() => dialog.getBodyComponent<InstanceType<typeof BatchCreateModal>>()?.focus(), 20);
 }

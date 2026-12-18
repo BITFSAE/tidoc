@@ -15,7 +15,7 @@ export interface ModalApi {
   foot: HTMLElement;
   close(): void;
   requestClose(): Promise<void>;
-  getBodyComponent?<T = unknown>(): T | null;
+  getBodyComponent<T = unknown>(): T | null;
 }
 
 export interface ModalMaskElement extends HTMLElement {
@@ -26,16 +26,14 @@ export interface ModalMaskElement extends HTMLElement {
 }
 
 export interface ModalMaskBehavior {
-  getBox: () => HTMLElement | null;
-  getFoot: () => HTMLElement | null;
-  isCompact?: () => boolean;
-  closeOnBackdrop?: () => boolean;
-  closeOnEsc?: () => boolean;
+  box: HTMLElement;
+  foot: HTMLElement;
+  compact?: boolean;
   requestClose: () => Promise<void> | void;
 }
 
-export function nextModalTitleId(prefix = 'modal-title-'): string {
-  return `${prefix}${++titleSequence}`;
+export function nextModalTitleId(): string {
+  return `modal-title-${++titleSequence}`;
 }
 
 export function getModalRoot(): HTMLElement | null {
@@ -56,19 +54,18 @@ export function setElementInert(node: HTMLElement, inert: boolean): void {
   }
 }
 
-export function getModalMasks(excluding?: Element | null): ModalMaskElement[] {
+export function getModalMasks(): ModalMaskElement[] {
   if (typeof document === 'undefined') return [];
   const root = getModalRoot();
   const raw = root ? [...root.children] : [...document.querySelectorAll('.modal-mask')];
   return raw.filter((node): node is ModalMaskElement => (
     node instanceof HTMLElement
-    && node !== excluding
     && !node.classList.contains('is-leaving')
   ));
 }
 
-export function getTopModalMask(excluding?: Element | null): ModalMaskElement | null {
-  const masks = getModalMasks(excluding);
+export function getTopModalMask(): ModalMaskElement | null {
+  const masks = getModalMasks();
   return masks.length ? masks[masks.length - 1] : null;
 }
 
@@ -82,9 +79,9 @@ export function findModalByKey(key: string): ModalMaskElement | null {
 }
 
 // 只有最上层弹窗可交互：下层弹窗和主界面设为 inert，键盘焦点和点击都不会漏到后面。
-export function syncModalLayers(excluding?: Element | null): void {
+export function syncModalLayers(): void {
   if (typeof document === 'undefined') return;
-  const masks = getModalMasks(excluding);
+  const masks = getModalMasks();
   masks.forEach((mask, index) => {
     setElementInert(mask, index < masks.length - 1);
     mask.style.zIndex = String(MODAL_BASE_Z + index);
@@ -134,25 +131,6 @@ export function closeOpenSelectMenu(restoreFocus = false): boolean {
   return true;
 }
 
-export function createModalCloseGuard(
-  canRequest: () => boolean,
-  getGuard: () => (() => boolean | Promise<boolean>) | undefined,
-  onAllow: () => void,
-): () => Promise<void> {
-  let asking = false;
-  return async () => {
-    if (!canRequest() || asking) return;
-    asking = true;
-    try {
-      const guard = getGuard();
-      if (guard && !(await guard())) return;
-    } finally {
-      asking = false;
-    }
-    onAllow();
-  };
-}
-
 function trapModalTab(e: KeyboardEvent, box: HTMLElement): void {
   const items = [...box.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].filter(isFocusable);
   if (!items.length) {
@@ -199,7 +177,7 @@ function handleModalEnter(
   button.click();
 }
 
-export function bindModalMask(mask: ModalMaskElement, behavior: ModalMaskBehavior): () => void {
+export function bindModalMask(mask: ModalMaskElement, { box, foot, compact, requestClose }: ModalMaskBehavior): () => void {
   let pressedOnMask = false;
 
   const onMousedown = (e: MouseEvent) => {
@@ -208,30 +186,24 @@ export function bindModalMask(mask: ModalMaskElement, behavior: ModalMaskBehavio
 
   // 只有按下和松开都落在遮罩上才算"点遮罩关闭"；在弹窗里选文字拖到遮罩上松手不应关闭。
   const onClick = (e: MouseEvent) => {
-    const allowBackdrop = behavior.closeOnBackdrop ? behavior.closeOnBackdrop() : true;
-    const direct = allowBackdrop
-      && pressedOnMask
+    const direct = pressedOnMask
       && e.target === mask
       && !mask.classList.contains('is-deferred');
     pressedOnMask = false;
-    if (direct) void behavior.requestClose();
+    if (direct) void requestClose();
   };
 
   const onKeydown = (e: KeyboardEvent) => {
-    const box = behavior.getBox();
-    if (!box) return;
-
     if (e.key === 'Escape') {
       if (closeOpenSelectMenu(true)) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      const allowEsc = behavior.closeOnEsc ? behavior.closeOnEsc() : true;
-      if (allowEsc && !e.defaultPrevented) {
+      if (!e.defaultPrevented) {
         e.preventDefault();
         e.stopPropagation();
-        void behavior.requestClose();
+        void requestClose();
       }
       return;
     }
@@ -242,14 +214,13 @@ export function bindModalMask(mask: ModalMaskElement, behavior: ModalMaskBehavio
     }
 
     if (e.key === 'Enter') {
-      handleModalEnter(e, mask, box, behavior.getFoot(), Boolean(behavior.isCompact?.()));
+      handleModalEnter(e, mask, box, foot, Boolean(compact));
     }
   };
 
   mask._closeModal = () => {
     if (closeOpenSelectMenu(true)) return;
-    if (behavior.closeOnEsc && !behavior.closeOnEsc()) return;
-    return behavior.requestClose();
+    return requestClose();
   };
 
   mask.addEventListener('mousedown', onMousedown);

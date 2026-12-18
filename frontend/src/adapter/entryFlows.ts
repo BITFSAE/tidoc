@@ -1,13 +1,11 @@
 import { Api } from '../api';
-import { el, mkBtn, modal, openOnce, refreshEntries, toast } from '../app';
-import { mountVue } from '../mount';
+import { mkBtn, modal, openOnce, refreshEntries, toast } from '../app';
 import BatchFieldsDialog, {
   type BatchBindingSectionData,
   type OutputSettingsSpec,
 } from './BatchFieldsDialog.vue';
 import BatchFillDialog from './BatchFillDialog.vue';
 import EditFieldsDialog from './EditFieldsDialog.vue';
-import EntryAdapterSection from './EntryAdapterSection.vue';
 import PayeeEditDialog from './PayeeEditDialog.vue';
 import PayeesDialog from './PayeesDialog.vue';
 import RebindDialog from './RebindDialog.vue';
@@ -43,19 +41,20 @@ export async function editFields(
 ): Promise<void> {
   try {
     const description = await Api.getFormDescription(scope, ownerId, schemeId, revisionId);
-    const body = el('div');
-    const mounted = mountVue<{
+    type EditFieldsExposed = {
       values: () => Record<string, unknown>;
       errors: (e: unknown) => void;
-    }>(body, EditFieldsDialog, { description, scope, ownerId });
+    };
     let m: ModalApi;
     const save = mkBtn('保存', 'primary', async () => {
+      const body = m.getBodyComponent<EditFieldsExposed>();
+      if (!body) return;
       save.disabled = true;
       try {
         await Api.saveExtensionValues(
           scope,
           ownerId,
-          mounted.instance.values(),
+          body.values(),
           description.scheme_id || null,
           description.version ?? null,
           description.revision_id || null,
@@ -64,16 +63,16 @@ export async function editFields(
         if (onSaved) await onSaved();
         toast('已保存', 'ok');
       } catch (e) {
-        mounted.instance.errors(e);
+        body.errors(e);
       } finally {
         save.disabled = false;
       }
     });
     m = modal({
       title: '报账信息',
-      body,
+      bodyComponent: EditFieldsDialog,
+      bodyProps: { description, scope, ownerId },
       footer: [mkBtn('取消', 'ghost', () => m.close()), save],
-      onClose: () => mounted.unmount(),
     });
   } catch (e) {
     toast(errorMessage(e), 'err');
@@ -104,28 +103,26 @@ async function payeesPage(
   ]);
   if (!pending.mask.isConnected) return;
 
-  const body = el('div', 'settings-shell payees-dialog');
-  const mounted = mountVue<{ reload: () => Promise<void> }>(body, PayeesDialog, {
-    schemeId: targetSchemeId,
-    initialPeople,
-    initialScheme,
-    initialClaimants,
-    onEditPayee: (person: PayeeRecord | null, sid: string, onSaved: () => Promise<void>) =>
-      editPayee(person, sid, onSaved),
-  });
   let m: ModalApi;
   m = modal({
     title: '个人收款信息',
     key: 'payees',
     replace: pending.mask,
-    body,
-    onClose: () => {
-      mounted.unmount();
-      if (onClose) onClose();
+    bodyComponent: PayeesDialog,
+    bodyProps: {
+      schemeId: targetSchemeId,
+      initialPeople,
+      initialScheme,
+      initialClaimants,
+      onEditPayee: (person: PayeeRecord | null, sid: string, onSaved: () => Promise<void>) =>
+        editPayee(person, sid, onSaved),
     },
+    onClose: onClose ? () => { void onClose(); } : undefined,
     footer: [
       mkBtn('新建收款对象', 'ghost', () =>
-        editPayee(null, targetSchemeId, () => mounted.instance.reload()),
+        editPayee(null, targetSchemeId, async () => {
+          await m.getBodyComponent<{ reload: () => Promise<void> }>()?.reload();
+        }),
       ),
       mkBtn('完成', 'primary', () => m.close()),
     ],
@@ -138,17 +135,18 @@ async function editPayee(
   onSaved: () => Promise<void>,
 ): Promise<void> {
   const scheme = await Api.schemeDetails(schemeId);
-  const body = el('div');
-  const mounted = mountVue<{
+  type PayeeEditExposed = {
     values: () => Record<string, unknown>;
     errors: (e: unknown) => void;
-  }>(body, PayeeEditDialog, { person, scheme });
+  };
   const hasPayeeFields = (scheme.definition.fields || []).some((f: FormField) => f.scope === 'payee');
   let m: ModalApi;
   const save = mkBtn('保存', 'primary', async () => {
+    const body = m.getBodyComponent<PayeeEditExposed>();
+    if (!body) return;
     window.TidocUI?.setBusy(save, true);
     try {
-      const values = mounted.instance.values();
+      const values = body.values();
       for (const field of ['name', 'personnel_id', 'contact', 'bank_name', 'account_number']) {
         values[field] = values[field] ?? '';
       }
@@ -157,7 +155,7 @@ async function editPayee(
       await onSaved();
       if (hasPayeeFields && updated.id) await editFields('payee', updated.id, schemeId);
     } catch (e) {
-      mounted.instance.errors(e);
+      body.errors(e);
     } finally {
       window.TidocUI?.setBusy(save, false);
     }
@@ -165,21 +163,28 @@ async function editPayee(
   m = modal({
     title: person ? '编辑收款对象' : '新建收款对象',
     key: 'payee-edit',
-    body,
+    bodyComponent: PayeeEditDialog,
+    bodyProps: { person, scheme },
     footer: [mkBtn('取消', 'ghost', () => m.close()), save],
-    onClose: () => mounted.unmount(),
   });
 }
 
 export async function rebind(ids: string[]): Promise<void> {
   await refresh();
   const entries = await Promise.all(ids.map((id) => Api.getEntry(id)));
-  const body = el('div');
+  type RebindExposed = {
+    runPreview: () => Promise<void>;
+    getPlan: () => RebindPlan | null;
+    setError: (e: unknown) => void;
+  };
   let m: ModalApi;
-  const preview = mkBtn('预览变化', 'ghost', () => mounted.instance.runPreview());
+  const preview = mkBtn('预览变化', 'ghost', () =>
+    m.getBodyComponent<RebindExposed>()?.runPreview(),
+  );
   const submit = mkBtn('应用到这些条目', 'primary', async () => {
-    const plan = mounted.instance.getPlan();
-    if (!plan) return;
+    const body = m.getBodyComponent<RebindExposed>();
+    const plan = body?.getPlan();
+    if (!body || !plan) return;
     submit.disabled = true;
     try {
       await operation('应用报账方案', (id) => Api.applyRebind(plan.preview_id, id));
@@ -187,37 +192,31 @@ export async function rebind(ids: string[]): Promise<void> {
       await refreshEntries();
       toast('已应用并记录规则变化', 'ok');
     } catch (e) {
-      mounted.instance.setError(e);
+      body.setError(e);
       submit.disabled = false;
     }
   });
   submit.disabled = true;
 
-  const mounted = mountVue<{
-    runPreview: () => Promise<void>;
-    getPlan: () => RebindPlan | null;
-    setError: (e: unknown) => void;
-  }>(body, RebindDialog, {
-    ids,
-    entries,
-    schemes: getSchemes(),
-    onSyncButtons: ({
-      previewDisabled,
-      submitDisabled,
-    }: {
-      previewDisabled: boolean;
-      submitDisabled: boolean;
-    }) => {
-      preview.disabled = previewDisabled;
-      submit.disabled = submitDisabled;
-    },
-  });
-
   m = modal({
     title: '更改条目报账方案',
-    body,
+    bodyComponent: RebindDialog,
+    bodyProps: {
+      ids,
+      entries,
+      schemes: getSchemes(),
+      onSyncButtons: ({
+        previewDisabled,
+        submitDisabled,
+      }: {
+        previewDisabled: boolean;
+        submitDisabled: boolean;
+      }) => {
+        preview.disabled = previewDisabled;
+        submit.disabled = submitDisabled;
+      },
+    },
     footer: [mkBtn('取消', 'ghost', () => m.close()), preview, submit],
-    onClose: () => mounted.unmount(),
   });
 }
 
@@ -245,25 +244,6 @@ export async function attachRole(
   } catch (e) {
     toast(errorMessage(e), 'err');
   }
-}
-
-const decoratedEntryCleanups = new WeakMap<HTMLElement, () => void>();
-
-// 详情页的材料分组由 DetailAttachments.vue 渲染；这里只补一个折叠的方案信息区：报账字段、规则提示、来源方案和变更记录。
-export function decorateEntry(
-  body: HTMLElement,
-  entry: EntryRecord,
-  refreshDetail: () => Promise<void>,
-): void {
-  decoratedEntryCleanups.get(body)?.();
-  const section = el('details', 'detail-section minor-section adapter-entry');
-  const mounted = mountVue(section, EntryAdapterSection, {
-    entry,
-    onEditFields: () => editFields('entry', entry.id, null, null, refreshDetail),
-    onRebind: () => rebind([entry.id]),
-  });
-  decoratedEntryCleanups.set(body, mounted.unmount);
-  body.append(section);
 }
 
 export async function batchFields(batchId: string): Promise<void> {
@@ -329,21 +309,19 @@ export async function batchFields(batchId: string): Promise<void> {
     outputSettingsSpec = buildOutputSettingsSpec(combined, catalog, keys, batch.output_settings || {});
   }
 
-  const body = el('div');
   let m: ModalApi;
-  const mounted = mountVue(body, BatchFieldsDialog, {
-    batch,
-    sections,
-    people,
-    outputSettingsSpec,
-    onEditFields: (scope: string, ownerId: string, schemeId: string, revisionId: string) =>
-      editFields(scope, ownerId, schemeId, revisionId),
-  });
   m = modal({
     title: '批次报账信息',
-    body,
+    bodyComponent: BatchFieldsDialog,
+    bodyProps: {
+      batch,
+      sections,
+      people,
+      outputSettingsSpec,
+      onEditFields: (scope: string, ownerId: string, schemeId: string, revisionId: string) =>
+        editFields(scope, ownerId, schemeId, revisionId),
+    },
     footer: [mkBtn('完成', 'primary', () => m.close())],
-    onClose: () => mounted.unmount(),
   });
 }
 
@@ -363,29 +341,30 @@ export async function batchFill(ids: string[]): Promise<void> {
         ),
     ),
   );
-  const body = el('div');
-  const mounted = mountVue<{
+  type BatchFillExposed = {
     getSelectedFieldId: () => string;
     getValue: () => unknown;
     errors: (e: unknown) => void;
-  }>(body, BatchFillDialog, { fields });
+  };
   let m: ModalApi;
   m = modal({
     title: '批量填写报账信息',
-    body,
+    bodyComponent: BatchFillDialog,
+    bodyProps: { fields },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
       mkBtn('保存到所选条目', 'primary', async () => {
+        const body = m.getBodyComponent<BatchFillExposed>();
+        if (!body) return;
         try {
-          const id = mounted.instance.getSelectedFieldId();
-          await Api.batchSaveExtensionValues(ids, id, mounted.instance.getValue());
+          const id = body.getSelectedFieldId();
+          await Api.batchSaveExtensionValues(ids, id, body.getValue());
           m.close();
           await refreshEntries();
         } catch (e) {
-          mounted.instance.errors(e);
+          body.errors(e);
         }
       }),
     ],
-    onClose: () => mounted.unmount(),
   });
 }

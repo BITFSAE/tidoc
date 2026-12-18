@@ -5,10 +5,12 @@ import {
   isEntryReimbursed,
   loadBatches,
   mkBtn,
+  modal,
   refreshEntries,
   taskProgress,
   toast,
   uiIcon,
+  type ModalApi,
 } from '../app';
 import { batchState, entryState, profileState } from '../workspace/state';
 import { openBindleImportPreview, type BindleImportOptions } from '../bindle-ui';
@@ -36,7 +38,6 @@ import {
   isAdmin,
   isHubSessionCurrent,
   matchesCurrentHub,
-  mountVueModal,
   runWithBusyButton,
 } from './state';
 import {
@@ -52,7 +53,6 @@ import {
   type DetailBannerOptions,
   type HubBatchLink,
   type HubSpace,
-  type ModalHandle,
   type OnDoneCallback,
   type TidocBatch,
   type TidocEntry,
@@ -193,7 +193,7 @@ export async function openPullPreview(
       return;
     }
     if (!preview.entries?.length && withdrawn.length) {
-      let wm: ModalHandle;
+      let wm: ModalApi;
       const ackBtn = mkBtn('确认知晓并更新状态', 'primary', async () => {
         ackBtn.disabled = true;
         try {
@@ -209,14 +209,12 @@ export async function openPullPreview(
           ackBtn.disabled = false;
         }
       });
-      ({ modalHandle: wm } = mountVueModal(
-        HubWithdrawnAckModal,
-        { withdrawn },
-        {
-          title: `共享区撤回提醒 · ${space.name}`,
-          footer: [mkBtn('关闭', 'ghost', () => wm.close()), ackBtn],
-        },
-      ));
+      wm = modal({
+        title: `共享区撤回提醒 · ${space.name}`,
+        bodyComponent: HubWithdrawnAckModal,
+        bodyProps: { withdrawn },
+        footer: [mkBtn('关闭', 'ghost', () => wm.close()), ackBtn],
+      });
       return;
     }
     await openBindleImportPreview(`hub:${space.id}`, preview, {
@@ -245,25 +243,22 @@ export async function openPullPreview(
 }
 
 export function openSpaceEntries(space: HubSpace): void {
-  let m: ModalHandle;
-  let vmRef: { load: () => Promise<void> } | null = null;
+  let m: ModalApi;
   const refreshBtn = mkBtn('刷新', '', () => {
-    void vmRef?.load();
+    void m.getBodyComponent<InstanceType<typeof HubSpaceEntriesModal>>()?.load();
   });
-  ({ modalHandle: m, vm: vmRef } = mountVueModal<{ load: () => Promise<void> }>(
-    HubSpaceEntriesModal,
-    {
+  m = modal({
+    title: `共享条目 · ${space.name}`,
+    wide: true,
+    bodyComponent: HubSpaceEntriesModal,
+    bodyProps: {
       space,
       onLoadingChange: (isLoading: boolean) => {
         refreshBtn.disabled = isLoading;
       },
     },
-    {
-      title: `共享条目 · ${space.name}`,
-      wide: true,
-      footer: [mkBtn('返回共享批次', 'ghost', () => m.close()), refreshBtn],
-    },
-  ));
+    footer: [mkBtn('返回共享批次', 'ghost', () => m.close()), refreshBtn],
+  });
 }
 
 export async function openWorkspace(): Promise<void> {
@@ -274,10 +269,12 @@ export async function openWorkspace(): Promise<void> {
   if (typeof Api.hubBatchLinks === 'function') {
     hubStore.batchLinks = (await Api.hubBatchLinks()).batches || {};
   }
-  let modalHandle: ModalHandle;
-  ({ modalHandle } = mountVueModal(
-    HubWorkspaceModal,
-    {
+  let modalHandle: ModalApi;
+  modalHandle = modal({
+    title: '共享批次',
+    wide: true,
+    bodyComponent: HubWorkspaceModal,
+    bodyProps: {
       onSyncVisibility: () => {
         applyVisibility();
         renderBatchBar();
@@ -295,12 +292,8 @@ export async function openWorkspace(): Promise<void> {
         }
       },
     },
-    {
-      title: '共享批次',
-      wide: true,
-      footer: [mkBtn('关闭', 'ghost', () => modalHandle.close())],
-    },
-  ));
+    footer: [mkBtn('关闭', 'ghost', () => modalHandle.close())],
+  });
 }
 
 export async function pushSingleEntryToSpace(
@@ -347,20 +340,18 @@ export async function pushSingleEntryToSpace(
       }
       if (res.conflicts?.length) {
         const errText = res.conflicts[0].error || '共享区条目已更新，请先拉取合并后再上传更新。';
-        let cm: ModalHandle;
+        let cm: ModalApi;
         const pullBtn = mkBtn('立即拉取合并', 'primary', () => {
           cm.close();
           void openPullPreview({ id: spaceId, name: spaceName || '共享批次' }, { onDone });
         });
-        ({ modalHandle: cm } = mountVueModal(
-          HubConflictPullModal,
-          { errorText: errText },
-          {
-            title: '需要核对版本变化',
-            compact: true,
-            footer: [mkBtn('关闭', 'ghost', () => cm.close()), pullBtn],
-          },
-        ));
+        cm = modal({
+          title: '需要核对版本变化',
+          compact: true,
+          bodyComponent: HubConflictPullModal,
+          bodyProps: { errorText: errText },
+          footer: [mkBtn('关闭', 'ghost', () => cm.close()), pullBtn],
+        });
         return false;
       }
       if (res.locked?.length) {
@@ -493,7 +484,7 @@ export async function confirmAndWithdrawBeforeBatchLeave(
       settled = true;
       resolve(val);
     };
-    let m: ModalHandle;
+    let m: ModalApi;
     const cancelBtn = mkBtn('取消', 'ghost', () => {
       if (busy) return;
       m.close();
@@ -530,23 +521,21 @@ export async function confirmAndWithdrawBeforeBatchLeave(
         toast(dialogState.statusText, 'err');
       }
     });
-    ({ modalHandle: m } = mountVueModal(
-      HubWithdrawLeaveModal,
-      {
+    m = modal({
+      title: '移出共享批次并撤回',
+      compact: true,
+      guard: () => !busy,
+      bodyComponent: HubWithdrawLeaveModal,
+      bodyProps: {
         leavingEntries,
         actionLabel,
         targetIsShared: targetShared,
         hasLockedAdmin,
         dialogState,
       },
-      {
-        title: '移出共享批次并撤回',
-        compact: true,
-        guard: () => !busy,
-        onClose: () => done(false),
-        footer: [cancelBtn, confirmBtn],
-      },
-    ));
+      onClose: () => done(false),
+      footer: [cancelBtn, confirmBtn],
+    });
   });
 }
 

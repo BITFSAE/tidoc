@@ -7,7 +7,6 @@ import { Api, type AttachmentType, type Entry, type EntryAttachment } from '../a
 import type { ModalApi } from '../adapter/types';
 import { expandQrTicketImages, reportQrOutcome, qrSourceLabel, type ExpandQrResult } from '../qr-ticket';
 import { profileState, entryState, preferenceState } from './state';
-import { mountVue } from '../mount';
 import AttachDroppedFilesDialog from '../dialogs/AttachDroppedFilesDialog.vue';
 import AddAttachmentDialog from '../dialogs/AddAttachmentDialog.vue';
 import { $, $$, el, toast, taskProgress, fmtMoney, baseName } from './common';
@@ -658,23 +657,19 @@ export async function openAttachDroppedFiles(
     return;
   }
 
-  const body = el('div') as HTMLDivElement;
-  const { instance, unmount } = mountVue<{
-    getSelectedInfos: () => SelectedAttachMaterial[];
-  }>(body, AttachDroppedFilesDialog, {
-    infos,
-    entries,
-    entryLabel: dropEntryLabel,
-  });
   let submitting = false;
   let m!: ModalApi;
   m = modal({
     title: '绑定材料',
     guard: () => !submitting,
-    body,
+    bodyComponent: AttachDroppedFilesDialog,
+    bodyProps: {
+      infos,
+      entries,
+      entryLabel: dropEntryLabel,
+    },
     wide: true,
     onClose: () => {
-      unmount();
       void cleanupDroppedPaths(cleanupPaths);
     },
     footer: [
@@ -688,11 +683,14 @@ export async function openAttachDroppedFiles(
         submitting = true;
         const submit = m.foot.querySelector('.btn.primary') as HTMLButtonElement | null;
         if (submit) submit.disabled = true;
-        body.inert = true;
+        m.body.inert = true;
         try {
           let progress: ReturnType<typeof taskProgress> | null = null;
           try {
-            const selectedInfos = instance.getSelectedInfos();
+            const selectedInfos = m.getBodyComponent<{
+              getSelectedInfos: () => SelectedAttachMaterial[];
+            }>()?.getSelectedInfos();
+            if (!selectedInfos) return;
             if (selectedInfos.some((info) => !info.entryId)) {
               toast('请为每份材料选择条目', 'err');
               return;
@@ -720,7 +718,7 @@ export async function openAttachDroppedFiles(
         } finally {
           submitting = false;
           if (submit) submit.disabled = false;
-          body.inert = false;
+          m.body.inert = false;
         }
       }),
     ],
@@ -805,25 +803,25 @@ export async function addAttachmentFlow(
   parentModal: ModalApi,
   presetType?: AttachmentType | string,
 ): Promise<void> {
-  const body = el('div') as HTMLDivElement;
-  const { instance, unmount } = mountVue<{ getType: () => string }>(body, AddAttachmentDialog, {
-    presetType,
-  });
   let m!: ModalApi;
   m = modal({
     title: '添加材料',
-    body,
-    onClose: unmount,
+    bodyComponent: AddAttachmentDialog,
+    bodyProps: { presetType },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
-      mkBtn('选择文件并添加', 'primary', () => pickAndAddAttachmentsToEntry(
-        entryId,
-        instance.getType(),
-        async () => {
-          m.close();
-          await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
-        },
-      )),
+      mkBtn('选择文件并添加', 'primary', () => {
+        const type = m.getBodyComponent<{ getType: () => string }>()?.getType();
+        if (!type) return;
+        return pickAndAddAttachmentsToEntry(
+          entryId,
+          type,
+          async () => {
+            m.close();
+            await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
+          },
+        );
+      }),
     ],
   });
 }

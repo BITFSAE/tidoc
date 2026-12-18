@@ -301,6 +301,14 @@ assert.equal(qrProgressText(2, 3, 9), '正在从税务平台取票…（已完�
 
 def test_report_lists_failures_with_browser_button_and_escapes_user_text():
     run_web(r"""
+const QrReportBanner = loadComponent('transfer/QrReportBanner');
+const mountBanner = (report, standalone = false) => {
+  const host = document.createElement('div');
+  const app = Vue.createApp(QrReportBanner, { report, standalone });
+  app.mount(host);
+  return { host, unmount: () => app.unmount() };
+};
+
 const report = {
   fetched: [{ name: 'ok.png', invoice_no: 'N1', warnings: ['只取回了 PDF'] }],
   failed: [
@@ -310,22 +318,36 @@ const report = {
   ],
   duplicates: 0,
 };
-const html = qrReportHtml(report);
-assert.ok(!html.includes('<b>x</b>'));                                  // 文件名按文本显示
-assert.ok(html.includes('&lt;b&gt;x&lt;/b&gt;.png'));
-assert.ok(!html.includes('secret'));                                    // 取票链接不写进页面，点按钮时才取
-assert.equal((html.match(/data-qr-open=/g) || []).length, 1);           // 只有带链接的失败才有按钮
-assert.ok(html.includes('data-qr-open="0"'));
-assert.ok(html.includes('只取回了 PDF'));
-assert.ok(html.includes('这个取票链接已失效'));
-assert.ok(html.includes('用手机扫描'));                                  // 没读出链接时给出手机扫码的办法
+const inlineView = mountBanner(report);
+assert.ok(!inlineView.host.innerHTML.includes('<b>x</b>'));             // 文件名按文本显示
+assert.ok(inlineView.host.textContent.includes('<b>x</b>.png'));
+assert.ok(!inlineView.host.innerHTML.includes('secret'));               // 取票链接不写进页面，点按钮时才取
+assert.equal(inlineView.host.querySelectorAll('[data-qr-open]').length, 1); // 只有带链接的失败才有按钮
+assert.ok(inlineView.host.querySelector('[data-qr-open="0"]'));
+assert.ok(inlineView.host.textContent.includes('只取回了 PDF'));
+assert.ok(inlineView.host.textContent.includes('这个取票链接已失效'));
+assert.ok(inlineView.host.textContent.includes('用手机扫描'));           // 没读出链接时给出手机扫码的办法
+assert.equal(inlineView.host.querySelector('.qr-report-dialog'), null);
+inlineView.unmount();
 
-assert.ok(qrReportHtml(report, { standalone: true }).indexOf('二维码取票：') === -1);
-assert.equal(qrReportHtml(null), '');
-assert.equal(qrReportHtml({ fetched: [], failed: [] }), '');
-const quiet = qrReportHtml({ fetched: [{ name: 'a', invoice_no: 'N1', warnings: [] }, { name: 'b', invoice_no: 'N2', warnings: [] }], failed: [] });
-assert.ok(quiet.includes('已从税务平台取回 2 张发票的文件'));
-assert.ok(!quiet.includes('data-qr-open'));
+const standaloneView = mountBanner(report, true);
+assert.equal(standaloneView.host.textContent.includes('二维码取票：'), false);
+assert.ok(standaloneView.host.querySelector('.qr-report-dialog .qr-report'));
+standaloneView.unmount();
+
+for (const empty of [null, { fetched: [], failed: [] }]) {
+  const emptyView = mountBanner(empty);
+  assert.equal(emptyView.host.children.length, 0);
+  emptyView.unmount();
+}
+
+const quietView = mountBanner({
+  fetched: [{ name: 'a', invoice_no: 'N1', warnings: [] }, { name: 'b', invoice_no: 'N2', warnings: [] }],
+  failed: [],
+});
+assert.ok(quietView.host.querySelector('.hint.ok.qr-report-head').textContent.includes('已从税务平台取回 2 张发票的文件'));
+assert.equal(quietView.host.querySelector('[data-qr-open]'), null);
+quietView.unmount();
 """)
 
 
@@ -333,14 +355,22 @@ def test_browser_button_opens_the_validated_link_through_the_existing_bridge():
     run_web(r"""
 const opened = [];
 globalThis.Api = { openExternalUrl: async (url) => { opened.push(url); } };
-let handler = null;
-const root = { addEventListener: (type, fn) => { if (type === 'click') handler = fn; } };
-bindQrReport(root, { failed: [{ open_url: '' }, { open_url: 'https://dppt.example.chinatax.gov.cn:8443/v/token' }] });
-const click = (index) => handler({ target: { closest: () => (index === null ? null : { dataset: { qrOpen: String(index) } }) } });
-click(null);
-click(0);
-click(1);
+const QrReportBanner = loadComponent('transfer/QrReportBanner');
+const host = document.createElement('div');
+const app = Vue.createApp(QrReportBanner, {
+  report: {
+    fetched: [],
+    failed: [
+      { name: 'a.png', invoice_no: '', error: '失败', code: 'link_invalid', stage: 'download', open_url: '' },
+      { name: 'b.png', invoice_no: '', error: '拦截', code: 'blocked', stage: 'download', open_url: 'https://dppt.example.chinatax.gov.cn:8443/v/token' },
+    ],
+  },
+});
+app.mount(host);
+assert.equal(host.querySelector('[data-qr-open="0"]'), null);
+host.querySelector('[data-qr-open="1"]').click();
 assert.deepEqual(opened, ['https://dppt.example.chinatax.gov.cn:8443/v/token']);
+app.unmount();
 """)
 
 
@@ -577,25 +607,40 @@ globalThis.Api = { appPreference: async () => '', setAppPreference: async (k, v)
 def test_retry_opens_the_normal_preview_and_a_failed_retry_keeps_the_action_available():
     run_web(r"""
 (async () => {
-  const button = {disabled: false, setAttribute() {}, removeAttribute() {}};
-  const calls = [], previews = [], cleaned = [];
+  const calls = [], previews = [], cleaned = [], notices = [];
   globalThis.Api = {
-    fetchInvoiceByQr: async (path, options) => {calls.push([path, options]); return {paths: ['/stage/retry.xml']};},
-    scanFiles: async paths => ({groups: [{files: paths}]}),
+    fetchInvoiceByQr: async (path, options) => { calls.push([path, options]); return { paths: ['/stage/retry.xml'] }; },
+    scanFiles: async (paths) => ({ groups: [{ files: paths }] }),
   };
   openBatchImportPreview = (...args) => previews.push(args);
-  cleanupDroppedPaths = async paths => cleaned.push(...paths);
-  toast = () => {};
-  const item = {open_url: 'https://dppt.example.chinatax.gov.cn:8443/v/token'};
-  await retryQrTicket(item, button);
-  assert.equal(button.disabled, true);
-  assert.equal(button.textContent, '已取回');
-  assert.equal(calls[0][1].retry_url, item.open_url);
+  cleanupDroppedPaths = async (paths) => cleaned.push(...paths);
+  toast = (message, kind) => notices.push([message, kind]);
+
+  const dlg = openQrFailureDialog({
+    fetched: [],
+    failed: [
+      { name: 'ok-retry.png', invoice_no: 'N1', error: '超时', code: 'network', stage: 'download', open_url: 'https://dppt.example.chinatax.gov.cn:8443/v/token-1' },
+      { name: 'fail-retry.png', invoice_no: 'N2', error: '拦截', code: 'blocked', stage: 'download', open_url: 'https://dppt.example.chinatax.gov.cn:8443/v/token-2' },
+    ],
+  });
+  await Vue.nextTick();
+  assert.ok(dlg.body.querySelector('.qr-report-dialog .qr-report.has-error'));
+  assert.equal(dlg.body.textContent.includes('二维码取票：'), false);
+
+  const btn0 = dlg.body.querySelector('[data-qr-retry="0"]');
+  btn0.click();
+  await until(() => btn0.textContent.trim() === '已取回');
+  assert.equal(btn0.disabled, true);
+  assert.equal(calls[0][1].retry_url, 'https://dppt.example.chinatax.gov.cn:8443/v/token-1');
   assert.deepEqual(previews[0][2].cleanupPaths, ['/stage/retry.xml']);
-  Api.scanFiles = async () => {throw new Error('scan failed');};
-  await retryQrTicket(item, button);
-  assert.equal(button.disabled, false);
-  assert.equal(button.textContent, '重试');
+
+  Api.scanFiles = async () => { throw new Error('scan failed'); };
+  const btn1 = dlg.body.querySelector('[data-qr-retry="1"]');
+  btn1.click();
+  await until(() => btn1.disabled === false && cleaned.length === 1);
+  assert.equal(btn1.textContent.trim(), '重试');
   assert.deepEqual(cleaned, ['/stage/retry.xml']);
+  assert.deepEqual(notices.at(-1), ['scan failed', 'err']);
+  dlg.close();
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """)

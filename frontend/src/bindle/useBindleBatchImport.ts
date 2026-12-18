@@ -1,4 +1,4 @@
-import { computed, reactive, ref, watch, type Ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type Ref } from 'vue';
 import { Api } from '../api';
 import {
   baseName,
@@ -18,10 +18,10 @@ import {
   fetchBindleLookups,
   isSelectableBatchRow,
   refreshWorkspaceAfterBindleImport,
+  resolveInitialBindleScheme,
   sortBindleBatches,
 } from './helpers';
 import type {
-  BindleBatchActions,
   BindleBatchDestMode,
   BindleBatchFooterState,
   BindleBatchRecord,
@@ -50,7 +50,6 @@ export interface UseBindleBatchImportProps {
     options: BindleImportPreviewOptions,
   ) => Promise<void>;
   onRequestCloseDialog: () => void;
-  onRegisterActions: (actions: BindleBatchActions) => void;
 }
 
 export interface BindleBatchTemplateRefs {
@@ -106,10 +105,7 @@ export function useBindleBatchImport(
   const batches = ref<BindleBatchRecord[]>(sortBindleBatches(props.initialBatches));
   const tags = ref<string[]>([...props.initialTags]);
   const selectedScheme = ref<string>(
-    props.initialScheme ||
-      profileState.scheme?.id ||
-      (props.schemes.length > 1 ? props.schemes[0]?.id : '') ||
-      '',
+    resolveInitialBindleScheme(props.initialScheme, props.schemes),
   );
   const destMode = ref<BindleBatchDestMode>('none');
   const batchId = ref<string>(batches.value[0]?.id || '');
@@ -684,23 +680,14 @@ export function useBindleBatchImport(
     void importSelected();
   }
 
-  function markClosed(): void {
-    closed.value = true;
-    inspectToken += 1;
-  }
-
-  function startInitialInspect(): void {
+  onMounted(() => {
     void refreshLookups();
     void inspectRows(rows);
-  }
+  });
 
-  props.onRegisterActions({
-    isBusy: () => isBusy.value,
-    addPaths,
-    handleCloseClick,
-    handleRunClick,
-    markClosed,
-    startInitialInspect,
+  onBeforeUnmount(() => {
+    closed.value = true;
+    inspectToken += 1;
   });
 
   return {
@@ -738,5 +725,8 @@ export function useBindleBatchImport(
     onDrop,
     onNewBatchInput,
     onSchemeChange,
+    addPaths,
+    handleCloseClick,
+    handleRunClick,
   };
 }

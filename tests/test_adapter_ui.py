@@ -530,43 +530,18 @@ const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
 
 const calls = [];
 const toasts = [];
-let modalOpens = [];
+let setupNeedsSelection = true;
 
 const ctx = createTsSandbox({
+  crypto: require('node:crypto'),
   el: (tag, cls) => {
     const node = ctx.sandbox.document.createElement(tag);
     if (cls) node.className = cls;
     return node;
   },
-  mkBtn: (text, cls, onclick) => {
-    const b = ctx.sandbox.document.createElement('button');
-    b.type = 'button';
-    b.textContent = text;
-    if (cls) b.className = cls;
-    b.onclick = onclick;
-    return b;
-  },
-  $: (sel) => ctx.sandbox.document.querySelector(sel),
-  modal: (opts) => {
-    const mask = ctx.sandbox.document.createElement('div');
-    mask.className = 'modal-mask';
-    if (opts.body instanceof ctx.sandbox.Node) mask.append(opts.body);
-    const footer = ctx.sandbox.document.createElement('div');
-    for (const f of opts.footer || []) footer.append(f);
-    mask.append(footer);
-    ctx.sandbox.document.body.append(mask);
-    const handle = {
-      mask,
-      body: opts.body,
-      close() {
-        mask.remove();
-        opts.onClose?.();
-      },
-      requestClose() { handle.close(); },
-    };
-    modalOpens.push(handle);
-    return handle;
-  },
+  $: (sel, root = ctx.sandbox.document) => root.querySelector(sel),
+  esc: (v) => String(v ?? ''),
+  handleSecondaryLaunch: () => {},
   toast: (msg, kind) => toasts.push({ msg, kind }),
   refreshTitleOptions: async () => calls.push('refreshTitleOptions'),
   loadBatches: async () => calls.push('loadBatches'),
@@ -576,7 +551,16 @@ const ctx = createTsSandbox({
   TITLE_CLASS: {},
   TITLE_SHORT: {},
   Api: {
-    listSchemes: async () => [{ id: 's-bitfsae', name: 'BITFSAE', package_id: 'org.bitfsae.reimbursement', is_default: true, definition: { scheme: { titles: [], settings: {} }, effective_settings: {}, materials: [], outputs: [], rules: [], fields: [], manifest: { name: 'BITFSAE' } } }],
+    adapterSetupState: async () => ({ needs_selection: setupNeedsSelection }),
+    completeAdapterSetup: async (id) => {
+      setupNeedsSelection = false;
+      calls.push(['completeAdapterSetup', id]);
+    },
+    listSchemes: async () => [
+      { id: 'other', name: '其他', package_id: 'org.other', is_default: false, definition: { scheme: { titles: [], settings: {} }, effective_settings: {}, materials: [], outputs: [], rules: [], fields: [], manifest: { name: '其他', description: 'x' } } },
+      { id: 'gen', name: '通用方案', package_id: 'org.tidoc.generic', is_default: false, definition: { scheme: { titles: [], settings: {} }, effective_settings: {}, materials: [], outputs: [], rules: [], fields: [], manifest: { name: '通用方案', description: 'generic' } } },
+      { id: 'bit', name: 'BITFSAE 车队', package_id: 'org.bitfsae.reimbursement', is_default: true, definition: { scheme: { titles: [], settings: {} }, effective_settings: {}, materials: [], outputs: [], rules: [], fields: [], manifest: { name: 'BITFSAE 车队', description: 'bitfsae' } } },
+    ],
     materialRequirements: async () => ({}),
     paymentAiSettings: async () => ({ enabled: false, available: false }),
     restoreDefaultBitfsaeScheme: async () => {
@@ -589,30 +573,30 @@ const ctx = createTsSandbox({
   },
 });
 
-const mountMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'mount.ts'));
-const SetupChoiceDialog = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/SetupChoiceDialog.vue')).default;
+const modalRoot = ctx.sandbox.document.getElementById('modalRoot');
+ctx.sandbox.Element.prototype.scrollIntoView = () => {};
+const modalMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'workspace/modal.ts'));
+ctx.sandbox.modal = modalMod.modal;
+ctx.sandbox.mkBtn = modalMod.mkBtn;
+ctx.sandbox.openOnce = modalMod.openOnce;
+ctx.sandbox.confirmDialog = modalMod.confirmDialog;
+
 ctx.loadTsFile(path.join(FRONTEND_SRC, 'adapter-ui.ts'));
 const A = ctx.run('AdapterUI');
 
 (async () => {
-  // 1. SetupChoiceDialog order: org.bitfsae.reimbursement first, org.tidoc.generic second
-  const setupHost = ctx.sandbox.document.createElement('div');
-  const chosenIds = [];
-  mountMod.mountVue(setupHost, SetupChoiceDialog, {
-    schemes: [
-      { id: 'other', name: '其他', package_id: 'org.other', definition: { manifest: { description: 'x' } } },
-      { id: 'gen', name: '通用方案', package_id: 'org.tidoc.generic', definition: { manifest: { description: 'generic' } } },
-      { id: 'bit', name: 'BITFSAE 车队', package_id: 'org.bitfsae.reimbursement', definition: { manifest: { description: 'bitfsae' } } },
-    ],
-    onChoose: (id) => chosenIds.push(id),
-    onImport: () => {},
-  });
-  const choiceTexts = [...setupHost.querySelectorAll('.adapter-choice b')].map((b) => b.textContent);
-  setupHost.querySelector('.adapter-choice').click();
+  // 1. A.setup() opens real modal with SetupChoiceDialog: org.bitfsae.reimbursement first, org.tidoc.generic second
+  const setupPromise = A.setup();
+  await new Promise((r) => setTimeout(r, 10));
+  const setupMask = modalRoot.querySelector('.modal-mask');
+  const choiceTexts = [...setupMask.querySelectorAll('.adapter-choice b')].map((b) => b.textContent);
+  const setupWrapperCount = setupMask.querySelector('.modal-body').children.length;
+  setupMask.querySelector('.adapter-choice').click();
+  await setupPromise;
 
   // 2. maybePromptBitfsaeRecovery: should_prompt=false does nothing
   await A.maybePromptBitfsaeRecovery({ should_prompt: false });
-  const opensWhenFalse = modalOpens.length;
+  const opensWhenFalse = modalRoot.querySelectorAll('.modal-mask').length;
 
   // 3. maybePromptBitfsaeRecovery: confirm restores scheme & refreshes
   await A.maybePromptBitfsaeRecovery({
@@ -623,24 +607,27 @@ const A = ctx.run('AdapterUI');
     active_entry_count: 2,
     active_batch_count: 1,
   });
-  const buttons1 = [...modalOpens[0].mask.querySelectorAll('button')];
+  const mask1 = modalRoot.querySelector('.modal-mask');
+  const recoveryHasNoExtraWrapper = mask1.querySelector('.modal-body > #bitfsaeRecoveryOptOut, .modal-body > label.hub-inline-check') !== null;
+  const buttons1 = [...mask1.querySelectorAll('.modal-foot button')];
   buttons1.find((b) => b.textContent === '回到 BITFSAE 方案').click();
   await new Promise((r) => setTimeout(r, 20));
 
-  // 4. maybePromptBitfsaeRecovery: skip with opt-out calls dismiss(true)
-  modalOpens = [];
+  // 4. maybePromptBitfsaeRecovery: close button with opt-out calls dismiss(true) via onClose before unmount
   await A.maybePromptBitfsaeRecovery({ should_prompt: true, is_default_bitfsae: true });
-  const optOutBox = modalOpens[0].mask.querySelector('#bitfsaeRecoveryOptOut');
+  const mask2 = modalRoot.querySelector('.modal-mask');
+  const optOutBox = mask2.querySelector('#bitfsaeRecoveryOptOut');
   optOutBox.checked = true;
   optOutBox.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
-  const buttons2 = [...modalOpens[0].mask.querySelectorAll('button')];
-  buttons2.find((b) => b.textContent === '暂不切换').click();
+  mask2.querySelector('.modal-close').click();
   await new Promise((r) => setTimeout(r, 20));
 
   console.log(JSON.stringify({
     choiceTexts,
-    chosenIds,
+    setupWrapperCount,
     opensWhenFalse,
+    recoveryHasNoExtraWrapper,
+    remainingModals: modalRoot.querySelectorAll('.modal-mask').length,
     calls,
     toasts,
   }));
@@ -648,8 +635,11 @@ const A = ctx.run('AdapterUI');
 """
     out = json.loads(run_node_script(script).stdout)
     assert out['choiceTexts'] == ['BITFSAE 车队', '通用方案']
-    assert out['chosenIds'] == ['bit']
+    assert out['setupWrapperCount'] == 4  # p.hint + 2 .adapter-choice + ghost import button directly in .modal-body
+    assert ['completeAdapterSetup', 'bit'] in out['calls']
     assert out['opensWhenFalse'] == 0
+    assert out['recoveryHasNoExtraWrapper'] is True
+    assert out['remainingModals'] == 0
     assert 'restoreDefaultBitfsaeScheme' in out['calls']
     assert 'refreshTitleOptions' in out['calls']
     assert 'loadBatches' in out['calls']
@@ -951,7 +941,6 @@ const logic = ctx.loadSubModule(path.join(FRONTEND_SRC, 'adapter/logic.ts'));
     initialPeople: [],
     component: { available: true, ipc_versions: [2], renderers: ['docx', 'pdf_bundle'], pdf_features: [] },
     liveSchemes: new Map([['s1', scheme]]),
-    hostEl: printHost,
     getModal: () => ({ mask: printHost, body: printHost, close() {} }),
     onSyncFooter: (s) => footerStates.push(s),
     onOpenPayees: () => {},
@@ -1205,7 +1194,6 @@ async function pickOption(host, triggerOrFieldSelector, optionText) {
     initialPeople: [{ id: 'p1', name: '张三', account_number: '622200001234' }],
     component: { available: true, ipc_versions: [2], renderers: ['docx', 'pdf_bundle'], pdf_features: ['page_layout'] },
     liveSchemes: new Map([['s1', s1]]),
-    hostEl: printHost,
     getModal: () => ({ mask: printHost, body: printHost, close() {} }),
     onSyncFooter: () => {},
     onOpenPayees: () => {},
@@ -1343,3 +1331,313 @@ async function pickOption(host, triggerOrFieldSelector, optionText) {
     assert ['setSchemePayee', 's1', 'p1'] in out['calls']
     assert ['setPayeeMapping', 's1', 'c1', 'p1'] in out['calls']
     assert ['setBatchPayee', 'b1', 's1', 'p1'] in out['calls']
+
+
+def test_adapter_modal_flows_use_modal_body_component_without_wrappers():
+    import json
+
+    adapter_dir = FRONTEND_SRC / 'adapter'
+    for name in ('entryFlows.ts', 'exportFlows.ts', 'schemeFlows.ts', 'schemeState.ts'):
+        assert 'mountVue' not in (adapter_dir / name).read_text('utf-8'), name
+
+    script = r"""
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const calls = [];
+const makeScheme = (id, name) => ({
+  id,
+  name,
+  package_id: 'org.test',
+  package_version: '1.0.0',
+  revision_id: 'r1',
+  is_default: id === 's1',
+  default_payee_id: '',
+  profile_payee_mappings: {},
+  settings_baseline: { 'print.numbering': true },
+  requirements: { payment_screenshot: false },
+  requirements_baseline: { payment_screenshot: false },
+  definition: {
+    manifest: { name, description: '说明' },
+    scheme: {
+      titles: [{ id: 't1', name: '大学', short_name: '大学' }],
+      settings: { 'print.numbering': { editable: true } },
+      default_outputs: ['doc1'],
+    },
+    effective_settings: { 'print.numbering': true },
+    materials: [{ id: 'invoice', label: '发票', min_count: 1 }],
+    outputs: [
+      { id: 'doc1', label: '报销单', type: 'docx', payee_mode: 'single', default_selected: true },
+      { id: 'pdf1', label: '材料 PDF', type: 'pdf_bundle', payee_mode: 'none' },
+    ],
+    rules: [],
+    fields: [
+      { id: 'reason', label: '事由', type: 'text', scope: 'entry' },
+      { id: 'bnote', label: '批次备注', type: 'text', scope: 'batch' },
+    ],
+  },
+  settings_descriptions: { 'print.numbering': { type: 'boolean', value: true, default: true } },
+  settings_catalog: { 'print.numbering': { type: 'boolean', default: true, scopes: ['batch'] } },
+});
+
+const s1 = makeScheme('s1', '方案一');
+let payeesList = [{ id: 'p1', name: '张三', account_number: '622200001234' }];
+
+const ctx = createTsSandbox({
+  crypto: require('node:crypto'),
+  el: (tag, cls) => {
+    const node = ctx.sandbox.document.createElement(tag);
+    if (cls) node.className = cls;
+    return node;
+  },
+  $: (sel, root = ctx.sandbox.document) => root.querySelector(sel),
+  esc: (v) => String(v ?? ''),
+  handleSecondaryLaunch: () => {},
+  refreshEntries: async () => calls.push('refreshEntries'),
+  refreshTitleOptions: async () => calls.push('refreshTitleOptions'),
+  renderEntries: () => calls.push('renderEntries'),
+  loadBatches: async () => {},
+  toast: (msg, kind) => calls.push(['toast', msg, kind]),
+  taskProgress: () => ({ update() {}, fraction() {}, cancelable() {}, close() {} }),
+  profileState: {},
+  preferenceState: {},
+  TITLE_CLASS: {},
+  TITLE_SHORT: {},
+  MULTI_CLAIMANT_KEY: 'multi',
+  Api: {
+    listSchemes: async () => [s1],
+    materialRequirements: async () => ({}),
+    paymentAiSettings: async () => ({ enabled: false, available: false }),
+    schemeDetails: async () => s1,
+    getFormDescription: async (scope, ownerId) => ({
+      scheme_id: 's1',
+      version: 1,
+      revision_id: 'r1',
+      fields: [{ id: 'reason', label: '事由', type: 'text', scope }],
+      values: { reason: '初始' },
+    }),
+    saveExtensionValues: async (scope, ownerId, values) => calls.push(['saveExtensionValues', scope, ownerId, values]),
+    batchSaveExtensionValues: async (ids, fieldId, value) => calls.push(['batchSaveExtensionValues', ids, fieldId, value]),
+    listPayees: async () => payeesList,
+    listProfiles: async () => [{ id: 'c1', name: '李四' }],
+    savePayee: async (id, values) => {
+      calls.push(['savePayee', id, values.name]);
+      payeesList = [...payeesList, { id: 'p2', name: values.name, account_number: '' }];
+      return { id: 'p2', ...values };
+    },
+    getEntry: async (id) => ({
+      id,
+      invoice_no: '001',
+      scheme_id: 's1',
+      scheme_revision_id: 'r1',
+      batches: [{ id: 'b1', name: '批次一' }],
+      adapter: { scheme_name: '方案一', definition: s1.definition },
+      material_roles: [],
+      attachments: [],
+    }),
+    getBatch: async (id) => ({ id, name: '批次一', entry_ids: ['e1'], default_scheme_id: 's1', default_revision_id: 'r1', payee_mappings: {}, output_settings: {} }),
+    previewRebind: async (ids, schemeId) => {
+      calls.push(['previewRebind', ids, schemeId]);
+      return { preview_id: 'reb-1', ok: true, diagnostics: [], entries: [] };
+    },
+    applyRebind: async (previewId, opId) => calls.push(['applyRebind', previewId, Boolean(opId), modalRoot.querySelector('.modal-body[aria-busy="true"]') !== null]),
+    adapterOperationStatus: async () => null,
+    cancelAdapterOperation: async () => {},
+    printComponentStatus: async () => ({ available: true, ipc_versions: [2], renderers: ['docx'], pdf_features: [] }),
+    previewExport: async (ids, outputs) => {
+      calls.push(['previewExport', ids, outputs]);
+      return { plan_id: 'exp-1', ok: true, diagnostics: [], groups: [] };
+    },
+    cancelExport: async () => {},
+    runExport: async () => ({ status: 'completed', job_id: 'job-1' }),
+    getExportProgress: async () => null,
+    listExportJobs: async () => [{ id: 'job-1', status: 'completed', created_at: '2026-12-18T10:00:00', files: [], diagnostics: [] }],
+    updateScheme: async (id, rev, payload) => {
+      calls.push(['updateScheme', id, rev, payload]);
+      return { current_revision_id: 'r2' };
+    },
+    copyScheme: async (id, name) => {
+      calls.push(['copyScheme', id, name]);
+      return { id: 's2', name };
+    },
+    exportAdapter: async (id, values) => {
+      calls.push(['exportAdapter', id, values]);
+      return { path: '/tmp/out.zip' };
+    },
+    openPath: async (p) => calls.push(['openPath', p]),
+    schemeRevisionHistory: async () => [{ revision_id: 'r1', created_at: '2026-12-18T09:00:00' }, { revision_id: 'r0', created_at: '2026-12-17T09:00:00' }],
+    rollbackScheme: async (id, targetRev) => calls.push(['rollbackScheme', id, targetRev]),
+    inspectAdapter: async () => ({
+      preview_id: 'imp-1',
+      manifest: { name: '新包', package_id: 'org.test', package_version: '2.0.0' },
+      diagnostics: [],
+      conflicts: {},
+    }),
+    installAdapter: async (previewId, options) => {
+      calls.push(['installAdapter', previewId, options]);
+      return { id: 's3' };
+    },
+  },
+});
+
+const modalRoot = ctx.sandbox.document.getElementById('modalRoot');
+ctx.sandbox.Element.prototype.scrollIntoView = () => {};
+const modalMod = ctx.loadSubModule(path.join(FRONTEND_SRC, 'workspace/modal.ts'));
+ctx.sandbox.modal = modalMod.modal;
+ctx.sandbox.mkBtn = modalMod.mkBtn;
+ctx.sandbox.openOnce = modalMod.openOnce;
+ctx.sandbox.confirmDialog = modalMod.confirmDialog;
+
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'adapter-ui.ts'));
+const A = ctx.run('AdapterUI');
+
+const flush = async () => {
+  await new Promise((r) => setTimeout(r, 15));
+  await ctx.sandbox.Vue.nextTick();
+};
+const topMask = () => [...modalRoot.querySelectorAll('.modal-mask')].pop();
+const clickFoot = (mask, label) => {
+  const btn = [...mask.querySelectorAll('.modal-foot button')].find((b) => b.textContent.includes(label));
+  if (!btn) throw new Error(`Missing footer button: ${label}`);
+  btn.click();
+};
+
+(async () => {
+  // 1. editFields: no extra wrapper, saves edited value
+  await A.editFields('entry', 'e1');
+  const efMask = topMask();
+  const efHasDirectForm = efMask.querySelector('.modal-body > .schema-form') !== null;
+  const efInput = efMask.querySelector('input');
+  efInput.value = '出差报销';
+  efInput.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  clickFoot(efMask, '保存');
+  await flush();
+
+  // 2. payees + editPayee: .payees-dialog preserved, footer creates payee and reloads PayeesDialog
+  const payeesPromise = A.payees('s1');
+  await flush();
+  const payeesMask = topMask();
+  const payeesHasShell = payeesMask.querySelector('.modal-body > .settings-shell.payees-dialog') !== null;
+  clickFoot(payeesMask, '新建收款对象');
+  await flush();
+  const peMask = topMask();
+  const peInput = peMask.querySelector('input');
+  peInput.value = '王五';
+  peInput.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  clickFoot(peMask, '保存');
+  await flush();
+  const payeesReloadedCount = payeesMask.querySelectorAll('.settings-row .btn').length;
+  clickFoot(payeesMask, '完成');
+  await payeesPromise;
+
+  // 3. rebind + operation: preview & apply via getBodyComponent
+  await A.rebind(['e1']);
+  await flush();
+  const rebMask = topMask();
+  clickFoot(rebMask, '预览变化');
+  await flush();
+  clickFoot(rebMask, '应用到这些条目');
+  await flush();
+
+  // 4. batchFill + batchFields
+  await A.batchFill(['e1']);
+  const bfMask = topMask();
+  const bfInput = bfMask.querySelector('[data-batch-control] input');
+  bfInput.value = '批量值';
+  bfInput.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  clickFoot(bfMask, '保存到所选条目');
+  await flush();
+
+  await A.batchFields('b1');
+  clickFoot(topMask(), '完成');
+  await flush();
+
+  // 5. print -> jobs: .export-dialog preserved, footer runs export and opens ExportJobsDialog
+  const printPromise = A.print(['e1']);
+  await flush();
+  const printMask = topMask();
+  const printHasShell = printMask.querySelector('.modal-body > .settings-shell.export-dialog') !== null;
+  clickFoot(printMask, '生成');
+  await flush();
+  const jobsMask = topMask();
+  const jobsHasShell = jobsMask.querySelector('.modal-body > .settings-shell') !== null;
+  clickFoot(jobsMask, '完成');
+  await printPromise;
+
+  // 6. openSettings + copy + export + history + importPackage
+  const settingsPromise = A.openSettings();
+  await flush();
+  const setMask = topMask();
+  const schemeHasSingleShell = setMask.querySelector('.modal-body > .settings-shell.scheme-page') !== null;
+  const sw = setMask.querySelector('input[role="switch"]');
+  sw.checked = false;
+  sw.dispatchEvent(new ctx.sandbox.Event('change', { bubbles: true }));
+  await ctx.sandbox.Vue.nextTick();
+  clickFoot(setMask, '保存');
+  await flush();
+
+  const schemeBtns = [...setMask.querySelectorAll('.scheme-actions button')];
+  schemeBtns.find((b) => b.textContent.trim() === '复制方案').click();
+  await flush();
+  const copyMask = topMask();
+  copyMask.querySelector('[data-copy-name]').value = '复制测试';
+  copyMask.querySelector('[data-copy-name]').dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  clickFoot(copyMask, '复制');
+  await flush();
+
+  schemeBtns.find((b) => b.textContent.trim() === '导出方案').click();
+  await flush();
+  clickFoot(topMask(), '导出');
+  await flush();
+
+  schemeBtns.find((b) => b.textContent.trim() === '历史版本').click();
+  await flush();
+  const histMask = topMask();
+  const histHasShell = histMask.querySelector('.modal-body > .settings-shell') !== null;
+  histMask.querySelector('.settings-block button').click();
+  await flush();
+  const confirmMask = topMask();
+  clickFoot(confirmMask, '回到此版本');
+  await flush();
+
+  clickFoot(setMask, '关闭');
+  await settingsPromise;
+
+  const impPromise = A.importPackage('/tmp/test.zip');
+  await flush();
+  clickFoot(topMask(), '安装方案');
+  await impPromise;
+
+  console.log(JSON.stringify({
+    efHasDirectForm,
+    payeesHasShell,
+    payeesReloadedCount,
+    printHasShell,
+    jobsHasShell,
+    schemeHasSingleShell,
+    histHasShell,
+    remainingModals: modalRoot.querySelectorAll('.modal-mask').length,
+    calls,
+  }));
+})().catch((e) => { console.error(e); process.exitCode = 1; });
+"""
+    out = json.loads(run_node_script(script).stdout)
+    assert out['efHasDirectForm'] is True
+    assert out['payeesHasShell'] is True
+    assert out['payeesReloadedCount'] == 4  # 2 payees * (编辑 + 删除)
+    assert out['printHasShell'] is True
+    assert out['jobsHasShell'] is True
+    assert out['schemeHasSingleShell'] is True
+    assert out['histHasShell'] is True
+    assert out['remainingModals'] == 0
+    assert ['saveExtensionValues', 'entry', 'e1', {'reason': '出差报销'}] in out['calls']
+    assert ['savePayee', None, '王五'] in out['calls']
+    assert ['previewRebind', ['e1'], 's1'] in out['calls']
+    assert ['applyRebind', 'reb-1', True, True] in out['calls']
+    assert ['batchSaveExtensionValues', ['e1'], 'reason', '批量值'] in out['calls']
+    assert ['previewExport', ['e1'], ['doc1']] in out['calls']
+    assert ['updateScheme', 's1', 'r1', {'settings': {'print.numbering': False}, 'clear': []}] in out['calls']
+    assert ['copyScheme', 's1', '复制测试'] in out['calls']
+    assert ['exportAdapter', 's1', {'package_id': 'org.test', 'name': '方案一', 'author': '', 'description': '说明'}] in out['calls']
+    assert ['rollbackScheme', 's1', 'r0'] in out['calls']
+    assert ['installAdapter', 'imp-1', {'mode': 'install', 'scheme_id': 's1', 'resolutions': {}}] in out['calls']

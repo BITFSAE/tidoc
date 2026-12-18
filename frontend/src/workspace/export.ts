@@ -6,13 +6,11 @@ import ExportResultDialog from '../transfer/ExportResultDialog.vue';
 import ExportSummaryDialog from '../transfer/ExportSummaryDialog.vue';
 import {
   asTransferErrorMessage,
-  mountTransferModal,
   withModalSubmitting,
 } from '../transfer/helpers';
 import type {
   BindleTransferField,
   BindleTransferPreview,
-  ExportDialogSelection,
   ExportFormatId,
   ExportOutputItem,
   ExportPendingHandle,
@@ -21,7 +19,7 @@ import type {
 } from '../transfer/types';
 import { entryState, profileState, selectionState } from './state';
 import { toast, taskProgress, exportDefaultName } from './common';
-import { openOnce, mkBtn, type ModalMaskElement } from './modal';
+import { modal, openOnce, mkBtn, type ModalApi, type ModalMaskElement } from './modal';
 
 export type {
   BindleTransferField,
@@ -58,12 +56,12 @@ export async function exportSummary(ids?: string[] | null): Promise<void> {
   if (!list.length) { toast('没有可汇总的条目', 'err'); return; }
   try {
     const summary = (await Api.buildSummary(list)) as SummaryResponse;
-    mountTransferModal({
+    const dialog = modal({
       title: '汇总信息',
       wide: true,
-      component: ExportSummaryDialog,
-      props: { summary },
-      footer: (getModal) => [mkBtn('关闭', 'ghost', () => getModal().close())],
+      bodyComponent: ExportSummaryDialog,
+      bodyProps: { summary },
+      footer: [mkBtn('关闭', 'ghost', () => dialog.close())],
     });
   } catch (e) {
     toast(asTransferErrorMessage(e), 'err');
@@ -90,77 +88,75 @@ export async function buildExportDialog(ids: string[], pending: ExportPendingHan
   if (!pending.mask.isConnected) return;
   const defaultName = exportDefaultName(ids);
   const submitState = { submitting: false };
+  let dialog!: ModalApi;
   let submitBtn: HTMLButtonElement | null = null;
 
-  const { instance, body } = mountTransferModal<{
-    getSelection: () => ExportDialogSelection;
-    markSucceeded: (formatIds: ExportFormatId[]) => void;
-    focusFileName: (formatId: ExportFormatId) => void;
-  }>({
+  submitBtn = mkBtn('开始导出', 'primary', () => (
+    withModalSubmitting(submitState, submitBtn, dialog.body, async () => {
+      const instance = dialog.getBodyComponent<InstanceType<typeof ExportDialog>>();
+      if (!instance) return;
+      const selection = instance.getSelection();
+      if (!selection.chosenFormats.length) {
+        toast('请选择至少一种导出内容', 'err');
+        return;
+      }
+      for (const item of selection.chosenFormats) {
+        if (!item.fileName) {
+          toast('请填写文件名', 'err');
+          instance.focusFileName(item.id);
+          return;
+        }
+      }
+      dialog.body.inert = true;
+      const progress = taskProgress(`正在准备 ${ids.length} 个条目的报账数据…`);
+      const outputs: ExportOutputItem[] = [];
+      try {
+        for (const item of selection.chosenFormats) {
+          const runner = EXPORT_RUNNERS[item.id];
+          progress.update(runner.progressText);
+          outputs.push(await runner.run(ids, item.fileName, selection.askFields));
+        }
+        dialog.close();
+        showExportResult(outputs);
+        toast(`已导出 ${outputs.length} 个文件`, 'ok');
+      } catch (e) {
+        // A later output can fail (including a name conflict); keep completed files accessible.
+        instance.markSucceeded(
+          selection.chosenFormats.slice(0, outputs.length).map((item) => item.id),
+        );
+        if (outputs.length) showExportResult(outputs);
+        toast(asTransferErrorMessage(e), 'err');
+      } finally {
+        progress.close();
+      }
+    })
+  )) as HTMLButtonElement;
+
+  dialog = modal({
     title: '导出',
     key: 'export',
     replace: pending.mask as ModalMaskElement,
     guard: () => !submitState.submitting,
     wide: true,
-    component: ExportDialog,
-    props: {
+    bodyComponent: ExportDialog,
+    bodyProps: {
       entryCount: ids.length,
       defaultName,
       askFields: transferPreview.ask_fields || [],
     },
-    footer: (getModal) => {
-      submitBtn = mkBtn('开始导出', 'primary', () => (
-        withModalSubmitting(submitState, submitBtn, body, async () => {
-          const selection = instance.getSelection();
-          if (!selection.chosenFormats.length) {
-            toast('请选择至少一种导出内容', 'err');
-            return;
-          }
-          for (const item of selection.chosenFormats) {
-            if (!item.fileName) {
-              toast('请填写文件名', 'err');
-              instance.focusFileName(item.id);
-              return;
-            }
-          }
-          body.inert = true;
-          const progress = taskProgress(`正在准备 ${ids.length} 个条目的报账数据…`);
-          const outputs: ExportOutputItem[] = [];
-          try {
-            for (const item of selection.chosenFormats) {
-              const runner = EXPORT_RUNNERS[item.id];
-              progress.update(runner.progressText);
-              outputs.push(await runner.run(ids, item.fileName, selection.askFields));
-            }
-            getModal().close();
-            showExportResult(outputs);
-            toast(`已导出 ${outputs.length} 个文件`, 'ok');
-          } catch (e) {
-            // A later output can fail (including a name conflict); keep completed files accessible.
-            instance.markSucceeded(
-              selection.chosenFormats.slice(0, outputs.length).map((item) => item.id),
-            );
-            if (outputs.length) showExportResult(outputs);
-            toast(asTransferErrorMessage(e), 'err');
-          } finally {
-            progress.close();
-          }
-        })
-      )) as HTMLButtonElement;
-      return [
-        mkBtn('取消', 'ghost', () => { if (!submitState.submitting) getModal().close(); }),
-        submitBtn,
-      ];
-    },
+    footer: [
+      mkBtn('取消', 'ghost', () => { if (!submitState.submitting) dialog.close(); }),
+      submitBtn,
+    ],
   });
 }
 
 export function showExportResult(outputs: ExportOutputItem[]): void {
-  mountTransferModal({
+  const dialog = modal({
     title: '导出完成',
-    component: ExportResultDialog,
-    props: { outputs },
-    footer: (getModal) => [mkBtn('关闭', 'ghost', () => getModal().close())],
+    bodyComponent: ExportResultDialog,
+    bodyProps: { outputs },
+    footer: [mkBtn('关闭', 'ghost', () => dialog.close())],
   });
 }
 

@@ -4,7 +4,6 @@ import BatchImportPreviewDialog from '../transfer/BatchImportPreviewDialog.vue';
 import {
   asTransferErrorMessage,
   batchGroupSummary,
-  mountTransferModal,
   NEW_IMPORT_BATCH,
   withModalSubmitting,
 } from '../transfer/helpers';
@@ -22,7 +21,7 @@ import { batchState, profileState } from './state';
 import { toast, taskProgress } from './common';
 import { actualBatchId, refreshEntries } from './filters';
 import { isBatchReimbursed } from './entries';
-import { mkBtn } from './modal';
+import { modal, mkBtn, type ModalApi } from './modal';
 import { openProfileManager } from './profiles';
 import { openEntryDetail } from './detail';
 import {
@@ -46,10 +45,11 @@ export async function openBatchImport(): Promise<void> {
     openProfileManager(true);
     return;
   }
-  const { modal: dialog } = mountTransferModal({
+  let dialog!: ModalApi;
+  dialog = modal({
     title: '批量导入',
-    component: BatchImportChoiceDialog,
-    props: {
+    bodyComponent: BatchImportChoiceDialog,
+    bodyProps: {
       onChooseFolder: () => {
         dialog.close();
         void openBatchImportFromFolder();
@@ -59,7 +59,7 @@ export async function openBatchImport(): Promise<void> {
         void openBatchImportFromFiles();
       },
     },
-    footer: (getModal) => [mkBtn('取消', 'ghost', () => getModal().close())],
+    footer: [mkBtn('取消', 'ghost', () => dialog.close())],
   });
 }
 
@@ -144,6 +144,7 @@ export function openBatchImportPreview(
   let resolvedBatchId = '';
   let resolvedBatchName = '';
   const submitState = { submitting: false };
+  let dialog!: ModalApi;
   let primaryBtn: HTMLButtonElement | null = null;
 
   const assignCreatedEntriesToBatch = async (
@@ -193,16 +194,65 @@ export function openBatchImportPreview(
     }
   };
 
-  const { modal: dialog, instance, body } = mountTransferModal<{
-    getFormState: () => BatchPreviewFormState;
-    focusNewBatchName: () => void;
-    applySubmitResult: (response: BatchCreateResponse, submittedKeys: Set<string>) => void;
-  }>({
+  primaryBtn = mkBtn('创建选中条目', 'primary', () => {
+    void withModalSubmitting(submitState, primaryBtn, dialog.body, async () => {
+      const instance = dialog.getBodyComponent<InstanceType<typeof BatchImportPreviewDialog>>();
+      if (!instance) return;
+      const form = instance.getFormState();
+      if (form.batchId === NEW_IMPORT_BATCH && !form.newBatchName.trim()) {
+        toast('请填写新批次名称', 'err');
+        instance.focusNewBatchName();
+        return;
+      }
+      const payload = form.groups
+        .filter((g) => g.selected && !g.created)
+        .map((g) => ({ key: g.key, label: g.label, files: g.files.map((f) => ({ path: f.path, type: f.type })) }));
+      dialog.body.inert = true;
+      if (!payload.length) {
+        if (!createdEntries.length) { toast('没有可创建的分组', 'err'); return; }
+        const progress = taskProgress('正在完成已创建条目的材料处理…');
+        try { await finishCreatedEntries(form, progress); }
+        catch (e) { toast(asTransferErrorMessage(e), 'err'); }
+        finally { progress.close(); }
+        return;
+      }
+      const progress = taskProgress(`正在创建 ${payload.length} 个报账条目…`);
+      try {
+        const r = (await Api.batchCreateEntries(
+          form.profileId,
+          payload,
+          '',
+          form.schemeId,
+          form.batchId === NEW_IMPORT_BATCH ? null : form.batchId || null,
+        )) as BatchCreateResponse;
+        createdEntries.push(...(r.created_entries || []));
+        instance.applySubmitResult(r, new Set(payload.map((item) => item.key)));
+        await refreshEntries();
+        if (r.failed && r.failed.length) {
+          if (createdEntries.length && primaryBtn) {
+            primaryBtn.textContent = '完成已创建条目';
+          }
+          const detail = r.failed.length === 1
+            ? `${r.created ? `已创建 ${r.created} 条；` : ''}未创建：${r.failed[0].error}`
+            : `有 ${r.failed.length} 组未创建，请查看标红原因`;
+          toast(detail, 'err');
+          return;
+        }
+        await finishCreatedEntries(form, progress);
+      } catch (e) {
+        toast(asTransferErrorMessage(e), 'err');
+      } finally {
+        progress.close();
+      }
+    });
+  }) as HTMLButtonElement;
+
+  dialog = modal({
     title: '确认导入',
     wide: true,
     guard: () => !submitState.submitting,
-    component: BatchImportPreviewDialog,
-    props: {
+    bodyComponent: BatchImportPreviewDialog,
+    bodyProps: {
       scan,
       initialGroups,
       ungrouped,
@@ -216,71 +266,16 @@ export function openBatchImportPreview(
       onOpenExisting: (entryId: string) => {
         openEntryDetail(entryId).catch((e) => toast(asTransferErrorMessage(e), 'err'));
       },
-      onRetryQrPreview: (retryScan: BatchScanResult, label: string, paths: string[]) => {
-        openBatchImportPreview(retryScan, label, { cleanupPaths: paths });
-      },
     },
     onClose: () => cleanupDroppedPaths(cleanupOnClose()),
-    footer: (getModal) => {
-      primaryBtn = mkBtn('创建选中条目', 'primary', () => {
-        void withModalSubmitting(submitState, primaryBtn, body, async () => {
-          const form = instance.getFormState();
-          if (form.batchId === NEW_IMPORT_BATCH && !form.newBatchName.trim()) {
-            toast('请填写新批次名称', 'err');
-            instance.focusNewBatchName();
-            return;
-          }
-          const payload = form.groups
-            .filter((g) => g.selected && !g.created)
-            .map((g) => ({ key: g.key, label: g.label, files: g.files.map((f) => ({ path: f.path, type: f.type })) }));
-          body.inert = true;
-          if (!payload.length) {
-            if (!createdEntries.length) { toast('没有可创建的分组', 'err'); return; }
-            const progress = taskProgress('正在完成已创建条目的材料处理…');
-            try { await finishCreatedEntries(form, progress); }
-            catch (e) { toast(asTransferErrorMessage(e), 'err'); }
-            finally { progress.close(); }
-            return;
-          }
-          const progress = taskProgress(`正在创建 ${payload.length} 个报账条目…`);
-          try {
-            const r = (await Api.batchCreateEntries(
-              form.profileId,
-              payload,
-              '',
-              form.schemeId,
-              form.batchId === NEW_IMPORT_BATCH ? null : form.batchId || null,
-            )) as BatchCreateResponse;
-            createdEntries.push(...(r.created_entries || []));
-            instance.applySubmitResult(r, new Set(payload.map((item) => item.key)));
-            await refreshEntries();
-            if (r.failed && r.failed.length) {
-              if (createdEntries.length && primaryBtn) {
-                primaryBtn.textContent = '完成已创建条目';
-              }
-              const detail = r.failed.length === 1
-                ? `${r.created ? `已创建 ${r.created} 条；` : ''}未创建：${r.failed[0].error}`
-                : `有 ${r.failed.length} 组未创建，请查看标红原因`;
-              toast(detail, 'err');
-              return;
-            }
-            await finishCreatedEntries(form, progress);
-          } catch (e) {
-            toast(asTransferErrorMessage(e), 'err');
-          } finally {
-            progress.close();
-          }
-        });
-      }) as HTMLButtonElement;
-      return [
-        mkBtn('取消', 'ghost', async () => {
-          if (submitState.submitting) return;
-          cleanupOnClose = () => [];
-          await cleanupDroppedPaths(allPreviewPaths());
-          getModal().close();
-        }),
-        primaryBtn,
-      ];
-    },
+    footer: [
+      mkBtn('取消', 'ghost', async () => {
+        if (submitState.submitting) return;
+        cleanupOnClose = () => [];
+        await cleanupDroppedPaths(allPreviewPaths());
+        dialog.close();
+      }),
+      primaryBtn,
+    ],
   });
 }

@@ -112,10 +112,11 @@ defineExpose({ reload });
 </script>
 
 <template>
-  <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
-    {{ errorMsg }}
-  </div>
-  <p class="scheme-desc">只保存在本机，不会写入绑定包。</p>
+  <div class="settings-shell payees-dialog">
+    <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
+      {{ errorMsg }}
+    </div>
+    <p class="scheme-desc">只保存在本机，不会写入绑定包。</p>
 
   <section class="settings-block">
     <div class="settings-block-title">收款对象 · {{ people.length }} 位</div>
@@ -181,4 +182,5 @@ defineExpose({ reload });
       </div>
     </template>
   </section>
+  </div>
 </template>

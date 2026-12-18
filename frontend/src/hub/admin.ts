@@ -3,9 +3,11 @@ import { Api } from '../api';
 import {
   loadProfiles,
   mkBtn,
+  modal,
   refreshEntries,
   taskProgress,
   toast,
+  type ModalApi,
 } from '../app';
 import { profileState } from '../workspace/state';
 import HubDeleteUserModal from './HubDeleteUserModal.vue';
@@ -20,7 +22,6 @@ import {
   hubStore,
   isHubSessionCurrent,
   isModalAlive,
-  mountVueModal,
   setButtonBusy,
 } from './state';
 import {
@@ -32,27 +33,24 @@ import {
 import type {
   ApiError,
   HubUser,
-  ModalHandle,
 } from './types';
 
 export async function exportMemberAccounts(): Promise<void> {
   try {
     const result = await Api.hubExportMemberAccounts();
-    let dialog: ModalHandle;
-    ({ modalHandle: dialog } = mountVueModal(
-      HubExportAccountsModal,
-      {
+    let dialog: ModalApi;
+    dialog = modal({
+      title: '账号表格已导出',
+      bodyComponent: HubExportAccountsModal,
+      bodyProps: {
         count: Number(result.count),
         missingCodes: Number(result.missing_codes || 0),
       },
-      {
-        title: '账号表格已导出',
-        footer: [
-          mkBtn('关闭', 'ghost', () => dialog.close()),
-          mkBtn('打开表格', 'primary', () => void Api.openPath(result.path)),
-        ],
-      },
-    ));
+      footer: [
+        mkBtn('关闭', 'ghost', () => dialog.close()),
+        mkBtn('打开表格', 'primary', () => void Api.openPath(result.path)),
+      ],
+    });
   } catch (e) {
     toast((e as ApiError).message, 'err');
   }
@@ -68,12 +66,12 @@ export async function openMemberSetup(onDone?: () => void): Promise<void> {
       toast('请先在本机创建报账人', 'err');
       return;
     }
-    let dialog: ModalHandle;
+    let dialog: ModalApi;
     let busy = false;
-    let vmRef: { getChoices: () => Record<string, string> } | null = null;
     const save = mkBtn('确认分配账号与条目', 'primary', async () => {
-      if (!vmRef) return;
-      const choices = vmRef.getChoices();
+      const body = dialog.getBodyComponent<InstanceType<typeof HubMemberSetupModal>>();
+      if (!body) return;
+      const choices = body.getChoices();
       if (Object.values(choices).some((value) => !value)) {
         toast('请先处理同名账号或关联冲突', 'err');
         return;
@@ -88,18 +86,16 @@ export async function openMemberSetup(onDone?: () => void): Promise<void> {
         if (typeof loadProfiles === 'function') await loadProfiles();
         await refreshEntries();
         onDone?.();
-        let done: ModalHandle;
-        ({ modalHandle: done } = mountVueModal(
-          HubMemberSetupDoneModal,
-          { assignedCount: Number(result.assigned_count || 0) },
-          {
-            title: '报账人账号已分配',
-            footer: [
-              mkBtn('关闭', 'ghost', () => done.close()),
-              mkBtn('导出账号表格', 'primary', () => void exportMemberAccounts()),
-            ],
-          },
-        ));
+        let done: ModalApi;
+        done = modal({
+          title: '报账人账号已分配',
+          bodyComponent: HubMemberSetupDoneModal,
+          bodyProps: { assignedCount: Number(result.assigned_count || 0) },
+          footer: [
+            mkBtn('关闭', 'ghost', () => done.close()),
+            mkBtn('导出账号表格', 'primary', () => void exportMemberAccounts()),
+          ],
+        });
       } catch (e) {
         toast((e as ApiError).message, 'err');
       } finally {
@@ -108,16 +104,14 @@ export async function openMemberSetup(onDone?: () => void): Promise<void> {
         save.textContent = '确认分配账号与条目';
       }
     });
-    ({ modalHandle: dialog, vm: vmRef } = mountVueModal<{ getChoices: () => Record<string, string> }>(
-      HubMemberSetupModal,
-      { rows },
-      {
-        title: '初始化报账人账号',
-        wide: true,
-        guard: () => !busy,
-        footer: [mkBtn('取消', 'ghost', () => dialog.close()), save],
-      },
-    ));
+    dialog = modal({
+      title: '初始化报账人账号',
+      wide: true,
+      guard: () => !busy,
+      bodyComponent: HubMemberSetupModal,
+      bodyProps: { rows },
+      footer: [mkBtn('取消', 'ghost', () => dialog.close()), save],
+    });
   } catch (e) {
     progress.close();
     toast((e as ApiError).message, 'err');
@@ -137,12 +131,12 @@ export async function openRosterSync(onDone?: () => void): Promise<void> {
       return;
     }
     const localProfiles = preview.local_profiles || [];
-    let dialog: ModalHandle;
+    let dialog: ModalApi;
     let busy = false;
-    let vmRef: { getChoices: () => Record<string, string> } | null = null;
     const applyBtn = mkBtn('确认同步到本机', 'primary', async () => {
-      if (!vmRef) return;
-      const choices = vmRef.getChoices();
+      const body = dialog.getBodyComponent<InstanceType<typeof HubRosterSyncModal>>();
+      if (!body) return;
+      const choices = body.getChoices();
       if (Object.values(choices).some((v) => !v)) {
         toast('请先处理同名成员或关联冲突', 'err');
         return;
@@ -175,16 +169,14 @@ export async function openRosterSync(onDone?: () => void): Promise<void> {
         if (isModalAlive(dialog)) setButtonBusy(applyBtn, false);
       }
     });
-    ({ modalHandle: dialog, vm: vmRef } = mountVueModal<{ getChoices: () => Record<string, string> }>(
-      HubRosterSyncModal,
-      { rows, staleProfiles, localProfiles },
-      {
-        title: '同步团队成员到本机报账人',
-        wide: true,
-        guard: () => !busy,
-        footer: [mkBtn('取消', 'ghost', () => { if (!busy) dialog.close(); }), applyBtn],
-      },
-    ));
+    dialog = modal({
+      title: '同步团队成员到本机报账人',
+      wide: true,
+      guard: () => !busy,
+      bodyComponent: HubRosterSyncModal,
+      bodyProps: { rows, staleProfiles, localProfiles },
+      footer: [mkBtn('取消', 'ghost', () => { if (!busy) dialog.close(); }), applyBtn],
+    });
   } catch (e) {
     progress.close();
     toast((e as ApiError).message, 'err');
@@ -197,11 +189,11 @@ export function openEditUserDialog(
 ): void {
   const isSelf = user.id === hubStore.state.user_id;
   let busy = false;
-  let d: ModalHandle;
-  let vmRef: { getValues: () => { name: string; reviewer: string; role: string } } | null = null;
+  let d: ModalApi;
   const saveBtn = mkBtn('保存成员信息', 'primary', async () => {
-    if (busy || !vmRef) return;
-    const { name: nextName, reviewer: nextReviewer, role: nextRole } = vmRef.getValues();
+    const body = d.getBodyComponent<InstanceType<typeof HubEditUserModal>>();
+    if (busy || !body) return;
+    const { name: nextName, reviewer: nextReviewer, role: nextRole } = body.getValues();
     if (!nextName) {
       toast('姓名不能为空', 'err');
       return;
@@ -230,18 +222,14 @@ export function openEditUserDialog(
       if (isModalAlive(d)) setButtonBusy(saveBtn, false);
     }
   });
-  ({ modalHandle: d, vm: vmRef } = mountVueModal<{
-    getValues: () => { name: string; reviewer: string; role: string };
-  }>(
-    HubEditUserModal,
-    { user, currentUserId: hubStore.state.user_id },
-    {
-      title: `编辑成员 · ${user.name}`,
-      compact: true,
-      guard: () => !busy,
-      footer: [mkBtn('取消', 'ghost', () => { if (!busy) d.close(); }), saveBtn],
-    },
-  ));
+  d = modal({
+    title: `编辑成员 · ${user.name}`,
+    compact: true,
+    guard: () => !busy,
+    bodyComponent: HubEditUserModal,
+    bodyProps: { user, currentUserId: hubStore.state.user_id },
+    footer: [mkBtn('取消', 'ghost', () => { if (!busy) d.close(); }), saveBtn],
+  });
 }
 
 export function openDeleteUserDialog(
@@ -258,7 +246,7 @@ export function openDeleteUserDialog(
   const session = captureHubSession();
   const dialogState = reactive({ errorMessage: '' });
   let busy = false;
-  let d: ModalHandle;
+  let d: ModalApi;
   const cancelBtn = mkBtn('取消', 'ghost', () => {
     if (!busy) d.close();
   });
@@ -336,20 +324,18 @@ export function openDeleteUserDialog(
   }
   footer.push(delBtn);
 
-  ({ modalHandle: d } = mountVueModal(
-    HubDeleteUserModal,
-    {
+  d = modal({
+    title: `删除成员账号 · ${user.name}`,
+    compact: true,
+    guard: () => !busy,
+    bodyComponent: HubDeleteUserModal,
+    bodyProps: {
       user,
       supportsDelete,
       dialogState,
     },
-    {
-      title: `删除成员账号 · ${user.name}`,
-      compact: true,
-      guard: () => !busy,
-      footer,
-    },
-  ));
+    footer,
+  });
   cancelBtn.focus?.();
 }
 
@@ -359,12 +345,14 @@ export async function openSettings(): Promise<void> {
     ? profileState.profiles
     : []) as Array<{ name?: string; reviewer?: string; is_default?: boolean }>;
   const defaultProfile = profiles.find((p) => p.is_default) || profiles[0] || {};
-  let m: ModalHandle;
-  let vmRef: { refreshAdminIfMounted: () => Promise<void> } | null = null;
+  let m: ModalApi;
 
-  ({ modalHandle: m, vm: vmRef } = mountVueModal<{ refreshAdminIfMounted: () => Promise<void> }>(
-    HubSettingsModal,
-    {
+  m = modal({
+    title: '协同共享区',
+    key: 'hub-settings',
+    wide: true,
+    bodyComponent: HubSettingsModal,
+    bodyProps: {
       defaultProfileName: defaultProfile.name || '',
       defaultProfileReviewer: defaultProfile.reviewer || '',
       onRefreshState: refreshState,
@@ -379,13 +367,8 @@ export async function openSettings(): Promise<void> {
       onOpenEditUser: openEditUserDialog,
       onOpenDeleteUser: openDeleteUserDialog,
     },
-    {
-      title: '协同共享区',
-      key: 'hub-settings',
-      wide: true,
-      footer: [mkBtn('关闭', 'ghost', () => m.close())],
-    },
-  ));
+    footer: [mkBtn('关闭', 'ghost', () => m.close())],
+  });
 
   if (hubStore.state.connected && typeof Api.hubRefreshMe === 'function') {
     const session = captureHubSession();
@@ -403,7 +386,7 @@ export async function openSettings(): Promise<void> {
         ) {
           applyVisibility();
           renderBatchBar();
-          await vmRef?.refreshAdminIfMounted();
+          await m.getBodyComponent<InstanceType<typeof HubSettingsModal>>()?.refreshAdminIfMounted();
         }
       })
       .catch(() => {});

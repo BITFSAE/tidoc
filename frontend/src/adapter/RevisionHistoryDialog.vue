@@ -43,9 +43,10 @@ async function rollback(record: RevisionRecord, index: number): Promise<void> {
 </script>
 
 <template>
-  <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
-    {{ errorMsg }}
-  </div>
+  <div class="settings-shell">
+    <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
+      {{ errorMsg }}
+    </div>
   <p class="scheme-desc">
     每次保存方案设置都会生成一个新版本。新建条目使用当前版本；已有条目沿用创建时的版本，不受影响。
   </p>
@@ -70,4 +71,5 @@ async function rollback(record: RevisionRecord, index: number): Promise<void> {
       </button>
     </div>
   </section>
+  </div>
 </template>

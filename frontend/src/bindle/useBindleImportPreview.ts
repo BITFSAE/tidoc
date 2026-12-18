@@ -6,6 +6,7 @@ import {
   buildPreviewReviewSummary,
   formatEntryLocationSummary,
   resolveEntryTarget,
+  resolveInitialBindleScheme,
   sortBindleBatches,
 } from './helpers';
 import type {
@@ -15,7 +16,6 @@ import type {
   BindleImportOptions,
   BindleImportPreviewOptions,
   BindleInspection,
-  BindlePreviewActions,
   BindlePreviewFilterKey,
   BindlePreviewFooterState,
   BindlePreviewProfileStats,
@@ -39,7 +39,6 @@ export interface UseBindleImportPreviewProps {
   sourceScheme: string | null;
   onFooterUpdate: (state: BindlePreviewFooterState) => void;
   onChangeScheme: (schemeId: string, resetSelect: () => void) => Promise<void>;
-  onRegisterActions: (actions: BindlePreviewActions) => void;
 }
 
 export interface BindlePreviewTemplateRefs {
@@ -151,10 +150,7 @@ export function useBindleImportPreview(
   const roleMappings = reactive(initialRoleMappings);
 
   const selectedScheme = ref<string>(
-    props.sourceScheme ||
-      profileState.scheme?.id ||
-      (props.schemes.length > 1 ? props.schemes[0]?.id : '') ||
-      '',
+    resolveInitialBindleScheme(props.sourceScheme, props.schemes),
   );
   const batchMode = ref<BindleBatchDestMode>(defaultBatchMode);
   const batchId = ref<string>(initialBatchTarget);
@@ -633,11 +629,6 @@ export function useBindleImportPreview(
     });
   }
 
-  props.onRegisterActions({
-    collectImport,
-    startReview,
-  });
-
   watch(
     [selectedCount, reviewing],
     ([count, rev]) => {
@@ -711,5 +702,7 @@ export function useBindleImportPreview(
     updateRoleMapping,
     applyBulkConflictPreset,
     onSchemeChange,
+    collectImport,
+    startReview,
   };
 }

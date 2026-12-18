@@ -3,12 +3,11 @@ import { Api } from '../api';
 import { profileState, updateState } from './state';
 import { $, toast, DOCS_SITE_URL, MOD_KEY, USAGE_GUIDE_SEEN_KEY, baseName } from './common';
 import { refreshOcrStatus, setUpdateNotice } from './startup';
-import { modal, openOnce, mkBtn } from './modal';
+import { modal, openOnce, mkBtn, morphModalHeight } from './modal';
 import { UPDATE_COMPONENTS } from './settings';
 import UpdateDialog, { type UpdateDialogState } from '../settings/UpdateDialog.vue';
 import UsageGuideDialog from '../settings/UsageGuideDialog.vue';
 import ShortcutHelpDialog from '../settings/ShortcutHelpDialog.vue';
-import { morphModalHeightVue, mountSettingsModal } from '../settings/mount';
 import type { AppInfo, ModalApi, ShortcutHelpRow, UpdateStatus, UsageGuideStep } from '../settings/types';
 
 export const USAGE_GUIDE_STEPS: UsageGuideStep[] = [
@@ -50,9 +49,6 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     state.busyLabel = label;
     state.operationError = '';
     state.operationMessage = '';
-    body.querySelectorAll('button').forEach((btn) => {
-      btn.disabled = true;
-    });
   };
 
   const openReleases = () => {
@@ -69,7 +65,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
   // 上次检查的结果先显示出来，联网检查在后台进行；检查失败时保留这份结果并说明原因。
   const show = async (status: UpdateStatus, message = '', checking = false) => {
     state.shownStatus = status;
-    await morphModalHeightVue(m, () => {
+    await morphModalHeight(m, () => {
       state.mode = 'status';
       state.status = status;
       state.renderSeq += 1;
@@ -78,9 +74,6 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
       state.operationError = '';
       state.operationMessage = message;
     });
-    if (!m.mask.isConnected) return;
-    // 显示的是上次的结果时，操作要等这次检查完成，避免按旧版本信息下载或安装。
-    if (checking) setBusy('正在检查可用版本…');
   };
 
   const render = async (message = '') => {
@@ -101,7 +94,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
       state.operationError = `暂时无法检查更新：${message}。下面是上次检查的结果。`;
       return;
     }
-    await morphModalHeightVue(m, () => {
+    await morphModalHeight(m, () => {
       state.mode = 'error';
       state.errorMessage = message;
       state.busy = false;
@@ -171,7 +164,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     }
   };
 
-  const { body, unmount } = mountSettingsModal(UpdateDialog, {
+  const bodyProps = {
     state,
     appInfo,
     components: UPDATE_COMPONENTS,
@@ -181,16 +174,16 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     onDownloadCore,
     onOpenCore,
     onInstallComponent,
-  });
+  };
 
   m = modal({
     replace: pending.mask,
     title: '软件更新',
     key: 'update',
-    body,
+    bodyComponent: UpdateDialog,
+    bodyProps,
     wide: true,
     footer: [mkBtn('关闭', 'ghost', () => m.close())],
-    onClose: unmount,
   });
   pending.close();
 
@@ -226,7 +219,6 @@ export async function maybeShowFirstUseGuide(): Promise<void> {
 }
 
 export function openUsageGuide(firstRun = false) {
-  const { body, unmount } = mountSettingsModal(UsageGuideDialog, { steps: USAGE_GUIDE_STEPS });
   let m: ReturnType<typeof modal>;
   const markSeen = () => {
     if (firstRun && !localStorage.getItem(USAGE_GUIDE_SEEN_KEY)) {
@@ -234,22 +226,13 @@ export function openUsageGuide(firstRun = false) {
       Api.setAppPreference(USAGE_GUIDE_SEEN_KEY, '1').catch(() => {});
     }
   };
-  const close = () => {
-    if (firstRun) {
-      localStorage.setItem(USAGE_GUIDE_SEEN_KEY, '1');
-      Api.setAppPreference(USAGE_GUIDE_SEEN_KEY, '1').catch(() => {});
-    }
-    m.close();
-  };
   m = modal({
     title: firstRun ? '开始使用' : '使用提示',
     transient: true,
-    body,
-    footer: [mkBtn('知道了', 'primary', close)],
-    onClose: () => {
-      unmount();
-      markSeen();
-    },
+    bodyComponent: UsageGuideDialog,
+    bodyProps: { steps: USAGE_GUIDE_STEPS },
+    footer: [mkBtn('知道了', 'primary', () => m.close())],
+    onClose: markSeen,
   });
   return m;
 }
@@ -271,7 +254,6 @@ export function openShortcutHelp() {
     [`${MOD_KEY}V`, '粘贴发票或材料；拖入文件也可以'],
     [`${MOD_KEY}Enter`, '在备注框里保存'],
   ];
-  const { body, unmount } = mountSettingsModal(ShortcutHelpDialog, { rows });
   let m: ReturnType<typeof modal>;
   const docsBtn = mkBtn('完整说明', 'ghost', () =>
     Api.openExternalUrl(`${DOCS_SITE_URL}/guide/keyboard.html`).catch((e) =>
@@ -284,9 +266,9 @@ export function openShortcutHelp() {
     key: 'shortcut-help',
     compact: true,
     transient: true,
-    body,
+    bodyComponent: ShortcutHelpDialog,
+    bodyProps: { rows },
     footer: [docsBtn, mkBtn('知道了', 'primary', () => m.close())],
-    onClose: unmount,
   });
   return m;
 }

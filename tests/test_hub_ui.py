@@ -13,7 +13,7 @@ const timers = new Map(), calls = [], notices = [], copied = [];
 let settings = {connected: true, server_url: 'http://local.test', user_id: 'm1', name: '示例成员', role: 'member', default_url: 'http://local.test'};
 let links = {};
 
-function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><html><body><div id="hubBatchBar" class="hub-batch-bar hidden"></div><div id="modalRoot"></div><div id="toastRoot"></div></body></html>') {
+function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><html><body><div id="app"></div><div id="hubBatchBar" class="hub-batch-bar hidden"></div><div id="modalRoot"></div><div id="toastRoot"></div></body></html>') {
   const ctx = createTsSandbox({
     assert,
     setTimeout(fn) { const id = ++nextId; timers.set(id, fn); return id; },
@@ -27,6 +27,7 @@ function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><htm
     refreshEntries: async () => { refreshed++; },
     loadBatches: async () => {},
     loadProfiles: async () => {},
+    focusBatch: async () => {},
     isBatchReimbursed: () => false,
     isEntryReimbursed: () => false,
     closeEntryMenu: () => {},
@@ -61,6 +62,10 @@ function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><htm
 
   const s = ctx.sandbox;
   const doc = s.document;
+  s.window.HTMLElement.prototype.getClientRects = function () {
+    if (this.hidden || this.closest('[hidden], [inert]') || this.style.display === 'none') return [];
+    return [{ left: 0, top: 0, width: 80, height: 24, right: 80, bottom: 24 }];
+  };
   Object.assign(s, {
     profileState: s.Vue.shallowReactive({
       profiles: extraState.profiles || [],
@@ -93,30 +98,14 @@ function makeSandbox(extraApi = {}, extraState = {}, html = '<!doctype html><htm
     return node;
   };
   s.el = el;
-  s.$ = (selector) => doc.querySelector(selector);
-  s.mkBtn = (textContent, style, onclick) => Object.assign(el('button'), {textContent, style, onclick});
+  s.$ = (selector, root = doc) => root.querySelector(selector);
+  s.handleSecondaryLaunch = () => {};
+  s.CLOSE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14"></svg>';
+  const { modal, mkBtn } = ctx.loadSubModule(path.join(FRONTEND_SRC, 'workspace/modal.ts'));
+  s.mkBtn = mkBtn;
   s.modal = (options) => {
-    const mask = el('div', 'modal-mask');
-    const box = el('div', 'modal');
-    const closeBtn = el('button', 'modal-close');
-    const bodyWrap = el('div', 'modal-body');
-    if (typeof options.body === 'string') bodyWrap.innerHTML = options.body;
-    else if (options.body) bodyWrap.appendChild(options.body);
-    box.appendChild(closeBtn);
-    box.appendChild(bodyWrap);
-    mask.appendChild(box);
-    doc.querySelector('#modalRoot').appendChild(mask);
-    dialog = {
-      ...options,
-      mask,
-      body: bodyWrap,
-      close() {
-        if (this.closed) return;
-        this.closed = true;
-        mask.remove();
-        options.onClose?.();
-      },
-    };
+    const api = modal(options);
+    dialog = { ...options, ...api };
     return dialog;
   };
   Object.defineProperty(s.navigator, 'clipboard', {
@@ -441,7 +430,7 @@ const { doc, flush, setValue, run } = makeSandbox({
 
   await dialog.footer[1].onclick();
   await flush();
-  assert.equal(dialog.closed, true);
+  assert.equal(dialog.mask.isConnected, false);
   assert.equal(seenSubIds.length, 2);
   assert.equal(seenSubIds[0], seenSubIds[1]);
 
@@ -470,6 +459,195 @@ const { doc, flush, setValue, run } = makeSandbox({
   panel.querySelector('[data-revoke-invite="INV-NEW"]').click();
   await flush();
   assert.equal(panel.querySelector('[data-revoke-invite="INV-NEW"]'), null);
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    result = run_node_script(script, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_direct_body_component_modals_get_body_component_and_batch_bar():
+    script = HUB_SANDBOX_PRELUDE + r"""
+let refreshMeCalls = 0;
+let spaceEntriesCalls = 0;
+let updatedUserPayload = null;
+let linkedArgs = null;
+let syncedBatchId = '';
+let users = [
+  {id: 'adm1', name: '管理员', reviewer: '', role: 'admin', disabled: false},
+  {id: 'u1', name: '张三', reviewer: '李四', role: 'member', disabled: false},
+];
+settings = {connected: true, server_url: 'http://local.test', user_id: 'adm1', name: '管理员', role: 'member'};
+links = {b1: {space_id: 'sp1', space_name: '十一月', auto_sync: false, state: 'manual'}};
+
+const { s, doc, flush, setValue, run } = makeSandbox(
+  {
+    hubRefreshMe: async () => {
+      refreshMeCalls++;
+      if (refreshMeCalls >= 2) {
+        settings = {...settings, role: 'admin'};
+        return {hub: settings, role_changed: true, name_changed: false};
+      }
+      return {hub: settings, role_changed: false, name_changed: false};
+    },
+    hubListSpaces: async () => ({spaces: [{id: 'sp1', name: '十一月', status: 'active', entry_count: 1}]}),
+    hubListInvites: async () => ({invites: []}),
+    hubListUsers: async () => ({users: users.map((u) => ({...u}))}),
+    hubListSpaceEntries: async () => {
+      spaceEntriesCalls++;
+      return {
+        entries: [{id: 'se1', seller: '商店甲', invoice_no: `000${spaceEntriesCalls}`, owner_name: '张三', total: 88, review_state: 'submitted'}],
+      };
+    },
+    hubUpdateUser: async (uid, fields) => {
+      updatedUserPayload = {uid, fields};
+      return {user: {...users[1], ...fields}, credentials_revoked: false};
+    },
+    hubLinkBatch: async (batchId, spaceId, autoSync) => {
+      linkedArgs = {batchId, spaceId, autoSync};
+      return {batch_id: batchId || 'b-new'};
+    },
+    hubSyncBatch: async (id) => {
+      syncedBatchId = id;
+      return {shared: links[id]};
+    },
+  },
+  {
+    batches: [
+      {id: 'b1', name: '十一月'},
+      {id: 'b2', name: '十二月'},
+    ],
+    batchFilter: 'b1',
+  },
+);
+
+(async () => {
+  await run('HubUI.refreshState()');
+  await flush();
+
+  // 1. Non-modal mount: HubBatchBar mounts directly into #hubBatchBar and renders state.
+  const barEl = doc.querySelector('#hubBatchBar');
+  assert.equal(barEl.classList.contains('hidden'), false);
+  assert.match(barEl.innerHTML, /手动同步/);
+
+  // 2. openSettings mounts HubSettingsModal directly into .modal-body (no wrapper div),
+  //    deduplicates by key, and invokes refreshAdminIfMounted via getBodyComponent().
+  await run('HubUI.openSettings()');
+  const firstSettingsDialog = dialog;
+  assert.equal(firstSettingsDialog.body.firstElementChild.classList.contains('hub-settings'), true);
+  assert.equal(typeof firstSettingsDialog.bodyComponent, 'object');
+  await flush();
+  assert.equal(refreshMeCalls, 1);
+  assert.equal(firstSettingsDialog.body.querySelector('#hubAdminPanel'), null);
+  await run('HubUI.openSettings()');
+  assert.equal(dialog.mask, firstSettingsDialog.mask);
+  assert.equal(doc.querySelectorAll('#modalRoot .modal-mask').length, 1);
+  await flush();
+  assert.equal(refreshMeCalls, 2);
+  assert.ok(firstSettingsDialog.body.querySelector('#hubAdminPanel'));
+  firstSettingsDialog.close();
+
+  // 3. openSpaceEntries uses getBodyComponent().load() on refresh button click.
+  await run("HubUI.openWorkspace()");
+  await flush();
+  const workspaceDialog = dialog;
+  workspaceDialog.body.querySelector('[data-hub-view="sp1"]').click();
+  await flush();
+  assert.equal(spaceEntriesCalls, 1);
+  assert.match(dialog.body.innerHTML, /0001/);
+  await dialog.footer[1].onclick();
+  await flush();
+  assert.equal(spaceEntriesCalls, 2);
+  assert.match(dialog.body.innerHTML, /0002/);
+  dialog.close();
+  workspaceDialog.close();
+
+  // 4. openEditUserDialog reads values via getBodyComponent().getValues().
+  await run(`HubUI.openEditUserDialog(${JSON.stringify(users[1])})`);
+  await flush();
+  assert.equal(dialog.body.firstElementChild.classList.contains('hub-edit-user'), true);
+  setValue(dialog.body.querySelector('#hubEditUserName'), '张三改');
+  await dialog.footer[1].onclick();
+  await flush();
+  assert.equal(
+    JSON.stringify(updatedUserPayload),
+    JSON.stringify({uid: 'u1', fields: {name: '张三改', reviewer: '李四', role: 'member'}}),
+  );
+  assert.equal(dialog.mask.isConnected, false);
+
+  // 5. openBatchSharing (unlinked) reads selection via getBodyComponent().getSelection().
+  await run("HubUI.openBatchSharing({id: 'b2', name: '十二月'})");
+  await flush();
+  assert.equal(dialog.body.firstElementChild.classList.contains('hub-batch-settings'), true);
+  await dialog.footer[1].onclick();
+  await flush();
+  assert.deepEqual(linkedArgs, {batchId: 'b2', spaceId: '', autoSync: false});
+  assert.equal(syncedBatchId, 'b2');
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+"""
+    result = run_node_script(script, timeout=10, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def test_real_modal_frame_mounts_hub_body_component_and_exposes_ref():
+    script = r"""
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { createTsSandbox, FRONTEND_SRC } = require(process.argv[1]);
+
+const ctx = createTsSandbox(
+  { assert },
+  {
+    html: '<!doctype html><html><body><div id="app"></div><div id="modalRoot"></div><div id="toastRoot"></div></body></html>',
+  },
+);
+const doc = ctx.sandbox.document;
+ctx.sandbox.window.HTMLElement.prototype.getClientRects = function () {
+  if (this.hidden || this.closest('[hidden], [inert]') || this.style.display === 'none') return [];
+  return [{ left: 0, top: 0, width: 80, height: 24, right: 80, bottom: 24 }];
+};
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'ui-primitives.ts'));
+ctx.run(`
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const el = (tag, cls, html) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (html !== undefined) node.innerHTML = html;
+    return node;
+  };
+  const esc = (s) => String(s ?? '');
+  const CLOSE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14"></svg>';
+  const handleSecondaryLaunch = () => {};
+`, '<workspace-stubs>');
+ctx.loadTsFile(path.join(FRONTEND_SRC, 'workspace/modal.ts'));
+const HubEditUserModal = ctx.loadSubModule(path.join(FRONTEND_SRC, 'hub/HubEditUserModal.vue')).default;
+ctx.sandbox.HubEditUserModal = HubEditUserModal;
+
+(async () => {
+  const dialog = ctx.run(`modal({
+    title: '编辑成员 · 李四',
+    compact: true,
+    bodyComponent: HubEditUserModal,
+    bodyProps: {
+      user: { id: 'u2', name: '李四', reviewer: '王五', role: 'member', disabled: false },
+      currentUserId: 'adm1',
+    },
+    footer: [],
+  })`);
+  assert.equal(dialog.body.firstElementChild.classList.contains('hub-edit-user'), true);
+  assert.equal(
+    JSON.stringify(dialog.getBodyComponent().getValues()),
+    JSON.stringify({ name: '李四', reviewer: '王五', role: 'member' }),
+  );
+  const nameInput = dialog.body.querySelector('#hubEditUserName');
+  nameInput.value = '李四新';
+  nameInput.dispatchEvent(new ctx.sandbox.Event('input', { bubbles: true }));
+  await ctx.sandbox.Vue.nextTick();
+  assert.equal(
+    JSON.stringify(dialog.getBodyComponent().getValues()),
+    JSON.stringify({ name: '李四新', reviewer: '王五', role: 'member' }),
+  );
+  dialog.close();
+  assert.equal(doc.querySelectorAll('#modalRoot .modal-mask').length, 0);
 })().catch((error) => { console.error(error); process.exitCode = 1; });
 """
     result = run_node_script(script, timeout=10, check=False)

@@ -1,10 +1,9 @@
 import { Api, type Profile } from '../../api';
 import { AdapterUI } from '../../adapter-ui';
 import { RailwayUI } from '../../railway-ui';
-import { mountVue } from '../../mount';
 import QuickProfileCreateDialog from '../../dialogs/QuickProfileCreateDialog.vue';
 import { entryState, filterState, profileState } from '../state';
-import { el, toast, MULTI_CLAIMANT_KEY, VIEW_GROUP_BY_KEY } from '../common';
+import { toast, MULTI_CLAIMANT_KEY, VIEW_GROUP_BY_KEY } from '../common';
 import { renderEntries } from '../entries';
 import { modal, mkBtn, type ModalApi } from '../modal';
 import { openProfileManager } from '../profiles';
@@ -51,14 +50,15 @@ export function reconcileGroupingForProfiles(): boolean {
 }
 
 export function openQuickProfileCreate(onCreated: (profile: Profile) => void): void {
-  const body = el('div');
-  const { instance, unmount } = mountVue<{
+  type QuickProfileDialogHandle = {
     getValues: () => { name: string; reviewer: string };
     focusName: () => void;
-  }>(body, QuickProfileCreateDialog, {});
+  };
   let m!: ModalApi;
   const createBtn = mkBtn('创建并选中', 'primary', async () => {
-    const { name, reviewer } = instance.getValues();
+    const values = m.getBodyComponent<QuickProfileDialogHandle>()?.getValues();
+    if (!values) return;
+    const { name, reviewer } = values;
     if (!name || (AdapterUI.reviewerRequired() && !reviewer)) {
       toast(AdapterUI.reviewerRequired() ? '请填写姓名与审核人' : '请填写姓名', 'err');
       return;
@@ -78,9 +78,8 @@ export function openQuickProfileCreate(onCreated: (profile: Profile) => void): v
   m = modal({
     title: '新建报账人',
     compact: true,
-    body,
-    onClose: unmount,
+    bodyComponent: QuickProfileCreateDialog,
     footer: [mkBtn('取消', 'ghost', () => m.close()), createBtn],
   });
-  setTimeout(() => instance.focusName(), 20);
+  setTimeout(() => m.getBodyComponent<QuickProfileDialogHandle>()?.focusName(), 20);
 }

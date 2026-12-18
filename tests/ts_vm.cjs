@@ -127,15 +127,6 @@ function resolveAppExports(appPath) {
   return files;
 }
 
-function applyTextEdits(text, edits) {
-  const sorted = [...edits].sort((a, b) => b.start - a.start || b.end - a.end);
-  let out = text;
-  for (const edit of sorted) {
-    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-  }
-  return out;
-}
-
 function transpileAndStripModule(sourceText, filePath, { captureExports = false, useCache = true } = {}) {
   const cacheKey = useCache
     ? hashKey(['ts', getVersionsKey(), captureExports ? '1' : '0', filePath, sourceText])
@@ -149,7 +140,7 @@ function transpileAndStripModule(sourceText, filePath, { captureExports = false,
   const result = ts.transpileModule(sourceText, {
     fileName: filePath,
     compilerOptions: {
-      module: ts.ModuleKind.ESNext,
+      module: captureExports ? ts.ModuleKind.CommonJS : ts.ModuleKind.ESNext,
       target: ts.ScriptTarget.ES2022,
       jsx: ts.JsxEmit.Preserve,
     },
@@ -161,103 +152,30 @@ function transpileAndStripModule(sourceText, filePath, { captureExports = false,
     throw new Error(`TypeScript transpile error in ${filePath}: ${msg}`);
   }
 
-  const jsCode = result.outputText;
-  const sf = ts.createSourceFile(filePath, jsCode, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
-  const edits = [];
-  const imports = [];
-  const exportedNames = new Set();
-
-  for (const stmt of sf.statements) {
-    if (ts.isImportDeclaration(stmt)) {
-      const specifier = ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : '';
-      const entry = { specifier, defaultName: null, namespaceName: null, named: [] };
-      const clause = stmt.importClause;
-      if (clause && !clause.isTypeOnly) {
-        if (clause.name) entry.defaultName = clause.name.text;
-        if (clause.namedBindings) {
-          if (ts.isNamespaceImport(clause.namedBindings)) {
-            entry.namespaceName = clause.namedBindings.name.text;
-          } else if (ts.isNamedImports(clause.namedBindings)) {
-            for (const el of clause.namedBindings.elements) {
-              if (!el.isTypeOnly) {
-                entry.named.push({
-                  imported: el.propertyName ? el.propertyName.text : el.name.text,
-                  local: el.name.text,
-                });
-              }
-            }
-          }
-        }
-        imports.push(entry);
-      }
-      edits.push({ start: stmt.getStart(sf), end: stmt.end, text: '' });
-      continue;
-    }
-
-    if (ts.isExportDeclaration(stmt)) {
-      if (stmt.exportClause && ts.isNamedExports(stmt.exportClause) && !stmt.moduleSpecifier) {
-        const aliasLines = [];
-        for (const el of stmt.exportClause.elements) {
-          if (el.isTypeOnly) continue;
-          const exported = el.name.text;
-          const local = el.propertyName ? el.propertyName.text : exported;
-          exportedNames.add(exported);
-          if (captureExports && exported !== local) {
-            aliasLines.push(`__exports__[${JSON.stringify(exported)}] = ${local};`);
-          }
-        }
-        edits.push({ start: stmt.getStart(sf), end: stmt.end, text: aliasLines.join('\n') });
-      } else {
-        edits.push({ start: stmt.getStart(sf), end: stmt.end, text: '' });
-      }
-      continue;
-    }
-
-    if (ts.isExportAssignment(stmt)) {
-      if (!stmt.isExportEquals) {
-        const exprStart = stmt.expression.getStart(sf);
-        edits.push({
-          start: stmt.getStart(sf),
-          end: exprStart,
-          text: captureExports ? '__exports__.default = ' : '',
+  const out = { code: result.outputText, imports: [] };
+  if (!captureExports) {
+    // Only the entry scripts share test globals. Keep dependencies in their own
+    // CommonJS scopes so TypeScript handles aliases, re-exports and live reads.
+    const sf = ts.createSourceFile(filePath, out.code, ts.ScriptTarget.ES2022, true, ts.ScriptKind.JS);
+    const statements = [];
+    for (const stmt of sf.statements) {
+      if (ts.isImportDeclaration(stmt)) {
+        const clause = stmt.importClause;
+        const names = clause?.namedBindings;
+        out.imports.push({
+          specifier: stmt.moduleSpecifier.text,
+          defaultName: clause?.name?.text,
+          namespaceName: names?.name?.text,
+          named: (names?.elements || []).map(({ name, propertyName }) => ({
+            local: name.text, imported: (propertyName ?? name).text,
+          })),
         });
-      }
-      continue;
-    }
-
-    const modifiers = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : null;
-    if (modifiers && modifiers.length) {
-      const exportMod = modifiers.find((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-      const defaultMod = modifiers.find((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
-      if (exportMod) {
-        const removeEnd = defaultMod ? defaultMod.end : exportMod.end;
-        const afterSpace = jsCode[removeEnd] === ' ' ? 1 : 0;
-        edits.push({ start: exportMod.getStart(sf), end: removeEnd + afterSpace, text: '' });
-
-        if (ts.isVariableStatement(stmt)) {
-          for (const decl of stmt.declarationList.declarations) {
-            if (ts.isIdentifier(decl.name)) exportedNames.add(decl.name.text);
-          }
-        } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name) {
-          if (defaultMod) {
-            if (captureExports) {
-              edits.push({ start: stmt.end, end: stmt.end, text: `\n__exports__.default = ${stmt.name.text};` });
-            }
-          } else {
-            exportedNames.add(stmt.name.text);
-          }
-        } else if (defaultMod && captureExports) {
-          edits.push({ start: stmt.getStart(sf), end: removeEnd + afterSpace, text: '__exports__.default = ' });
-        }
+      } else if (!ts.isExportDeclaration(stmt)) {
+        statements.push(stmt.getText(sf).replace(/^export (?:default )?/, ''));
       }
     }
+    out.code = statements.join('\n');
   }
-
-  let code = applyTextEdits(jsCode, edits);
-  if (captureExports && exportedNames.size) {
-    code += '\n' + [...exportedNames].map((n) => `__exports__[${JSON.stringify(n)}] = ${n};`).join('\n');
-  }
-  const out = { code, imports, exportedNames: [...exportedNames] };
   if (cacheKey) writeCache(cacheKey, out);
   return out;
 }
@@ -374,6 +292,13 @@ function createTsSandbox(extraGlobals = {}, { prelude = '', html = '<!doctype ht
   }
 
   const moduleCache = new Map();
+  // Global lexical bindings (const/let) are not properties of the sandbox.
+  const globals = new Proxy(sandbox, {
+    get(target, key) {
+      if (typeof key !== 'string' || !/^[a-zA-Z_$][\w$]*$/.test(key)) return target[key];
+      return vm.runInContext(`typeof ${key} === 'undefined' ? undefined : ${key}`, sandbox);
+    },
+  });
 
   function loadSubModule(absPath) {
     const normPath = path.resolve(absPath);
@@ -383,44 +308,16 @@ function createTsSandbox(extraGlobals = {}, { prelude = '', html = '<!doctype ht
       ? compileVueSfc(normPath)
       : transpileAndStripModule(fs.readFileSync(normPath, 'utf8'), normPath, { captureExports: true });
 
-    const bindingLines = [];
-    for (const imp of parsed.imports) {
-      if (imp.specifier === 'vue') {
-        for (const n of imp.named) {
-          bindingLines.push(`const ${n.local} = Vue[${JSON.stringify(n.imported)}];`);
-        }
-        if (imp.defaultName) bindingLines.push(`const ${imp.defaultName} = Vue;`);
-        if (imp.namespaceName) bindingLines.push(`const ${imp.namespaceName} = Vue;`);
-        continue;
-      }
-      const depPath = resolveImportPath(normPath, imp.specifier);
-      if (!depPath) continue;
-      if (isTopLevelStemOrWorkspace(depPath)) {
-        for (const n of imp.named) {
-          if (n.local !== n.imported) {
-            bindingLines.push(`const ${n.local} = ${n.imported};`);
-          }
-        }
-        continue;
-      }
-      const depExports = loadSubModule(depPath);
-      const slot = `__dep_${moduleCache.size}_${Math.random().toString(36).slice(2, 8)}`;
-      sandbox[slot] = depExports;
-      if (imp.defaultName) bindingLines.push(`const ${imp.defaultName} = globalThis[${JSON.stringify(slot)}].default;`);
-      if (imp.namespaceName) bindingLines.push(`const ${imp.namespaceName} = globalThis[${JSON.stringify(slot)}];`);
-      for (const n of imp.named) {
-        bindingLines.push(`const ${n.local} = globalThis[${JSON.stringify(slot)}][${JSON.stringify(n.imported)}];`);
-      }
-    }
-
     const exportsObj = {};
-    const expSlot = `__exp_${moduleCache.size}_${Math.random().toString(36).slice(2, 8)}`;
-    sandbox[expSlot] = exportsObj;
     moduleCache.set(normPath, exportsObj);
-
-    const wrapped = `(function(__exports__) {\n${bindingLines.join('\n')}\n${parsed.code}\n})(globalThis[${JSON.stringify(expSlot)}]);`;
-    vm.runInContext(wrapped, sandbox, { filename: normPath });
-    delete sandbox[expSlot];
+    function importModule(specifier) {
+      if (specifier === 'vue') return sandbox.Vue;
+      const dep = resolveImportPath(normPath, specifier);
+      if (!dep) throw new Error(`Unknown import ${specifier} in ${normPath}`);
+      return isTopLevelStemOrWorkspace(dep) ? globals : loadSubModule(dep);
+    }
+    const evaluate = vm.runInContext(`(function(require, exports) {\n${parsed.code}\n})`, sandbox, { filename: normPath });
+    evaluate(importModule, exportsObj);
     return exportsObj;
   }
 

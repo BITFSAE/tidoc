@@ -69,6 +69,14 @@ ctx.run(`
 `, '<setup>');
 ctx.sandbox.loadComponent = name => ctx.loadSubModule(path.join(FRONTEND_SRC, name + '.vue')).default;
 ctx.run(`
+  function observeDialogs(onOpen) {
+    const open = modal;
+    modal = options => {
+      const api = open(options);
+      onOpen({ ...options, ...api });
+      return api;
+    };
+  }
   function renderTestCard(entry) {
     entryState.entries = [entry];
     const summary = updateListSummary, suggest = updateOcrSuggestBar;

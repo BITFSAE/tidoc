@@ -1,21 +1,17 @@
-import type { Component } from 'vue';
+import { nextTick, type Component } from 'vue';
 import { mountVue } from '../mount';
 import ModalFrame from '../dialogs/ModalFrame.vue';
 import ConfirmDialog from '../dialogs/ConfirmDialog.vue';
 import ModalLoadingBody from '../dialogs/ModalLoadingBody.vue';
 import {
-  MODAL_FOCUSABLE,
-  TEXT_FIELD_TYPES,
   bindModalMask,
   captureOpener,
   closeOpenSelectMenu,
-  createModalCloseGuard,
   findModalByKey,
   focusInitialControl,
   focusModalBox,
   getModalRoot,
   getTopModalMask,
-  isFocusable,
   isTopModalMask,
   nextModalTitleId,
   restoreOpenerFocus,
@@ -23,28 +19,16 @@ import {
   type ModalApi,
   type ModalMaskElement,
 } from '../dialogs/modalManager';
-import { $, el, esc } from './common';
+import { $, el } from './common';
 import { handleSecondaryLaunch } from './startup';
 
 // ------------------------------------------------------------------ 通用弹层
 export {
-  MODAL_FOCUSABLE,
-  TEXT_FIELD_TYPES,
   findModalByKey,
-  isFocusable,
   syncModalLayers,
   type ModalApi,
   type ModalMaskElement,
 };
-
-interface ModalFrameExposed {
-  getElements: () => {
-    box: HTMLDivElement | null;
-    body: HTMLDivElement | null;
-    foot: HTMLDivElement | null;
-  };
-  getBodyComponent?: <T = unknown>() => T | null;
-}
 
 /*
  * 选项：
@@ -59,8 +43,7 @@ interface ModalOptions {
   subhead?: string;
   titleChip?: { cls: string; text: string };
   headerActions?: HTMLElement[];
-  body?: HTMLElement | string;
-  bodyComponent?: Component;
+  bodyComponent: Component;
   bodyProps?: Record<string, unknown>;
   footer?: HTMLElement[];
   wide?: boolean;
@@ -77,7 +60,6 @@ export function modal({
   subhead,
   titleChip,
   headerActions = [],
-  body,
   bodyComponent,
   bodyProps,
   footer,
@@ -145,24 +127,26 @@ export function modal({
     if (!top) setTimeout(() => handleSecondaryLaunch(), 0);
   };
 
-  const requestClose = createModalCloseGuard(
-    () => !closed,
-    () => guard,
-    close,
-  );
+  let asking = false;
+  async function requestClose() {
+    if (closed || asking) return;
+    asking = true;
+    try {
+      if (!guard || await guard()) close();
+    } finally {
+      asking = false;
+    }
+  }
 
-  const mounted = mountVue<ModalFrameExposed>(mask, ModalFrame, {
+  const mounted = mountVue<InstanceType<typeof ModalFrame>>(mask, ModalFrame, {
     title,
     subhead,
     titleChip,
     titleId,
     wide,
     compact,
-    headerActions,
-    body,
     bodyComponent,
     bodyProps,
-    footer,
     onRequestClose: () => { void requestClose(); },
   });
   unmountFrame = mounted.unmount;
@@ -171,6 +155,9 @@ export function modal({
     unmountFrame();
     throw new Error('ModalFrame failed to mount');
   }
+
+  if (headerActions.length) box.querySelector('.modal-close')?.before(...headerActions);
+  if (footer) foot.append(...footer);
 
   // 就地替换时插回原来的层级位置，不能盖到之后才打开的子页面上面。
   if (replace?.isConnected) {
@@ -184,9 +171,7 @@ export function modal({
   if (from) continueModalTransition(mask, box, bodyEl, from);
 
   unbindMask = bindModalMask(mask, {
-    getBox: () => box,
-    getFoot: () => foot,
-    isCompact: () => Boolean(compact),
+    box, foot, compact,
     requestClose,
   });
 
@@ -198,7 +183,7 @@ export function modal({
     close,
     requestClose,
     foot,
-    getBodyComponent: <T = unknown>() => mounted.instance.getBodyComponent?.<T>() ?? null,
+    getBodyComponent: <T = unknown>() => mounted.instance.getBodyComponent() as T | null,
   };
   mask._api = api;
   return api;
@@ -317,10 +302,11 @@ export function fadeOutModal(mask: HTMLElement) {
 }
 
 // 已打开的窗口内容大幅变化（加载完成、切换步骤）时，窗口高度平滑过渡到新内容。
-export function morphModalHeight(dialog: ModalApi, update: () => void) {
+export async function morphModalHeight(dialog: ModalApi, update: () => void) {
   const box = dialog?.mask ? ($('.modal', dialog.mask) as HTMLElement | null) : null;
   const before = box?.offsetHeight;
   update();
+  await nextTick();
   if (!box || before == null || !box.animate || prefersReducedMotion() || !box.isConnected) return;
   const after = box.offsetHeight;
   if (Math.abs(after - before) < 4) return;
@@ -329,7 +315,8 @@ export function morphModalHeight(dialog: ModalApi, update: () => void) {
 }
 
 export function mkBtn(text: string, cls: string, onClick?: (event: MouseEvent) => unknown): HTMLButtonElement {
-  const b = el('button', 'btn' + (cls ? ' ' + cls : ''), esc(text)) as HTMLButtonElement;
+  const b = el('button', 'btn' + (cls ? ' ' + cls : '')) as HTMLButtonElement;
+  b.textContent = text;
   if (onClick) b.onclick = onClick;
   return b;
 }

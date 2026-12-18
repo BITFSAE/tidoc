@@ -192,14 +192,6 @@ export interface BindleBatchReport {
   remainingSelected: number;
 }
 
-export interface ModalHandle {
-  mask: HTMLElement;
-  body: HTMLElement;
-  foot: HTMLElement;
-  close: () => void;
-  requestClose: () => Promise<void>;
-}
-
 export interface ActiveBindleBatchHandle {
   mask: HTMLElement;
   isBusy: () => boolean;
@@ -209,11 +201,6 @@ export interface ActiveBindleBatchHandle {
 export interface CollectedBindleImport {
   tampered: boolean;
   options: BindleImportOptions;
-}
-
-export interface BindlePreviewActions {
-  collectImport: () => CollectedBindleImport | null;
-  startReview: () => void;
 }
 
 export interface BindlePreviewFooterState {
@@ -229,13 +216,4 @@ export interface BindleBatchFooterState {
   runDisabled: boolean;
   runBusy: boolean;
   runText: string;
-}
-
-export interface BindleBatchActions {
-  isBusy: () => boolean;
-  addPaths: (paths: string[], stagedPaths?: string[]) => number;
-  handleCloseClick: () => void;
-  handleRunClick: () => void;
-  markClosed: () => void;
-  startInitialInspect: () => void;
 }

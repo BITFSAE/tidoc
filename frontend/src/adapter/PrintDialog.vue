@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { Api } from '../api';
 import { taskProgress } from '../app';
 import SchemaFormView from '../schema/SchemaFormView.vue';
@@ -45,7 +45,6 @@ const props = defineProps<{
   initialPeople: PayeeRecord[];
   component: PrintComponentStatus;
   liveSchemes: Map<string, SchemeRecord>;
-  hostEl: HTMLElement;
   getModal: () => ModalApi | null;
   onSyncFooter: (state: {
     noteText: string;
@@ -69,6 +68,7 @@ const payeeOptions = computed<SelectOptionItem[]>(() => [
     label: `${p.name}${p.account_number ? ' · 尾号 ' + p.account_number.slice(-4) : ''}`,
   })),
 ]);
+const rootRef = ref<HTMLDivElement | null>(null);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
 const statusRef = ref<HTMLElement | null>(null);
@@ -289,7 +289,7 @@ async function showStatus(candidate: ExportPlan): Promise<void> {
   const { blocking } = splitDiagnostics(candidate);
   const badName =
     blocking.some((item) => item.code === 'INVALID_OUTPUT_FILENAME') &&
-    (props.hostEl.querySelector('[data-output-name][aria-invalid]') as HTMLElement | null);
+    (rootRef.value?.querySelector('[data-output-name][aria-invalid]') as HTMLElement | null);
   if (badName) badName.focus({ preventScroll: true });
   else if (blocking.length) statusRef.value?.focus({ preventScroll: true });
   statusRef.value?.scrollIntoView({ block: 'nearest' });
@@ -308,7 +308,7 @@ function loadNames(): void {
     return;
   }
   namesTimer = window.setTimeout(async () => {
-    if (request !== namesRequest || !props.hostEl.isConnected || checking.value || generating.value) {
+    if (request !== namesRequest || !rootRef.value?.isConnected || checking.value || generating.value) {
       return;
     }
     const version = formVersion;
@@ -322,7 +322,7 @@ function loadNames(): void {
       if (
         request === namesRequest &&
         version === formVersion &&
-        props.hostEl.isConnected &&
+        rootRef.value?.isConnected &&
         !checking.value &&
         !generating.value
       ) {
@@ -365,7 +365,7 @@ async function check(): Promise<ExportPlan | null> {
       selectedRows.value.map((r) => r.output.id),
       collect(),
     );
-    if (version !== formVersion || !props.hostEl.isConnected) {
+    if (version !== formVersion || !rootRef.value?.isConnected) {
       await Api.cancelExport(candidate.plan_id).catch(() => {});
       return null;
     }
@@ -378,7 +378,7 @@ async function check(): Promise<ExportPlan | null> {
   } finally {
     checking.value = false;
     runText.value = warned.value ? '仍然生成' : '生成';
-    if (!plan && props.hostEl.isConnected) loadNames();
+    if (!plan && rootRef.value?.isConnected) loadNames();
   }
 }
 
@@ -393,9 +393,9 @@ async function execute(): Promise<void> {
     boolean
   >(
     [
-      ...props.hostEl.querySelectorAll<
+      ...(rootRef.value?.querySelectorAll<
         HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement
-      >('input,select,textarea,button'),
+      >('input,select,textarea,button') || []),
     ].map((control) => [control, control.disabled]),
   );
   for (const control of disabledStates.keys()) control.disabled = true;
@@ -444,7 +444,7 @@ async function execute(): Promise<void> {
     progress.close();
     cancelDisabled.value = false;
     cancelText.value = '取消';
-    if (props.hostEl.isConnected) {
+    if (rootRef.value?.isConnected) {
       for (const [control, disabled] of disabledStates) control.disabled = disabled;
       runText.value = '生成';
       warned.value = false;
@@ -496,12 +496,7 @@ function cleanup(): void {
 }
 
 onMounted(() => {
-  props.hostEl.addEventListener('change', onHostChange);
   loadNames();
-});
-
-onUnmounted(() => {
-  props.hostEl.removeEventListener('change', onHostChange);
 });
 
 defineExpose({
@@ -512,9 +507,10 @@ defineExpose({
 </script>
 
 <template>
-  <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
-    {{ errorMsg }}
-  </div>
+  <div ref="rootRef" class="settings-shell export-dialog" @change="onHostChange">
+    <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
+      {{ errorMsg }}
+    </div>
 
   <section class="settings-block">
     <div class="settings-block-title">生成内容</div>
@@ -627,5 +623,6 @@ defineExpose({
       :entries="entries"
       blocked-title="无法生成，请先处理"
     />
+  </div>
   </div>
 </template>

@@ -1,23 +1,23 @@
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
 import type { HubBatchLink } from '../hub/types';
-import { mountVue } from '../mount';
-import { el, toast } from '../workspace/common';
+import { toast } from '../workspace/common';
 import { batchReimbStage } from '../workspace/entries';
 import { actualBatchId } from '../workspace/filters';
-import { confirmDialog, mkBtn, modal } from '../workspace/modal';
+import { confirmDialog, mkBtn, modal, type ModalApi } from '../workspace/modal';
 import { batchState, entryState } from '../workspace/state';
 import BatchReimbursementModal from './BatchReimbursementModal.vue';
 import { asErrMessage, hubBatchInfo, isHubAdmin, isHubConnected } from './shared';
 import type {
   BatchFlowCallbacks,
   BatchLike,
-  BatchModalHandle,
   BatchReimbDialogState,
-  BatchReimbFormValues,
   BatchReimbursementHistoryResponse,
   Entry,
 } from './types';
+
+let batchReimbursementOpening = false;
+let batchReimbursementDialog: ModalApi | null = null;
 
 function formatTodayDate(): string {
   const now = new Date();
@@ -116,19 +116,12 @@ export function buildReimbursementDialogState(batch: BatchLike): {
   };
 }
 
-export interface ReimbursementDialogCallbacks extends Pick<BatchFlowCallbacks, 'loadBatches' | 'refreshEntries'> {
-  isOpenOrOpening: () => boolean;
-  setOpening: (opening: boolean) => void;
-  getDialog: () => BatchModalHandle | null;
-  setDialog: (dialog: BatchModalHandle | null) => void;
-}
-
 export async function runBatchReimbursementDialog(
   batchSummary: BatchLike,
-  callbacks: ReimbursementDialogCallbacks,
+  callbacks: Pick<BatchFlowCallbacks, 'loadBatches' | 'refreshEntries'>,
 ): Promise<void> {
-  if (callbacks.isOpenOrOpening()) return;
-  callbacks.setOpening(true);
+  if (batchReimbursementOpening || batchReimbursementDialog?.mask?.isConnected) return;
+  batchReimbursementOpening = true;
   let batch: BatchLike = batchSummary;
   try {
     const fresh = await Api.getBatch(batchSummary.id);
@@ -136,26 +129,12 @@ export async function runBatchReimbursementDialog(
   } catch {
     // 保留传入摘要作为兜底，不阻断查看历史或状态。
   } finally {
-    callbacks.setOpening(false);
+    batchReimbursementOpening = false;
   }
 
   const { state, shared } = buildReimbursementDialogState(batch);
-  const body = el('div', 'reimb-dialog') as HTMLElement;
-  const mounted = mountVue<{ getFormValues: () => BatchReimbFormValues }>(
-    body,
-    BatchReimbursementModal,
-    {
-      state,
-      loadHistory: async (): Promise<BatchReimbursementHistoryResponse> => (
-        shared && typeof Api.hubBatchReimbursementHistory === 'function'
-          ? await Api.hubBatchReimbursementHistory(batch.id)
-          : await Api.batchReimbursementHistory(batch.id)
-      ) as BatchReimbursementHistoryResponse,
-    },
-  );
-
   let busy = false;
-  let dialog: BatchModalHandle;
+  let dialog!: ModalApi;
 
   const submitReimbUpdate = async (
     btn: HTMLButtonElement,
@@ -207,16 +186,17 @@ export async function runBatchReimbursementDialog(
   const footer: HTMLElement[] = [];
   if (!state.isReimbursed && state.canMark) {
     const markBtn = mkBtn('标为已报销', 'primary', async () => {
-      const { date: nextDate, note: nextNote, alsoArchive } = mounted.instance.getFormValues();
+      const formValues = dialog.getBodyComponent<InstanceType<typeof BatchReimbursementModal>>()?.getFormValues();
+      if (!formValues) return;
       await submitReimbUpdate(
         markBtn,
         '保存中…',
         'reimbursed',
-        nextDate,
-        nextNote,
-        alsoArchive,
+        formValues.date,
+        formValues.note,
+        formValues.alsoArchive,
         false,
-        alsoArchive ? `已将「${batch.name || ''}」标为已报销并归档` : `已将「${batch.name || ''}」标为已报销`,
+        formValues.alsoArchive ? `已将「${batch.name || ''}」标为已报销并归档` : `已将「${batch.name || ''}」标为已报销`,
       );
     }) as HTMLButtonElement;
     if (state.isEmptyBatch) markBtn.disabled = true;
@@ -233,13 +213,14 @@ export async function runBatchReimbursementDialog(
         cancelText: '取消',
       });
       if (!confirmed) return;
-      const { note: nextNote } = mounted.instance.getFormValues();
+      const formValues = dialog.getBodyComponent<InstanceType<typeof BatchReimbursementModal>>()?.getFormValues();
+      if (!formValues) return;
       await submitReimbUpdate(
         revokeBtn,
         '撤回中…',
         'organizing',
         '',
-        nextNote,
+        formValues.note,
         false,
         state.isArchived,
         state.isArchived
@@ -250,13 +231,14 @@ export async function runBatchReimbursementDialog(
     if (!state.isArchived) {
       revokeBtn.classList.add('push-left');
       const saveBtn = mkBtn('保存更改', 'primary', async () => {
-        const { date: nextDate, note: nextNote } = mounted.instance.getFormValues();
+        const formValues = dialog.getBodyComponent<InstanceType<typeof BatchReimbursementModal>>()?.getFormValues();
+        if (!formValues) return;
         await submitReimbUpdate(
           saveBtn,
           '保存中…',
           'reimbursed',
-          nextDate,
-          nextNote,
+          formValues.date,
+          formValues.note,
           false,
           false,
           '已更新报销信息',
@@ -275,11 +257,18 @@ export async function runBatchReimbursementDialog(
     compact: true,
     guard: () => !busy,
     onClose: () => {
-      mounted.unmount();
-      if (callbacks.getDialog() === dialog) callbacks.setDialog(null);
+      if (batchReimbursementDialog === dialog) batchReimbursementDialog = null;
     },
-    body,
+    bodyComponent: BatchReimbursementModal,
+    bodyProps: {
+      state,
+      loadHistory: async (): Promise<BatchReimbursementHistoryResponse> => (
+        shared && typeof Api.hubBatchReimbursementHistory === 'function'
+          ? await Api.hubBatchReimbursementHistory(batch.id)
+          : await Api.batchReimbursementHistory(batch.id)
+      ) as BatchReimbursementHistoryResponse,
+    },
     footer,
   });
-  callbacks.setDialog(dialog);
+  batchReimbursementDialog = dialog;
 }

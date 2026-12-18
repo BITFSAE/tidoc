@@ -77,22 +77,6 @@ export type AttachmentRecord = EntryAttachment;
 export type EntryRecord = EntryAdapterSnapshot;
 export type BatchRecord = Batch;
 
-export interface ModalOptions {
-  title: string;
-  subhead?: string;
-  titleChip?: { cls: string; text: string };
-  headerActions?: HTMLElement[];
-  body: HTMLElement | string;
-  footer?: HTMLElement[];
-  wide?: boolean;
-  compact?: boolean;
-  onClose?: () => void;
-  key?: string;
-  guard?: () => boolean | Promise<boolean>;
-  transient?: boolean;
-  replace?: HTMLElement;
-}
-
 export interface ConfirmDialogOptions {
   title: string;
   message: string;

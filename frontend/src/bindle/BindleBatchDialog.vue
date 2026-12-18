@@ -4,7 +4,6 @@ import { fmtMoney } from '../app';
 import BindleBatchList from './BindleBatchList.vue';
 import BindleImportOptionsPanel from './BindleImportOptionsPanel.vue';
 import type {
-  BindleBatchActions,
   BindleBatchFooterState,
   BindleBatchRecord,
   BindleImportPreviewOptions,
@@ -27,7 +26,6 @@ const props = defineProps<{
     options: BindleImportPreviewOptions,
   ) => Promise<void>;
   onRequestCloseDialog: () => void;
-  onRegisterActions: (actions: BindleBatchActions) => void;
 }>();
 
 const rootRef = ref<HTMLElement | null>(null);
@@ -68,7 +66,17 @@ const {
   onDrop,
   onNewBatchInput,
   onSchemeChange,
+  addPaths,
+  handleCloseClick,
+  handleRunClick,
 } = useBindleBatchImport(props, { rootRef, optionsPanelRef });
+
+defineExpose({
+  isBusy: () => isBusy.value,
+  addPaths,
+  handleCloseClick,
+  handleRunClick,
+});
 </script>
 
 <template>

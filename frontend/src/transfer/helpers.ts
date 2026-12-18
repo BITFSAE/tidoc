@@ -1,7 +1,3 @@
-import type { Component, ComponentPublicInstance } from 'vue';
-import { mountVue } from '../mount';
-import { el } from '../workspace/common';
-import { modal, type ModalApi, type ModalMaskElement } from '../workspace/modal';
 import type { BatchScanGroup, ExportFormatSpec } from './types';
 
 export const NEW_IMPORT_BATCH = '__new_batch__';
@@ -23,45 +19,6 @@ export function asTransferErrorMessage(err: unknown): string {
 export function batchGroupSummary(g: Pick<BatchScanGroup, 'files'>): string {
   const hasXml = g.files.some((f) => f.type === 'invoice_xml');
   return hasXml ? `${g.files.length} 个文件 · 含 XML` : `${g.files.length} 个文件`;
-}
-
-export interface TransferModalOptions {
-  title: string;
-  component: Component;
-  props?: Record<string, unknown>;
-  wide?: boolean;
-  compact?: boolean;
-  key?: string;
-  replace?: ModalMaskElement;
-  guard?: () => boolean | Promise<boolean>;
-  onClose?: () => void;
-  footer: (getModal: () => ModalApi) => HTMLElement[];
-}
-
-export function mountTransferModal<TExposed = Record<string, unknown>>(
-  options: TransferModalOptions,
-): { modal: ModalApi; instance: ComponentPublicInstance & TExposed; body: HTMLDivElement } {
-  const body = el('div') as HTMLDivElement;
-  const mounted = mountVue<TExposed>(body, options.component, options.props || {});
-  let dialog!: ModalApi;
-  dialog = modal({
-    title: options.title,
-    wide: options.wide,
-    compact: options.compact,
-    key: options.key,
-    replace: options.replace,
-    guard: options.guard,
-    body,
-    onClose: () => {
-      mounted.unmount();
-      options.onClose?.();
-    },
-    footer: options.footer(() => dialog),
-  });
-  if (dialog.body && !dialog.body.contains(body)) {
-    mounted.unmount();
-  }
-  return { modal: dialog, instance: mounted.instance, body };
 }
 
 export async function withModalSubmitting(

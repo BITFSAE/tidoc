@@ -612,10 +612,13 @@ const el = (tag = 'div', cls = '', html = '') => {
   return n;
 };
 ctx.sandbox.el = el;
-ctx.sandbox.mkBtn = (textContent, style, onclick) => Object.assign(el('button'), {textContent, style, onclick});
-ctx.sandbox.modal = (opts) => {
-  if (opts.body && !doc.body.contains(opts.body)) doc.body.appendChild(opts.body);
-  dialog = {...opts, mask: {isConnected: true}, close() {this.closed = true; opts.onClose?.();}};
+ctx.sandbox.$ = (selector, root = doc) => root.querySelector(selector);
+ctx.sandbox.handleSecondaryLaunch = () => {};
+const { modal, mkBtn } = ctx.loadSubModule(path.join(FRONTEND_SRC, 'workspace/modal.ts'));
+ctx.sandbox.mkBtn = mkBtn;
+ctx.sandbox.modal = (options) => {
+  const api = modal(options);
+  dialog = { ...options, ...api };
   return dialog;
 };
 Object.defineProperty(ctx.sandbox.navigator, 'clipboard', {

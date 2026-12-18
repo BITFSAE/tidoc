@@ -1,4 +1,3 @@
-import { createApp } from 'vue';
 import { Api } from './api';
 import {
   cleanupDroppedPaths,
@@ -7,6 +6,7 @@ import {
   modal,
   taskProgress,
   toast,
+  type ModalApi,
 } from './app';
 import { batchState, profileState } from './workspace/state';
 import BindleBatchDialog from './bindle/BindleBatchDialog.vue';
@@ -14,33 +14,23 @@ import BindleImportPreview from './bindle/BindleImportPreview.vue';
 import {
   availableBindleSchemes,
   BindleBatch,
-  bindleBatchOptionLabel,
   BindlePreview,
   fetchBindleLookups,
   refreshWorkspaceAfterBindleImport,
-  sortBindleBatches,
 } from './bindle/helpers';
 import type {
-  BindleBatchActions,
   BindleBatchDialogOptions,
   BindleBatchFooterState,
   BindleBatchRecord,
   BindleImportPreviewOptions,
   BindleImportResult,
   BindleInspection,
-  BindlePreviewActions,
   BindlePreviewFooterState,
   MaterialRole,
-  ModalHandle,
   SchemeDetails,
 } from './bindle/types';
 
-export {
-  BindleBatch,
-  bindleBatchOptionLabel,
-  BindlePreview,
-  sortBindleBatches,
-};
+export { BindleBatch, BindlePreview };
 
 export type {
   ActiveBindleBatchHandle,
@@ -63,7 +53,6 @@ export type {
   BindlePreviewDefaults,
   BindleProfile,
   BindleTargetResult,
-  ModalHandle,
 } from './bindle/types';
 
 export async function openBindleImportPreview(
@@ -96,30 +85,18 @@ export async function openBindleImportPreview(
   let importing = false;
   let reviewing = false;
   let selectedCount = entries.length;
-  let actions: BindlePreviewActions | null = null;
-  let m: ModalHandle | null = null;
+  let m!: ModalApi;
 
   const cancelButton = mkBtn('取消', 'ghost', () => {
-    if (!importing) m?.close();
+    if (!importing) m.close();
   });
-  let importButton: HTMLButtonElement;
-
-  const applyFooterState = (): void => {
-    if (!importButton) return;
-    importButton.textContent = !selectedCount
-      ? '请选择条目'
-      : reviewing
-        ? `确认${verb} ${selectedCount} 条`
-        : `${verb} ${selectedCount} 条`;
-    importButton.disabled = !selectedCount;
-  };
-
-  importButton = mkBtn(verb, 'primary', async () => {
-    if (importing || !actions) return;
-    const collected = actions.collectImport();
+  const importButton = mkBtn(verb, 'primary', async () => {
+    const preview = m.getBodyComponent<InstanceType<typeof BindleImportPreview>>();
+    if (importing || !preview) return;
+    const collected = preview.collectImport();
     if (!collected) return;
     if (!reviewing) {
-      actions.startReview();
+      preview.startReview();
       return;
     }
     const { tampered, options: importOptions } = collected;
@@ -143,7 +120,7 @@ export async function openBindleImportPreview(
           )) as BindleImportResult);
       options.onImported?.(r);
       progress.update('正在刷新条目列表…');
-      m?.close();
+      m.close();
       await refreshWorkspaceAfterBindleImport();
       toast(r.message, r.tampered && r.tampered.length ? 'err' : 'ok');
     } catch (e) {
@@ -152,66 +129,68 @@ export async function openBindleImportPreview(
       importing = false;
       progress.close();
       // 窗口还开着（失败或只是停留）时恢复按钮；已关闭就不必再动它。
-      if (m?.mask?.isConnected) {
+      if (m.mask.isConnected) {
         window.TidocUI?.setBusy(importButton, false);
         applyFooterState();
       }
     }
   });
 
-  const body = el('div');
-  const app = createApp(BindleImportPreview, {
-    path,
-    insp,
-    options,
-    batches,
-    tags,
-    entryMaterialRoles,
-    schemes: availableBindleSchemes(),
-    sourceScheme,
-    onFooterUpdate: (state: BindlePreviewFooterState) => {
-      selectedCount = state.selectedCount;
-      reviewing = state.reviewing;
-      applyFooterState();
-    },
-    onChangeScheme: async (nextScheme: string, resetSelect: () => void) => {
-      if (importing) {
-        resetSelect();
-        return;
-      }
-      importing = true;
-      try {
-        const updated = options.reopenWithScheme
-          ? await options.reopenWithScheme(nextScheme)
-          : await Api.inspectBindle(path, nextScheme);
-        await openBindleImportPreview(path, updated, {
-          ...options,
-          replace: m?.mask,
-        });
-        reopening = true;
-        m?.close();
-      } catch (e) {
-        resetSelect();
-        toast((e as Error).message, 'err');
-      } finally {
-        importing = false;
-      }
-    },
-    onRegisterActions: (registered: BindlePreviewActions) => {
-      actions = registered;
-    },
-  });
-  app.mount(body);
+  const applyFooterState = (): void => {
+    importButton.textContent = !selectedCount
+      ? '请选择条目'
+      : reviewing
+        ? `确认${verb} ${selectedCount} 条`
+        : `${verb} ${selectedCount} 条`;
+    importButton.disabled = !selectedCount;
+  };
 
   m = modal({
     title: options.title || '导入绑定包',
     replace: options.replace ?? undefined,
     guard: () => !importing,
     wide: true,
-    body,
+    bodyComponent: BindleImportPreview,
+    bodyProps: {
+      path,
+      insp,
+      options,
+      batches,
+      tags,
+      entryMaterialRoles,
+      schemes: availableBindleSchemes(),
+      sourceScheme,
+      onFooterUpdate: (state: BindlePreviewFooterState) => {
+        selectedCount = state.selectedCount;
+        reviewing = state.reviewing;
+        applyFooterState();
+      },
+      onChangeScheme: async (nextScheme: string, resetSelect: () => void) => {
+        if (importing) {
+          resetSelect();
+          return;
+        }
+        importing = true;
+        try {
+          const updated = options.reopenWithScheme
+            ? await options.reopenWithScheme(nextScheme)
+            : await Api.inspectBindle(path, nextScheme);
+          await openBindleImportPreview(path, updated, {
+            ...options,
+            replace: m.mask,
+          });
+          reopening = true;
+          m.close();
+        } catch (e) {
+          resetSelect();
+          toast((e as Error).message, 'err');
+        } finally {
+          importing = false;
+        }
+      },
+    },
     onClose: () => {
-      app.unmount();
-      if (!reopening && options.onClose) options.onClose();
+      if (!reopening) options.onClose?.();
     },
     footer: [cancelButton, importButton],
   });
@@ -238,7 +217,7 @@ export async function importBindleFlow(path: string): Promise<void> {
 export function openBindleBatch(
   initialPaths: string[],
   onCloseOrOptions?: (() => void) | BindleBatchDialogOptions,
-): ModalHandle | null {
+): ModalApi | null {
   const opts: BindleBatchDialogOptions =
     typeof onCloseOrOptions === 'function'
       ? { onClose: onCloseOrOptions }
@@ -262,15 +241,16 @@ export function openBindleBatch(
   const initialTags: string[] = [...(batchState.allTags || [])];
   const initialScheme: string = profileState.scheme?.id || '';
 
-  const actionsRef: { current: BindleBatchActions | null } = { current: null };
-  let dialog: ModalHandle | null = null;
+  let dialog!: ModalApi;
+  const getBody = () =>
+    dialog.getBodyComponent<InstanceType<typeof BindleBatchDialog>>();
 
   const footNote = el('span', 'modal-foot-note');
   const closeBtn = mkBtn('关闭', 'ghost', () => {
-    actionsRef.current?.handleCloseClick();
+    getBody()?.handleCloseClick();
   });
   const runBtn = mkBtn('导入所选', 'primary', () => {
-    actionsRef.current?.handleRunClick();
+    getBody()?.handleRunClick();
   });
 
   const applyFooter = (state: BindleBatchFooterState): void => {
@@ -283,58 +263,47 @@ export function openBindleBatch(
     runBtn.textContent = state.runText;
   };
 
-  const body = el('div');
-  const app = createApp(BindleBatchDialog, {
-    initialPaths,
-    initialBatches,
-    initialTags,
-    initialScheme,
-    schemes: availableBindleSchemes(),
-    cleanupSet,
-    onFooterUpdate: applyFooter,
-    onOpenPreview: (
-      path: string,
-      insp: BindleInspection,
-      previewOptions: BindleImportPreviewOptions,
-    ) => openBindleImportPreview(path, insp, previewOptions),
-    onRequestCloseDialog: () => {
-      dialog?.close();
-    },
-    onRegisterActions: (registered: BindleBatchActions) => {
-      actionsRef.current = registered;
-    },
-  });
-  app.mount(body);
-
   dialog = modal({
     title: '批量导入绑定包',
     key: 'bindle-batch',
     wide: true,
-    body,
+    bodyComponent: BindleBatchDialog,
+    bodyProps: {
+      initialPaths,
+      initialBatches,
+      initialTags,
+      initialScheme,
+      schemes: availableBindleSchemes(),
+      cleanupSet,
+      onFooterUpdate: applyFooter,
+      onOpenPreview: (
+        path: string,
+        insp: BindleInspection,
+        previewOptions: BindleImportPreviewOptions,
+      ) => openBindleImportPreview(path, insp, previewOptions),
+      onRequestCloseDialog: () => {
+        dialog.close();
+      },
+    },
     footer: [footNote, closeBtn, runBtn],
-    guard: () => !(actionsRef.current?.isBusy() ?? false),
+    guard: () => !(getBody()?.isBusy() ?? false),
     onClose: () => {
-      actionsRef.current?.markClosed();
-      app.unmount();
-      if (window.ActiveBindleBatch?.mask === dialog?.mask) {
+      if (window.ActiveBindleBatch?.mask === dialog.mask) {
         window.ActiveBindleBatch = null;
       }
       releaseAllStaged();
     },
   });
 
-  if (!dialog.body.contains(body)) {
-    actionsRef.current?.markClosed();
-    app.unmount();
+  if (window.ActiveBindleBatch?.mask === dialog.mask) {
     return dialog;
   }
 
   window.ActiveBindleBatch = {
     mask: dialog.mask,
-    isBusy: () => actionsRef.current?.isBusy() ?? false,
+    isBusy: () => getBody()?.isBusy() ?? false,
     addPaths: (paths: string[], stagedPaths?: string[]) =>
-      actionsRef.current?.addPaths(paths, stagedPaths) ?? 0,
+      getBody()?.addPaths(paths, stagedPaths) ?? 0,
   };
-  actionsRef.current?.startInitialInspect();
   return dialog;
 }

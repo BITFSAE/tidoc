@@ -1,6 +1,4 @@
-import { createApp } from 'vue';
 import { RailwayUI } from '../railway-ui';
-import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
 import { entryState, preferenceState, selectionState, updateState } from './state';
@@ -21,7 +19,6 @@ import {
 } from './entries';
 import { onlineVerificationFlow } from './actions';
 import { modal, mkBtn } from './modal';
-import { loadOcrDetail } from './ocr';
 import EntryDetailModal from '../detail/EntryDetailModal.vue';
 import type {
   DetailNavOptions,
@@ -109,7 +106,6 @@ export async function openEntryDetail(
     return;
   }
 
-  const body = el('div') as HTMLElement;
   const railway = typeof RailwayUI !== 'undefined' && RailwayUI.isRailway(e);
   const reimbBatch = (entryReimbursedBatch(e) || null) as EntryBatchSummary | null;
   const reimbLocked = !!reimbBatch;
@@ -122,8 +118,9 @@ export async function openEntryDetail(
     p.then(cleanup, cleanup);
     return p;
   };
+  let mm!: ModalApi;
   const flushDetailSaves = async (): Promise<boolean> => {
-    blurActiveDetailInput(body);
+    blurActiveDetailInput(mm?.body);
     while (pendingDetailSaves.size) {
       const results = await Promise.all([...pendingDetailSaves]);
       if (results.some((ok) => ok === false)) return false;
@@ -131,7 +128,6 @@ export async function openEntryDetail(
     return entryState.activeDetailEntryId === entryId;
   };
 
-  let mm!: ModalApi;
   const reopen = (opts?: DetailReopenOptions) => reopenEntryDetail(mm, entryId, opts);
 
   const payments = (e.attachments || []).filter((a) => a.type === 'payment_screenshot');
@@ -140,7 +136,7 @@ export async function openEntryDetail(
     && (preferenceState.paymentAiAvailable || payments.some((a) => a.recognition_status))
   );
   const payAiFlagged = (e.check_lines || []).some((line) => line.category === 'payment' && !line.reviewed);
-  const vueApp = createApp(EntryDetailModal, {
+  const bodyProps = {
     entry: e,
     reimbBatch,
     reimbLocked,
@@ -157,8 +153,7 @@ export async function openEntryDetail(
       mm.close();
       void onlineVerificationFlow(entryId);
     },
-  });
-  vueApp.mount(body);
+  };
 
   const stepDetail = (delta: number, fromButton = false): boolean => {
     const ids = detailEntryIds();
@@ -183,9 +178,9 @@ export async function openEntryDetail(
     headerActions: [navControl, hubAction].filter(Boolean) as HTMLElement[],
     replace: prevMask || undefined,
     wide: true,
-    body,
+    bodyComponent: EntryDetailModal,
+    bodyProps,
     onClose: () => {
-      vueApp.unmount();
       if (entryState.activeDetailModal === mm) {
         entryState.activeDetailEntryId = null;
         entryState.activeDetailModal = null;
@@ -265,20 +260,4 @@ export async function openEntryDetail(
     if (!canStepDetail()) return;
     stepDetail(ev.button === 3 ? -1 : 1, false);
   });
-  AdapterUI.decorateEntry(body, e, () => reopen({ affectsStatus: true }));
-  if (reimbLocked) {
-    body.querySelectorAll('.adapter-entry button').forEach((node) => {
-      const btn = node as HTMLButtonElement;
-      btn.disabled = true;
-      btn.title = '所属批次已报销锁定，不可修改';
-    });
-  }
-
-  // ---- 阿里云识别结果（有差异时默认展开）：必须在 modal 创建后再加载，
-  // loadOcrDetail 的回调会引用 mm，提前调用会触发 TDZ 错误。
-  const ocrSection = body.querySelector('#deOcrSection') as HTMLDetailsElement | null;
-  if (ocrSection) {
-    if (e.ocr_pending) ocrSection.open = true;
-    void loadOcrDetail(body.querySelector('#deOcrBody'), mm, entryId, e.items || [], { readonly: reimbLocked });
-  }
 }

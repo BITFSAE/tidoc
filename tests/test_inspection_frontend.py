@@ -8,23 +8,21 @@ def test_inspection_dialog_explicit_replace_keep_and_cancel():
 (async () => {
   const detail = {existing_ids: ['one', 'two'], attachments: [
     {id: 'one', original_name: 'first.pdf'}, {id: 'two', original_name: 'second.pdf'}]};
-  let config, focused;
-  mkBtn = (text, style, onclick) => ({text, onclick, focus: () => {focused = text;}});
-  modal = options => {config = options; return {close() {options.onClose();}};};
+  let config;
+  observeDialogs(dialog => { config = dialog; });
   const replace = askInspectionReplacement(detail);
-  assert.equal(focused, '取消');
-  document.body.appendChild(config.body);
+  assert.equal(document.activeElement.textContent, '取消');
   config.body.querySelector('[data-inspection-replace] .select-trigger').click();
   const menu = document.getElementById('selectMenu');
   assert.equal(menu.querySelector('[aria-selected="true"]').dataset.value, 'two');
   menu.querySelector('[data-value="one"]').click();
-  config.footer.find(btn => btn.text === '替换所选查验单').onclick();
+  config.footer.find(btn => btn.textContent === '替换所选查验单').onclick();
   assert.deepEqual(await replace, {inspection_action: 'replace', inspection_existing_ids: ['one','two'], inspection_replace_id: 'one'});
   const keep = askInspectionReplacement(detail);
-  config.footer.find(btn => btn.text === '仍添加一份').onclick();
+  config.footer.find(btn => btn.textContent === '仍添加一份').onclick();
   assert.equal((await keep).inspection_action, 'keep');
   const cancel = askInspectionReplacement(detail);
-  config.onClose();
+  config.close();
   assert.equal(await cancel, null);
 })().catch(e => {console.error(e);process.exitCode=1;});
 """)

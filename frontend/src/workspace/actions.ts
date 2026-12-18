@@ -29,7 +29,6 @@ import OnlineVerificationModal from '../actions/OnlineVerificationModal.vue';
 import QuickNoteModal from '../actions/QuickNoteModal.vue';
 import QuickPaidModal from '../actions/QuickPaidModal.vue';
 import RecognizedPaymentModal from '../actions/RecognizedPaymentModal.vue';
-import UseInvoiceTotalModal from '../actions/UseInvoiceTotalModal.vue';
 import CheckLines from '../entries/CheckLines.vue';
 import { type ContextMenuElement, buildEntryContextMenu, dismissContextMenu, presentContextMenu } from '../actions/contextMenu';
 import {
@@ -84,20 +83,16 @@ export async function quickPaidFlow(e: ActionEntryLike): Promise<void> {
     return;
   }
   const cur = (await Api.getEntry(e.id)).fields?.paid_amount?.current || '';
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValue: () => string }>(body, QuickPaidModal, {
-    initialValue: cur,
-  });
   let m!: ModalApi;
   m = modal({
     title: '填写实付金额',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: QuickPaidModal,
+    bodyProps: { initialValue: cur },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
       mkBtn('保存', 'primary', async () => {
         try {
-          const val = mounted.instance.getValue();
+          const val = m.getBodyComponent<{ getValue: () => string }>()?.getValue() ?? '';
           await Api.updateField(e.id, 'paid_amount', val, profileState.currentProfileId);
           m.close();
           await syncEntryAfterChange(e.id, { affectsStatus: true });
@@ -108,7 +103,7 @@ export async function quickPaidFlow(e: ActionEntryLike): Promise<void> {
       }),
     ],
   });
-  setTimeout(() => (body.querySelector('#qpInput') as HTMLElement | null)?.focus(), 20);
+  setTimeout(() => (m.body.querySelector('#qpInput') as HTMLElement | null)?.focus(), 20);
 }
 
 export function askInspectionReplacement(detail: InspectionConflictDetail): Promise<InspectionChoice | null> {
@@ -116,16 +111,12 @@ export function askInspectionReplacement(detail: InspectionConflictDetail): Prom
     const attachments = detail.attachments || [];
     let decided = false;
     let dialog!: ModalApi;
-    const body = el('div') as HTMLElement;
-    const mounted = mountVue<{ getReplaceId: () => string }>(
-      body,
-      InspectionReplacementModal,
-      { attachments },
-    );
     const finish = (action: 'keep' | 'replace' | null): void => {
       if (decided) return;
       decided = true;
-      const replaceId = action ? mounted.instance.getReplaceId() : '';
+      const replaceId = action
+        ? (dialog.getBodyComponent<{ getReplaceId: () => string }>()?.getReplaceId() ?? '')
+        : '';
       const choice: InspectionChoice | null = action ? {
         inspection_action: action,
         inspection_existing_ids: detail.existing_ids,
@@ -137,13 +128,11 @@ export function askInspectionReplacement(detail: InspectionConflictDetail): Prom
     const cancel = mkBtn('取消', 'ghost', () => finish(null)) as HTMLButtonElement;
     dialog = modal({
       title: '已有查验单',
-      body,
+      bodyComponent: InspectionReplacementModal,
+      bodyProps: { attachments },
       compact: true,
       transient: true,
-      onClose: () => {
-        mounted.unmount();
-        finish(null);
-      },
+      onClose: () => finish(null),
       footer: [
         cancel,
         mkBtn('仍添加一份', 'ghost', () => finish('keep')),
@@ -206,30 +195,26 @@ export async function onlineVerificationFlow(entryId: string): Promise<void> {
     return;
   }
 
-  const body = el('div', 'verification-flow') as HTMLElement;
-  const mounted = mountVue<VerificationModalHandle>(body, OnlineVerificationModal, {
-    info,
-    watchDirectory: preferenceState.verificationWatchDirectory,
-    trashSource: !!preferenceState.verificationTrashSource,
-  });
-
   let sessionId = '';
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let attached = false;
   let closed = false;
 
+  let m!: ModalApi;
+  const bodyComp = (): VerificationModalHandle | null => (
+    m?.getBodyComponent<VerificationModalHandle>() ?? null
+  );
   const setStatus = (state: string, title: string, detail = ''): void => {
-    mounted.instance.setStatus(state, title, detail);
+    bodyComp()?.setStatus(state, title, detail);
   };
   const setLocked = (locked: boolean): void => {
-    mounted.instance.setLocked(locked);
+    bodyComp()?.setLocked(locked);
   };
   const stopPolling = (): void => {
     if (pollTimer) clearTimeout(pollTimer);
     pollTimer = null;
   };
 
-  let m!: ModalApi;
   let openBtn!: HTMLButtonElement;
   let closeBtn!: HTMLButtonElement;
 
@@ -315,18 +300,19 @@ export async function onlineVerificationFlow(entryId: string): Promise<void> {
   };
 
   openBtn = mkBtn('打开查验官网', 'primary', async () => {
-    const values = mounted.instance.getFields() ?? {};
+    const comp = bodyComp();
+    const values = comp?.getFields() ?? {};
     if (!values.invoice_no || !values.invoice_date || !values.verification_value) {
       setStatus('error', '信息还不完整', '请填写发票号码、开票日期和价税合计。');
       return;
     }
-    const auto = mounted.instance.isAuto() ?? false;
+    const auto = comp?.isAuto() ?? false;
     openBtn.disabled = true;
     setLocked(true);
     setStatus('working', '正在打开官网',
       auto ? 'AI 会自动填写验证码并提交，请等待查验结果…' : '加载完成后请填写验证码并点击“查验”…');
     try {
-      const saveChoice = mounted.instance.getSaveChoice() ?? null;
+      const saveChoice = comp?.getSaveChoice() ?? null;
       const result = await Api.startInvoiceVerification(entryId, values, auto, saveChoice);
       sessionId = result.session_id;
       openBtn.style.display = 'none';
@@ -345,15 +331,20 @@ export async function onlineVerificationFlow(entryId: string): Promise<void> {
   closeBtn = mkBtn('取消', 'ghost', () => m.close()) as HTMLButtonElement;
   m = modal({
     title: '在线查验',
-    body,
+    bodyComponent: OnlineVerificationModal,
+    bodyProps: {
+      info,
+      watchDirectory: preferenceState.verificationWatchDirectory,
+      trashSource: !!preferenceState.verificationTrashSource,
+    },
     footer: [chooseBtn, closeBtn, openBtn],
     onClose: () => {
       closed = true;
       stopPolling();
-      mounted.unmount();
       if (sessionId) Api.closeInvoiceVerification(sessionId).catch(() => {});
     },
   });
+  m.body.classList.add('verification-flow');
   m.foot.classList.add('verification-foot');
 }
 
@@ -370,7 +361,6 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
   }
 
   const aiReady = !!preferenceState.paymentAiAvailable;
-  const body = el('div', 'verification-batch') as HTMLElement;
   let jobId = '';
   let timer: ReturnType<typeof setTimeout> | null = null;
   let done = false;
@@ -380,12 +370,15 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
   let startBtn!: HTMLButtonElement;
   let stopBtn!: HTMLButtonElement;
   let closeBtn!: HTMLButtonElement;
+  const bodyComp = (): BatchVerificationModalHandle | null => (
+    m?.getBodyComponent<BatchVerificationModalHandle>() ?? null
+  );
 
   const poll = async (): Promise<void> => {
     if (!jobId || done) return;
     try {
       const job = (await Api.invoiceVerificationBatchStatus(jobId)) as VerificationBatchJob;
-      mounted.instance.applyJobProgress(job, skippedHere);
+      bodyComp()?.applyJobProgress(job, skippedHere);
       if (job.done) {
         done = true;
         stopBtn.style.display = 'none';
@@ -397,17 +390,18 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
       timer = setTimeout(poll, 1500);
     } catch (err) {
       timer = setTimeout(poll, 2500);
-      mounted.instance.setSummary(`读取进度失败：${asErrorMessage(err)}`);
+      bodyComp()?.setSummary(`读取进度失败：${asErrorMessage(err)}`);
     }
   };
 
   startBtn = mkBtn('开始查验', 'primary', async () => {
-    const selectedIds = mounted.instance.getSelectedEntryIds() ?? [];
-    const concurrency = mounted.instance.getConcurrency() ?? 2;
-    const replaceExisting = mounted.instance.getReplaceExisting() ?? false;
+    const comp = bodyComp();
+    const selectedIds = comp?.getSelectedEntryIds() ?? [];
+    const concurrency = comp?.getConcurrency() ?? 2;
+    const replaceExisting = comp?.getReplaceExisting() ?? false;
     startBtn.disabled = true;
     startBtn.textContent = '正在打开…';
-    mounted.instance.setRunning(true);
+    comp?.setRunning(true);
     try {
       const job = (await Api.startInvoiceVerificationBatch(
         selectedIds,
@@ -422,8 +416,8 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
     } catch (err) {
       startBtn.disabled = false;
       startBtn.textContent = '开始查验';
-      mounted.instance.setRunning(false);
-      mounted.instance.setSummary(asErrorMessage(err));
+      comp?.setRunning(false);
+      comp?.setSummary(asErrorMessage(err));
     }
   }) as HTMLButtonElement;
 
@@ -440,23 +434,22 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
   stopBtn.disabled = true;
   closeBtn = mkBtn('关闭', 'ghost', () => m.requestClose()) as HTMLButtonElement;
 
-  const mounted = mountVue<BatchVerificationModalHandle>(body, BatchVerificationModal, {
-    entries,
-    aiReady,
-    onOpenDevSettings: () => {
-      // 没配 Key 时从这里直接进设置，省去自己找开发者选项。
-      try { localStorage.setItem('tidoc.settings.devOptionsOpen', '1'); } catch (_) { /* 忽略 */ }
-      m.close();
-      openSettings();
-    },
-    onPlanChange: (runnableCount: number) => {
-      startBtn.disabled = !aiReady || !runnableCount;
-    },
-  });
-
   m = modal({
     title: '批量查验',
-    body,
+    bodyComponent: BatchVerificationModal,
+    bodyProps: {
+      entries,
+      aiReady,
+      onOpenDevSettings: () => {
+        // 没配 Key 时从这里直接进设置，省去自己找开发者选项。
+        try { localStorage.setItem('tidoc.settings.devOptionsOpen', '1'); } catch (_) { /* 忽略 */ }
+        m.close();
+        openSettings();
+      },
+      onPlanChange: (runnableCount: number) => {
+        startBtn.disabled = !aiReady || !runnableCount;
+      },
+    },
     wide: true,
     footer: [closeBtn, stopBtn, startBtn],
     // 关闭窗口会取消剩余条目，进行中先确认，避免误以为会在后台继续。
@@ -468,10 +461,10 @@ export async function openBatchVerification(ids: string[]): Promise<void> {
     })),
     onClose: () => {
       if (timer) clearTimeout(timer);
-      mounted.unmount();
       if (jobId && !done) Api.cancelInvoiceVerificationBatch(jobId).catch(() => {});
     },
   });
+  m.body.classList.add('verification-batch');
 }
 
 export async function maybeSetPaidFromInvoice(entryId: string): Promise<void> {
@@ -488,32 +481,11 @@ export async function maybeSetPaidFromInvoice(entryId: string): Promise<void> {
 }
 
 export function askUseInvoiceTotal(total: string | number, alreadyDefault: boolean): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let m!: ModalApi;
-    const done = (value: boolean): void => {
-      if (settled) return;
-      settled = true;
-      m.close();
-      resolve(value);
-    };
-    const body = el('div', 'hint') as HTMLElement;
-    const mounted = mountVue(body, UseInvoiceTotalModal);
-    m = modal({
-      title: '实付金额',
-      body,
-      footer: [
-        mkBtn('修改实付', 'ghost', () => done(false)),
-        mkBtn(`${alreadyDefault ? '保持' : '按'} ${fmtMoney(total)}`, 'primary', () => done(true)),
-      ],
-      onClose: () => {
-        mounted.unmount();
-        if (!settled) {
-          settled = true;
-          resolve(false);
-        }
-      },
-    });
+  return confirmDialog({
+    title: '实付金额',
+    message: '付款截图已添加。',
+    cancelText: '修改实付',
+    confirmText: `${alreadyDefault ? '保持' : '按'} ${fmtMoney(total)}`,
   });
 }
 
@@ -582,23 +554,21 @@ export function askUseRecognizedPaymentAmount(
       m.close();
       resolve(value);
     };
-    const body = el('div') as HTMLElement;
-    const mounted = mountVue(body, RecognizedPaymentModal, {
-      amountSummary: paymentAmountSummary(amounts),
-      notes,
-      invoiceTotalText: invoiceTotal ? fmtMoney(invoiceTotal) : '',
-      invoiceMatchesSum: sameMoney(sum, invoiceTotal),
-    });
     m = modal({
       title: '实付金额',
-      body,
+      bodyComponent: RecognizedPaymentModal,
+      bodyProps: {
+        amountSummary: paymentAmountSummary(amounts),
+        notes,
+        invoiceTotalText: invoiceTotal ? fmtMoney(invoiceTotal) : '',
+        invoiceMatchesSum: sameMoney(sum, invoiceTotal),
+      },
       footer: [
         mkBtn(currentPaid ? `保持当前 ${fmtMoney(currentPaid)}` : '暂不修改', 'ghost', () => done('keep')),
         mkBtn('手动填写', 'ghost', () => done('manual')),
         mkBtn(`按截图 ${fmtMoney(sum)}`, 'primary', () => done('use')),
       ],
       onClose: () => {
-        mounted.unmount();
         if (!settled) {
           settled = true;
           resolve('keep');
@@ -709,20 +679,16 @@ export function showContextMenu(
 
 export async function batchEntryNoteFlow(e: ActionEntryLike): Promise<void> {
   const batch = batchState.currentBatch || await Api.getBatch(actualBatchId());
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValue: () => string }>(body, BatchEntryNoteModal, {
-    initialValue: batch?.entry_notes?.[e.id] || '',
-  });
   let m!: ModalApi;
   m = modal({
     title: '批次催办备注',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: BatchEntryNoteModal,
+    bodyProps: { initialValue: batch?.entry_notes?.[e.id] || '' },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
       mkBtn('保存', 'primary', async () => {
         try {
-          const val = mounted.instance.getValue().trim();
+          const val = (m.getBodyComponent<{ getValue: () => string }>()?.getValue() ?? '').trim();
           await Api.setBatchEntryNote(actualBatchId(), e.id, val);
           m.close();
           await refreshEntries();
@@ -733,25 +699,21 @@ export async function batchEntryNoteFlow(e: ActionEntryLike): Promise<void> {
       }),
     ],
   });
-  setTimeout(() => (body.querySelector('#batchEntryNote') as HTMLElement | null)?.focus(), 20);
+  setTimeout(() => (m.body.querySelector('#batchEntryNote') as HTMLElement | null)?.focus(), 20);
 }
 
 export async function quickNoteFlow(e: ActionEntryLike): Promise<void> {
   const cur = (await Api.getEntry(e.id)).fields?.notes?.current || '';
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValue: () => string }>(body, QuickNoteModal, {
-    initialValue: cur,
-  });
   let m!: ModalApi;
   m = modal({
     title: '条目备注',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: QuickNoteModal,
+    bodyProps: { initialValue: cur },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
       mkBtn('保存', 'primary', async () => {
         try {
-          const val = mounted.instance.getValue();
+          const val = m.getBodyComponent<{ getValue: () => string }>()?.getValue() ?? '';
           await Api.updateField(e.id, 'notes', val, profileState.currentProfileId);
           m.close();
           await syncEntryAfterChange(e.id, { searchable: true, notes: true });

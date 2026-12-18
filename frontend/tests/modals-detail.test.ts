@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { defineComponent, h, ref } from 'vue';
+import { defineComponent, h, onUnmounted } from 'vue';
 import BatchVerificationModal from '@/actions/BatchVerificationModal.vue';
 import type { ActionEntryLike, BatchVerificationModalHandle, VerificationBatchJob } from '@/actions/types';
+import ConfirmDialog from '@/dialogs/ConfirmDialog.vue';
 import EntryDetailModal from '@/detail/EntryDetailModal.vue';
-import ModalFrame from '@/dialogs/ModalFrame.vue';
 import SelectField from '@/select/SelectField.vue';
 import { quickPaidFlow } from '@/workspace/actions';
 import { confirmDialog, mkBtn, modal, openOnce } from '@/workspace/modal';
@@ -40,8 +40,9 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
     let allowClose = false;
     const first = modal({
       title: '首层窗口',
+      bodyComponent: ConfirmDialog,
+      bodyProps: { message: '内容' },
       key: 'same-key',
-      body: '<p class="first-body">内容</p>',
       guard: () => allowClose,
       footer: [mkBtn('确定', 'primary')],
     });
@@ -50,7 +51,7 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
     assert.equal(modalRoot.children.length, 1);
 
     // 相同 key 不重复创建，直接返回现有实例
-    const duplicate = modal({ title: '重复窗口', key: 'same-key', body: '<p>ignored</p>' });
+    const duplicate = modal({ title: '重复窗口', key: 'same-key', bodyComponent: ConfirmDialog });
     assert.equal(duplicate, first);
     assert.equal(modalRoot.children.length, 1);
 
@@ -70,6 +71,7 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
     assert.equal((first.mask as HTMLElement).inert, true);
 
     const confirmBtns = modalRoot.children[1].querySelectorAll('.modal-foot button');
+    assert.equal(document.activeElement, confirmBtns[0]);
     (confirmBtns[1] as HTMLButtonElement).click();
     assert.equal(await pendingConfirm, true);
     assert.equal(modalRoot.children.length, 1);
@@ -98,60 +100,44 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
 
     try {
       const openerBtn = document.createElement('button');
-      openerBtn.textContent = '打开声明式弹窗';
+      openerBtn.textContent = '打开弹窗';
       appEl.appendChild(openerBtn);
       openerBtn.focus();
 
-      // 1. 声明式 ModalFrame (v-model)：统一聚焦、Enter 提交、Tab 环绕、遮罩防误触、guard 与层级叠加
-      const open = ref(false);
-      const allowClose = ref(false);
+      let allowClose = false;
       let saveClicks = 0;
       let closeEvents = 0;
-
-      const mountedFrame = mountComponent(defineComponent({
-        setup() {
-          return () => h(
-            ModalFrame,
-            {
-              modelValue: open.value,
-              'onUpdate:modelValue': (v: boolean) => { open.value = v; },
-              onClose: () => { closeEvents += 1; },
-              title: '声明式窗体',
-              modalKey: 'decl-modal',
-              guard: () => allowClose.value,
-            },
-            {
-              'header-actions': () => [
-                h('button', { type: 'button', class: 'modal-head-action', id: 'declHeadHelp' }, '帮助'),
-              ],
-              default: () => [
-                h('input', { id: 'declInput', type: 'text', value: 'abc' }),
-                h('textarea', { id: 'declArea', value: 'note' }),
-                h('select', { id: 'declRawSelect' }, [h('option', { value: '1' }, '原生保留')]),
-              ],
-              footer: () => [
-                h('button', { type: 'button', class: 'btn ghost', id: 'declCancel', onClick: () => { open.value = false; } }, '取消'),
-                h('button', { type: 'button', class: 'btn primary', id: 'declSave', onClick: () => { saveClicks += 1; } }, '保存'),
-              ],
-            },
-          );
-        },
-      }));
-
-      open.value = true;
+      let unmounts = 0;
+      const help = mkBtn('帮助', 'ghost');
+      const save = mkBtn('保存', 'primary', () => { saveClicks += 1; });
+      const form = modal({
+        key: 'decl-modal',
+        title: '编辑条目',
+        guard: () => allowClose,
+        onClose: () => { closeEvents += 1; },
+        headerActions: [help],
+        bodyComponent: defineComponent({
+          setup() {
+            onUnmounted(() => { unmounts += 1; });
+            return () => [
+              h('input', { id: 'declInput', type: 'text', value: 'abc' }),
+              h('textarea', { id: 'declArea', value: 'note' }),
+            ];
+          },
+        }),
+        footer: [save],
+      });
       await flush();
-
+      assert.ok(form.body.querySelector(':scope > #declInput'));
       assert.equal(modalRoot.children.length, 1);
       const declMask = modalRoot.children[0] as HTMLElement & { _onResume?: (closed: HTMLElement) => void };
       assert.equal(declMask.dataset.modalKey, 'decl-modal');
       assert.equal(declMask.style.zIndex, '51');
       assert.equal(appEl.inert, true);
-      // 不再增强原生 <select>
-      assert.equal(declMask.querySelector('#declRawSelect')?.closest('.select-field'), null);
 
       const declInput = document.getElementById('declInput') as HTMLInputElement;
       const declArea = document.getElementById('declArea') as HTMLTextAreaElement;
-      const declSave = document.getElementById('declSave') as HTMLButtonElement;
+      const declSave = save;
       assert.equal(document.activeElement, declInput);
       assert.equal(declInput.selectionStart, 3);
 
@@ -165,20 +151,20 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
 
       declSave.focus();
       declSave.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
-      assert.equal(document.activeElement, document.getElementById('declHeadHelp'));
+      assert.equal(document.activeElement, help);
 
       // 弹窗内拖拽到遮罩不关闭；直接点击遮罩受 guard 拦截
       declInput.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       declMask.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await flush();
-      assert.equal(open.value, true);
+      assert.equal(form.mask.isConnected, true);
 
       declMask.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       declMask.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       await flush();
-      assert.equal(open.value, true);
+      assert.equal(form.mask.isConnected, true);
 
-      // 2. 在声明式弹窗上叠加命令式 modal() 与 transient confirmDialog()，验证栈、_onResume 与焦点归还
+      // 2. 在弹窗上叠加命令式 modal() 与 transient confirmDialog()，验证栈、_onResume 与焦点归还
       const resumed: string[] = [];
       declMask._onResume = (closed) => {
         resumed.push(closed.dataset.modalKey || 'anon');
@@ -187,9 +173,10 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
       declSave.focus();
       const topModal = modal({
         title: '上层命令式窗体',
+        bodyComponent: ConfirmDialog,
+        bodyProps: { message: '确认继续' },
         key: 'imp-top',
         compact: true,
-        body: '<p>内容</p>',
         footer: [mkBtn('完成', 'primary', () => topModal.close())],
       });
       await flush();
@@ -221,19 +208,21 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
       await flush();
       assert.deepEqual(resumed, ['imp-top']);
 
-      // 声明式弹窗自身按下 Escape（放行 guard 后）关闭并归还焦点给 openerBtn
-      allowClose.value = true;
+      // 弹窗自身按下 Escape（放行 guard 后）关闭并归还焦点给 openerBtn
+      allowClose = true;
       declMask.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await flush();
-      assert.equal(open.value, false);
+      assert.equal(form.mask.isConnected, false);
       assert.equal(closeEvents, 1);
       assert.equal(modalRoot.children.length, 0);
       assert.equal(appEl.inert, false);
       assert.equal(document.activeElement, openerBtn);
-      mountedFrame.unmount();
+      form.close();
+      assert.equal(unmounts, 1);
 
       // 3. openOnce 去重、is-deferred 遮罩保护与 replace 替换过渡
       const onceResult = await openOnce('once-k', async (pending) => {
+        assert.ok(pending.body.firstElementChild);
         assert.equal(pending.mask.classList.contains('is-deferred'), true);
         pending.mask.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         pending.mask.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -284,56 +273,6 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
       }, '加载中');
 
       assert.equal(onceResult, 'ok');
-      assert.equal(modalRoot.children.length, 0);
-      assert.equal(appEl.inert, false);
-
-      // 4. 声明式弹窗 closeOnEsc=false 时，第一次 Esc 仍关闭嵌套 SelectField，第二次 Esc 不关闭弹窗
-      const keepOpen = ref(true);
-      const keepSelect = ref('x');
-      const escGuardFrame = mountComponent(defineComponent({
-        setup() {
-          return () => h(
-            ModalFrame,
-            {
-              open: keepOpen.value,
-              'onUpdate:open': (v: boolean) => { keepOpen.value = v; },
-              closeOnEsc: false,
-              title: '禁 Esc 窗体',
-            },
-            {
-              default: () => h(SelectField, {
-                id: 'declSelect',
-                modelValue: keepSelect.value,
-                'onUpdate:modelValue': (v: string) => { keepSelect.value = v; },
-                options: [
-                  { value: 'x', label: 'X' },
-                  { value: 'y', label: 'Y' },
-                ],
-                ariaLabel: '声明式下拉',
-              }),
-            },
-          );
-        },
-      }));
-      await flush();
-
-      const declTrigger = document.getElementById('declSelect') as HTMLButtonElement;
-      declTrigger.focus();
-      declTrigger.click();
-      await flush();
-      const sharedMenu = document.getElementById('selectMenu') as HTMLElement;
-      assert.equal(sharedMenu.hidden, false);
-
-      declTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await flush();
-      assert.equal(sharedMenu.hidden, true);
-      assert.equal(keepOpen.value, true);
-
-      declTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await flush();
-      assert.equal(keepOpen.value, true);
-      escGuardFrame.unmount();
-      await flush();
       assert.equal(modalRoot.children.length, 0);
       assert.equal(appEl.inert, false);
     } finally {
@@ -501,6 +440,7 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
       correct_locked_field: () => detail,
       update_field: () => detail,
       review_check_lines: () => reviewedDetail,
+      get_ocr_result: () => ({}),
       list_batches: () => [],
     });
 
@@ -514,7 +454,7 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
       showPayAiSection: false,
       payAiFlagged: false,
       trackDetailSave: async (fn: () => Promise<boolean>) => fn(),
-      getModal: () => ({ mask: host, body: host, foot: host, close: () => {}, requestClose: async () => {} }),
+      getModal: () => ({ mask: host, body: host, foot: host, close: () => {}, getBodyComponent: () => null, requestClose: async () => {} }),
       onReopen: async () => {
         reopenCount++;
       },
@@ -578,7 +518,7 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
       reimbLocked: true,
       railway: false,
       banner: null,
-      showOcrSection: false,
+      showOcrSection: true,
       showPayAiSection: false,
       payAiFlagged: false,
       trackDetailSave: async (fn: () => Promise<boolean>) => fn(),
@@ -587,7 +527,7 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
         body: lockedMount.host,
         foot: lockedMount.host,
         close: () => {},
-        requestClose: async () => {},
+        getBodyComponent: () => null, requestClose: async () => {},
       }),
       onReopen: async () => {},
       onOnlineVerification: () => {},
@@ -600,5 +540,12 @@ describe('Modal / QuickPaid / BatchVerification / EntryDetailModal 弹窗与详�
     assert.equal((lockedMount.host.querySelector('[data-edit="paid_amount"]') as HTMLInputElement).disabled, true);
     assert.equal(lockedMount.host.querySelector('[data-locked="invoice_no"] .locked-input'), null);
     assert.ok(lockedMount.host.querySelector('[data-edit="notes"]'));
+    await flush();
+    assert.deepEqual(bridge.callsFor('get_ocr_result').map(call => call.args), [['e-detail']]);
+    assert.ok(lockedMount.host.querySelector('#deOcrBody'));
+    const rebind = lockedMount.host.querySelector<HTMLButtonElement>('.adapter-entry button');
+    assert.ok(rebind?.disabled);
+    assert.match(rebind.title, /已报销锁定/);
+    lockedMount.unmount();
   });
 });

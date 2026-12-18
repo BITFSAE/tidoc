@@ -9,6 +9,7 @@ import {
   loadBatches,
   loadProfiles,
   mkBtn,
+  modal,
   openEntryDetail,
   refreshEntries,
   setHubReviewFilter,
@@ -16,6 +17,7 @@ import {
   taskProgress,
   toast,
   uiIcon,
+  type ModalApi,
 } from '../app';
 import { batchState, filterState } from '../workspace/state';
 import HubBatchBar from './HubBatchBar.vue';
@@ -33,7 +35,6 @@ import {
   isAdmin,
   isHubSessionCurrent,
   matchesCurrentHub,
-  mountVueModal,
 } from './state';
 import {
   SYNC_LABELS,
@@ -41,7 +42,6 @@ import {
   type HubBatchLink,
   type HubSettingsState,
   type HubSpace,
-  type ModalHandle,
   type TidocBatch,
   type TidocEntry,
 } from './types';
@@ -543,7 +543,7 @@ export async function openBatchSharing(
 ): Promise<void> {
   const shared = batch ? batchInfo(batch) : null;
   if (shared && batch) {
-    let dialog: ModalHandle;
+    let dialog: ModalApi;
     const unlink = mkBtn('取消关联', 'ghost danger push-left', async () => {
       if (!confirm('取消关联后停止同步，本机和共享批次中的条目都会保留。继续吗？')) return;
       unlink.disabled = true;
@@ -558,9 +558,11 @@ export async function openBatchSharing(
       }
     });
     const doneBtn = mkBtn('完成', 'primary', () => dialog.close());
-    ({ modalHandle: dialog } = mountVueModal(
-      HubBatchSharingModal,
-      {
+    dialog = modal({
+      title: '共享设置',
+      compact: true,
+      bodyComponent: HubBatchSharingModal,
+      bodyProps: {
         batch,
         shared,
         choices: [],
@@ -576,12 +578,8 @@ export async function openBatchSharing(
           await syncBatch(batch);
         },
       },
-      {
-        title: '共享设置',
-        compact: true,
-        footer: [unlink, doneBtn],
-      },
-    ));
+      footer: [unlink, doneBtn],
+    });
     return;
   }
 
@@ -598,13 +596,13 @@ export async function openBatchSharing(
   const choices = spaces.filter((item) => item.status !== 'archived');
   const canCreateSpace = !!(batch && !space);
   const allowNewSpaceInitial = !!(isAdmin() && canCreateSpace);
-  let dialog: ModalHandle;
-  let vmRef: { getSelection: () => { spaceId: string; autoSync: boolean } } | null = null;
+  let dialog: ModalApi;
   const confirmBtn = mkBtn(batch ? '共享并同步' : '加入并同步', 'primary', async () => {
-    if (!vmRef) return;
+    const body = dialog.getBodyComponent<InstanceType<typeof HubBatchSharingModal>>();
+    if (!body) return;
     confirmBtn.disabled = true;
     try {
-      const { spaceId, autoSync } = vmRef.getSelection();
+      const { spaceId, autoSync } = body.getSelection();
       const result = await Api.hubLinkBatch(batch?.id || '', spaceId, autoSync);
       dialog.close();
       await refreshState();
@@ -618,11 +616,11 @@ export async function openBatchSharing(
     }
   });
   confirmBtn.disabled = !choices.length && !allowNewSpaceInitial;
-  ({ modalHandle: dialog, vm: vmRef } = mountVueModal<{
-    getSelection: () => { spaceId: string; autoSync: boolean };
-  }>(
-    HubBatchSharingModal,
-    {
+  dialog = modal({
+    title: batch ? `共享「${batch.name}」` : '加入共享批次',
+    compact: true,
+    bodyComponent: HubBatchSharingModal,
+    bodyProps: {
       batch,
       shared: null,
       choices,
@@ -631,10 +629,6 @@ export async function openBatchSharing(
       onAutoSyncChanged: async () => {},
       onDetachSuccess: async () => {},
     },
-    {
-      title: batch ? `共享「${batch.name}」` : '加入共享批次',
-      compact: true,
-      footer: [mkBtn('取消', 'ghost', () => dialog.close()), confirmBtn],
-    },
-  ));
+    footer: [mkBtn('取消', 'ghost', () => dialog.close()), confirmBtn],
+  });
 }

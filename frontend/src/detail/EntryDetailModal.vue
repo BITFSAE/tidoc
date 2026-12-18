@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
+import { AdapterUI } from '../adapter-ui';
+import EntryAdapterSection from '../adapter/EntryAdapterSection.vue';
+import OcrDetailPanel from '../workspace/ocr/OcrDetailPanel.vue';
 import { Api } from '../api';
 import { RailwayUI } from '../railway-ui';
 import RailwayDetailSummary from '../railway/RailwayDetailSummary.vue';
@@ -290,7 +293,14 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
     :open="Boolean(entry.ocr_pending)"
   >
     <summary>阿里云识别<template v-if="entry.ocr_pending"> <span class="badge warning">待确认</span></template></summary>
-    <div id="deOcrBody" class="ocr-detail-body"><div class="hint">正在读取识别结果…</div></div>
+    <div id="deOcrBody" class="ocr-detail-body">
+      <OcrDetailPanel
+        :get-modal="getModal"
+        :entry-id="entry.id"
+        :current-items="entry.items || []"
+        :readonly="reimbLocked"
+      />
+    </div>
   </details>
 
   <details
@@ -306,4 +316,12 @@ function onEditableCommit(field: string, nextValue: string): Promise<boolean> {
   </details>
 
   <DetailHistory :history="entry.history || []" />
+  <details class="detail-section minor-section adapter-entry">
+    <EntryAdapterSection
+      :entry="entry"
+      :locked="reimbLocked"
+      :on-edit-fields="() => AdapterUI.editFields('entry', entry.id, null, null, () => onReopen({ affectsStatus: true }))"
+      :on-rebind="() => AdapterUI.rebind([entry.id])"
+    />
+  </details>
 </template>

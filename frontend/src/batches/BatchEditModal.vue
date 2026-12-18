@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import type { Batch } from '../api';
-import type { BatchFormValues } from './types';
+import type { BatchFormValues, BatchLike } from './types';
 
 const props = defineProps<{
-  batch: Batch;
+  batch: BatchLike;
   reimbursed: boolean;
   onOpenBatchFields: () => void;
 }>();

@@ -101,31 +101,13 @@ const context = ctx.sandbox;
 doc = context.document;
 const barEl = doc.querySelector('#hubBatchBar');
 context.el = el;
-context.$ = (selector) => (selector === '#hubBatchBar' ? barEl : doc.querySelector(selector));
-context.mkBtn = (textContent, _style, onclick) => Object.assign(el('button'), {textContent, onclick});
+context.$ = (selector, root = doc) => root.querySelector(selector);
+context.handleSecondaryLaunch = () => {};
+const { modal, mkBtn } = ctx.loadSubModule(path.join(FRONTEND_SRC, 'workspace/modal.ts'));
+context.mkBtn = mkBtn;
 context.modal = (options) => {
-  const mask = el('div', 'modal-mask');
-  const box = el('div', 'modal');
-  const bodyWrap = el('div', 'modal-body');
-  if (typeof options.body === 'string') {
-    bodyWrap.innerHTML = options.body;
-  } else if (options.body) {
-    bodyWrap.appendChild(options.body);
-  }
-  box.appendChild(bodyWrap);
-  mask.appendChild(box);
-  doc.querySelector('#modalRoot').appendChild(mask);
-  dialog = {
-    ...options,
-    mask,
-    body: bodyWrap,
-    close() {
-      if (this.closed) return;
-      this.closed = true;
-      mask.remove();
-      options.onClose?.();
-    },
-  };
+  const api = modal(options);
+  dialog = { ...options, ...api };
   return dialog;
 };
 
@@ -222,7 +204,7 @@ assert.match(dialog.body.innerHTML, /移到「下一批」/);
 assert.match(dialog.body.innerHTML, /需同步目标批次/);
 await dialog.footer[1].onclick();
 await flush();
-assert.equal(dialog.closed, undefined);
+assert.equal(dialog.mask.isConnected, true);
 assert.match(dialog.body.querySelector('#hubLeaveWithdrawStatus').textContent, /已撤回 1\/2 条，本地条目尚未移动/);
 await dialog.footer[1].onclick();
 assert.equal(await pending, true);
@@ -268,12 +250,7 @@ def test_moving_to_shared_destination_syncs_only_after_move_and_honors_opt_out()
     if (globalThis.Vue?.nextTick) await globalThis.Vue.nextTick();
     await new Promise((resolve) => setTimeout(resolve, 0));
   };
-  mkBtn = (text, _style, onclick) => Object.assign(makeNode(), {textContent: text, onclick});
-  modal = opts => {
-    currentDialog = {...opts, close() { opts.onClose?.(); }};
-    destinationBody = opts.body;
-    return currentDialog;
-  };
+  observeDialogs(dialog => { currentDialog = dialog; destinationBody = dialog.body; });
   toast = () => {};
   loadBatches = async () => {};
   refreshEntries = async () => {};
@@ -420,7 +397,7 @@ assert.deepEqual(calls[0], ['auto', 'batch', true]);
 assert.match(dialog.body.querySelector('[role="status"]').textContent, /已开启/);
 await dialog.footer[0].onclick();
 assert.deepEqual(calls[1], ['unlink', 'batch']);
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 assert.equal(refreshed, 1);
 """)
 
@@ -506,7 +483,7 @@ detachBtn.click();
 await flush();
 assert.deepEqual(calls[0], ['detach', 'batch']);
 assert.deepEqual(calls[1], ['sync', 'batch']);
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 """)
 
 
@@ -616,7 +593,7 @@ assert.match(notices.at(-1), /请先处理/);
 await selectValue(dialog.body.querySelector('[data-roster-user="u1"]'), 'bind:p1');
 await dialog.footer[1].onclick();
 assert.equal(JSON.stringify(calls.at(-1)), JSON.stringify(['rosterApply', {u1: 'bind:p1', u2: 'create'}, 'pv-1']));
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 
 // 2. openMemberSetup shows conflict hint and unbind option for already-bound profiles.
 context.Api.hubInitializeMembers = async (apply, choices) => {
@@ -792,11 +769,11 @@ await flush();
 const statusEl = dialog.body.querySelector('#hubReviewStatusMsg');
 await dialog.footer[1].onclick();
 await flush();
-assert.notEqual(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, true);
 assert.equal(dialog.footer[1].textContent, '重试确认');
 assert.match(statusEl.textContent, /未确认/);
 await dialog.footer[1].onclick();
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 assert.equal(seenSubIds.length, 2);
 assert.ok(seenSubIds[0]);
 assert.equal(seenSubIds[0], seenSubIds[1]);
@@ -972,7 +949,7 @@ await dialog.footer[1].onclick();
 assert.equal(reviewCalls.at(-1).eid, 'e5');
 assert.equal(reviewCalls.at(-1).st, 'needs_fix');
 assert.equal(reviewCalls.at(-1).note, '付款截图模糊，请重拍');
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 """)
 
 
@@ -1024,7 +1001,7 @@ assert.equal(dialog.footer[1].textContent, '通过 3 条');
 await dialog.footer[1].onclick();
 await flush();
 assert.equal(refreshed, 1, '批量审核结束后应只全表刷新一次');
-assert.notEqual(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, true);
 assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /未确认/);
 assert.match(dialog.body.querySelector('#hubBatchApproveResult').innerHTML, /版本冲突/);
 assert.match(dialog.footer[1].textContent, /重试失败\/未确认（2 条）/);
@@ -1033,7 +1010,7 @@ assert.match(dialog.footer[1].textContent, /重试失败\/未确认（2 条）/)
 const e2FirstSub = seen.find(x => x.eid === 'e2').subId;
 const e3FirstSub = seen.find(x => x.eid === 'e3').subId;
 await dialog.footer[1].onclick();
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 assert.equal(refreshed, 2);
 assert.equal(seen.filter(x => x.eid === 'e1').length, 1, '已成功项不应重复提交');
 const e2Subs = seen.filter(x => x.eid === 'e2').map(x => x.subId);
@@ -1058,7 +1035,7 @@ assert.equal(seen.length, 0, '批量退回缺少原因时不应调用 API');
 setValue(dialog.body.querySelector('#hubBatchReturnNote'), '请补充付款截图');
 await flush();
 await dialog.footer[1].onclick();
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 assert.equal(seen.length, 1);
 assert.equal(seen[0].eid, 'e1');
 assert.equal(seen[0].st, 'needs_fix');
@@ -1069,7 +1046,7 @@ seen.length = 0;
 await run("HubUI.openBatchReviewDialog(['e1','e4','e5'], {initialAction: 'submitted'})");
 assert.equal(dialog.footer[1].textContent, '恢复 1 条');
 await dialog.footer[1].onclick();
-assert.equal(dialog.closed, true);
+assert.equal(dialog.mask.isConnected, false);
 assert.equal(seen.length, 1);
 assert.equal(seen[0].eid, 'e4');
 assert.equal(seen[0].st, 'submitted');
@@ -1271,11 +1248,7 @@ def test_shared_batch_cloud_marks_in_destination_cards_and_menu():
 (async () => {
   window.TidocIcons = { icon: (name) => `<svg data-icon="${name}"></svg>` };
   let destinationBody;
-  mkBtn = (text, _style, onclick) => Object.assign(makeNode(), {textContent: text, onclick});
-  modal = (opts) => {
-    destinationBody = opts.body;
-    return {close() { opts.onClose?.(); }};
-  };
+  observeDialogs(dialog => { destinationBody = dialog.body; });
   loadBatches = async () => {};
   batchState.batches = [
     {id: 'local', name: '本地待办', stats: {count: 2}},

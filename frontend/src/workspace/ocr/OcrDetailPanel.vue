@@ -15,7 +15,7 @@ import type {
 } from './types';
 
 const props = withDefaults(defineProps<{
-  mm: ModalApi;
+  getModal: () => ModalApi;
   entryId: string;
   currentItems: OcrItemLike[];
   readonly?: boolean;
@@ -75,7 +75,7 @@ onUnmounted(() => {
 });
 
 function onRun(): void {
-  void runOcrFromDetail(props.mm, props.entryId);
+  void runOcrFromDetail(props.getModal(), props.entryId);
 }
 
 async function onAdoptField(field: string): Promise<void> {
@@ -83,7 +83,7 @@ async function onAdoptField(field: string): Promise<void> {
   try {
     const r = await Api.applyOcrField(props.entryId, field) as ApplyOcrFieldResponse;
     toast(r.pending?.length ? `已采用；剩余待确认 ${r.pending.length} 项` : '已采用并记录', 'ok');
-    await reopenEntryDetail(props.mm, props.entryId, { relist: true });
+    await reopenEntryDetail(props.getModal(), props.entryId, { relist: true });
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'err');
     adoptingFields.value = { ...adoptingFields.value, [field]: false };
@@ -96,7 +96,7 @@ async function onAdoptItems(): Promise<void> {
   try {
     await Api.applyOcrItems(props.entryId);
     toast('明细已采用', 'ok');
-    await reopenEntryDetail(props.mm, props.entryId, { relist: true });
+    await reopenEntryDetail(props.getModal(), props.entryId, { relist: true });
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'err');
     adoptingItems.value = false;

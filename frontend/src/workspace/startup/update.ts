@@ -1,9 +1,8 @@
 import type { UpdateItem, UpdateStatus, ModalApi } from '../../settings/types';
 import { Api } from '../../api';
-import { mountVue } from '../../mount';
 import ReleaseHighlightsDialog from '../../dialogs/ReleaseHighlightsDialog.vue';
 import { updateState } from '../state';
-import { el, toast, DOCS_SITE_URL, isPrerelease, fmtBytes } from '../common';
+import { toast, DOCS_SITE_URL, isPrerelease, fmtBytes } from '../common';
 import { modal, mkBtn } from '../modal';
 import { openUpdateDialog, USAGE_GUIDE_STEPS } from '../help';
 
@@ -80,18 +79,6 @@ export function openReleaseHighlights(
     if (data.seen_key) Api.setAppPreference(data.seen_key, '1').catch(() => {});
     if (typeof onClosed === 'function') onClosed();
   };
-  const body = el('div');
-  const { unmount } = mountVue(body, ReleaseHighlightsDialog, {
-    available,
-    version,
-    previousVersion,
-    notes,
-    shownLimit: RELEASE_NOTES_SHOWN,
-    steps: USAGE_GUIDE_STEPS,
-    onOpenChangelog: () => {
-      Api.openExternalUrl(changelogUrl(version)).catch((e: Error) => toast(e.message, 'err'));
-    },
-  });
   let m!: ModalApi;
   const close = (): void => { m.close(); };
   const footer = available
@@ -102,13 +89,21 @@ export function openReleaseHighlights(
     : [mkBtn('继续使用', 'primary', close)];
   m = modal({
     title: available ? '发现新版本' : '更新完成',
-    body,
+    bodyComponent: ReleaseHighlightsDialog,
+    bodyProps: {
+      available,
+      version,
+      previousVersion,
+      notes,
+      shownLimit: RELEASE_NOTES_SHOWN,
+      steps: USAGE_GUIDE_STEPS,
+      onOpenChangelog: () => {
+        Api.openExternalUrl(changelogUrl(version)).catch((e: Error) => toast(e.message, 'err'));
+      },
+    },
     wide: true,
     footer,
-    onClose: () => {
-      unmount();
-      finish();
-    },
+    onClose: finish,
   });
 }
 

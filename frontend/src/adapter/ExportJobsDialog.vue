@@ -9,11 +9,11 @@ import type { EntryRecord, ExportJobFile, ExportJobRecord } from './types';
 const props = defineProps<{
   records: ExportJobRecord[];
   focusId: string | null;
-  hostEl: HTMLElement;
   onCloseModal: () => void;
   onReopenJobs: (focusId: string | null) => Promise<void>;
 }>();
 
+const rootRef = ref<HTMLDivElement | null>(null);
 const errorMsg = ref('');
 const errorRef = ref<HTMLElement | null>(null);
 const regeneratingId = ref<string | null>(null);
@@ -102,14 +102,15 @@ async function regenerate(id: string): Promise<void> {
 }
 
 onMounted(() => {
-  props.hostEl.querySelector('.is-focus')?.scrollIntoView({ block: 'nearest' });
+  rootRef.value?.querySelector('.is-focus')?.scrollIntoView({ block: 'nearest' });
 });
 </script>
 
 <template>
-  <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
-    {{ errorMsg }}
-  </div>
+  <div ref="rootRef" class="settings-shell">
+    <div v-if="errorMsg" ref="errorRef" class="schema-errors" tabindex="-1" role="alert">
+      {{ errorMsg }}
+    </div>
   <p class="scheme-desc">
     每次生成都会保留当时的条目内容。重新生成使用这份记录，不受之后修改条目的影响。
   </p>
@@ -168,4 +169,5 @@ onMounted(() => {
       <DiagnosticsList :items="item.job.diagnostics || []" :entries="item.diagnosticEntries" />
     </div>
   </section>
+  </div>
 </template>

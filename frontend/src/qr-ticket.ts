@@ -2,13 +2,14 @@ import { Api } from './api';
 import {
   baseName,
   cleanupDroppedPaths,
-  el,
-  esc,
   mkBtn,
   modal,
   openBatchImportPreview,
   toast,
 } from './app';
+import QrReportBanner from './transfer/QrReportBanner.vue';
+import { asTransferErrorMessage } from './transfer/helpers';
+import type { BatchScanResult } from './transfer/types';
 import { preferenceState } from './workspace/state';
 
 export interface QrTicketApi {
@@ -371,91 +372,39 @@ export async function expandQrTicketImages(
   return { paths: [...found.rest, ...stagedFiles], report, cancelled, fetchedFileCount: stagedFiles.length };
 }
 
-export function qrTicketLabel(item: { name?: string; invoice_no?: string }): string {
-  return `${esc(item.name || '图片')}${item.invoice_no ? ` · 发票号码 ${esc(item.invoice_no)}` : ''}`;
-}
-
-// 取票结果：取回几张、哪些只拿到一部分文件、哪些没成功以及原因。standalone 用于单独的失败窗口，不再重复标题。
-export function qrReportHtml(report: QrReport | null | undefined, { standalone = false }: { standalone?: boolean } = {}): string {
-  const fetched = report?.fetched || [];
-  const failed = report?.failed || [];
-  if (!fetched.length && !failed.length) return '';
-  const warned = fetched.filter((item) => (item.warnings || []).length);
-  const duplicates = report?.duplicates ? `<small>另有 ${report.duplicates} 张图片的发票号码重复，已合并。</small>` : '';
-  const warnRows = warned.map((item) => `
-    <div class="qr-report-row warn">
-      <b>${qrTicketLabel(item)}</b>
-      <span>${item.warnings.map(esc).join('；')}</span>
-    </div>`).join('');
-  const openable = failed.filter((item) => item.open_url).length;
-  const failRows = failed.map((item, index) => {
-    const tip = [QR_STAGE_LABEL[item.stage], item.detail].filter(Boolean).join('：');
-    const guide = item.open_url
-      ? `<div class="qr-report-actions"><button type="button" class="btn small" data-qr-retry="${index}">重试</button><button type="button" class="btn small" data-qr-open="${index}">在浏览器中打开</button></div>`
-      : item.code === 'platform_changed'
-        ? '<small>软件没能读出取票链接，可以用手机扫描这张二维码，在浏览器里下载发票文件后拖进软件。</small>' : '';
-    return `
-    <div class="qr-report-row err">
-      <b>${qrTicketLabel(item)}</b>
-      <span${tip ? ` title="${esc(tip)}"` : ''}>${esc(item.error)}</span>
-      ${guide}
-    </div>`;
-  }).join('');
-  if (!failed.length && !warned.length) {
-    return `<div class="hint ok qr-report-head">已从税务平台取回 ${fetched.length} 张发票的文件。${duplicates}</div>`;
-  }
-  const dragTip = openable ? '<small>下载 PDF / XML 后，把文件拖进软件即可。</small>' : '';
-  const head = standalone
-    ? (dragTip ? `<div class="qr-report-head">${dragTip}</div>` : '')
-    : `<div class="qr-report-head">二维码取票：${fetched.length ? `取回 ${fetched.length} 张` : ''}${fetched.length && failed.length ? '，' : ''}${failed.length ? `${failed.length} 张没有成功` : ''}${duplicates}${dragTip}</div>`;
-  return `<div class="qr-report${failed.length ? ' has-error' : ''}">${head}${failRows}${warnRows}</div>`;
-}
-
-export function bindQrReport(root: HTMLElement, report: QrReport): void {
-  root.addEventListener('click', (event) => {
-    const target = event.target as HTMLElement | null;
-    const retry = target?.closest?.('[data-qr-retry]') as HTMLButtonElement | null;
-    if (retry?.dataset?.qrRetry !== undefined) {
-      const item = (report.failed || [])[Number(retry.dataset.qrRetry)];
-      if (item?.open_url && !retry.disabled) void retryQrTicket(item, retry);
-      return;
-    }
-    const button = target?.closest?.('[data-qr-open]') as HTMLElement | null;
-    if (!button) return;
-    const item = (report.failed || [])[Number(button.dataset.qrOpen)];
-    if (item?.open_url) Api.openExternalUrl(item.open_url).catch((e: Error) => toast(e.message, 'err'));
-  });
-}
-
-export async function retryQrTicket(item: QrReportFailure, button: HTMLButtonElement): Promise<void> {
-  button.disabled = true;
-  button.textContent = '正在重试…';
-  button.setAttribute('aria-busy', 'true');
+export async function retryQrTicket(
+  item: QrReportFailure,
+  onPreview: (scan: BatchScanResult, label: string, paths: string[]) => void = (scan, label, paths) => {
+    openBatchImportPreview(scan, label, { cleanupPaths: paths });
+  },
+  isActive: () => boolean = () => true,
+): Promise<boolean> {
+  if (!item.open_url) return false;
   let paths: string[] = [];
   try {
-    const data = await Api.fetchInvoiceByQr('', { retry_url: item.open_url }) as QrFetchResponse;
+    const data = (await Api.fetchInvoiceByQr('', { retry_url: item.open_url })) as QrFetchResponse;
     paths = data.paths || [];
     if (!paths.length) throw new Error('没有取回发票文件，请稍后再试。');
-    const scan = await Api.scanFiles(paths);
-    openBatchImportPreview(scan, '二维码取票重试', { cleanupPaths: paths });
+    const scan = (await Api.scanFiles(paths)) as BatchScanResult;
+    if (!isActive()) {
+      await cleanupDroppedPaths(paths);
+      return false;
+    }
+    onPreview(scan, '二维码取票重试', paths);
     paths = []; // The import preview now owns these staged files.
-    button.textContent = '已取回';
+    return true;
   } catch (error) {
     await cleanupDroppedPaths(paths);
-    button.disabled = false;
-    button.textContent = '重试';
-    toast((error as Error)?.message || '取票失败，请稍后重试', 'err');
-  } finally {
-    button.removeAttribute('aria-busy');
+    toast(asTransferErrorMessage(error) || '取票失败，请稍后重试', 'err');
+    return false;
   }
 }
 
 export function openQrFailureDialog(report: QrReport) {
-  const body = el('div', 'qr-report-dialog', qrReportHtml(report, { standalone: true })) as HTMLElement;
-  bindQrReport(body, report);
   const m = modal({
     title: '二维码取票没有成功',
-    body,
+    bodyComponent: QrReportBanner,
+    bodyProps: { report, standalone: true },
     footer: [mkBtn('关闭', 'ghost', () => m.close())],
   });
   return m;

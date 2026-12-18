@@ -1,13 +1,13 @@
 import { Api, type ApiRecord, type Batch, type EntryBatchMembership } from '../api';
 import { HubUI } from '../hub-ui';
-import { mountVue } from '../mount';
-import { el, toast } from '../workspace/common';
+import { toast } from '../workspace/common';
 import { isBatchReimbursed } from '../workspace/entries';
 import { UNBATCHED_BATCH_ID, actualBatchId } from '../workspace/filters';
-import { mkBtn, modal } from '../workspace/modal';
+import { mkBtn, modal, type ModalApi } from '../workspace/modal';
 import { batchState, profileState, selectionState } from '../workspace/state';
 import BatchDestinationModal from './BatchDestinationModal.vue';
 import BatchProfileModal from './BatchProfileModal.vue';
+import { runCreateBatchFlow } from './lifecycle';
 import {
   asErrMessage,
   asHubBatch,
@@ -19,13 +19,8 @@ import {
 import type {
   BatchDestinationItem,
   BatchFlowCallbacks,
-  BatchModalHandle,
   BatchSelectionArg,
 } from './types';
-
-export interface MembershipCallbacks extends BatchFlowCallbacks {
-  createBatch: (presetIds?: string[]) => Promise<void>;
-}
 
 export function buildBatchDestinationOptions(
   batches: Batch[],
@@ -69,7 +64,7 @@ export function buildBatchDestinationOptions(
 // 调整所选条目的唯一批次归属：移动到一个批次，或移到“未进批次”。
 export async function runAddSelectionToBatch(
   idsArg: BatchSelectionArg,
-  callbacks: MembershipCallbacks,
+  callbacks: BatchFlowCallbacks,
 ): Promise<void> {
   const resolved = requireUnlockedSelection(
     idsArg,
@@ -105,38 +100,23 @@ export async function runAddSelectionToBatch(
     .map((opt) => opt.batch)
     .filter((batch): batch is Batch => Boolean(batch));
 
-  const body = el('div') as HTMLElement;
   let busy = false;
-  let dialog: BatchModalHandle;
-  let applyBtn: HTMLButtonElement;
-
-  const mounted = mountVue<{
-    getSelection: () => { targetId: string | null; syncAfterMove: boolean };
-  }>(body, BatchDestinationModal, {
-    options,
-    total: ids.length,
-    isBusy: () => busy,
-    onSelect: (option: BatchDestinationItem) => {
-      const unchanged = option.id
-        ? (memberCounts.get(option.id) || 0) === ids.length
-        : unbatchedCount === ids.length;
-      applyBtn.disabled = unchanged;
-      applyBtn.textContent = moving ? '确认移动' : '确认加入';
-    },
-  });
+  let dialog!: ModalApi;
+  let applyBtn!: HTMLButtonElement;
 
   const createBtn = mkBtn('新建批次', 'ghost', () => {
     if (!busy) {
       dialog.close();
-      void callbacks.createBatch(ids);
+      void runCreateBatchFlow(ids, callbacks);
     }
   }) as HTMLButtonElement;
   createBtn.classList.add('push-left');
 
   applyBtn = mkBtn(moving ? '移动' : '加入', 'primary', async () => {
     if (busy) return;
-    const { targetId, syncAfterMove } = mounted.instance.getSelection();
-    if (targetId === null) return;
+    const selection = dialog.getBodyComponent<InstanceType<typeof BatchDestinationModal>>()?.getSelection();
+    if (!selection || selection.targetId === null) return;
+    const { targetId, syncAfterMove } = selection;
     const target = activeBatches.find((batch) => batch.id === targetId);
     const previousLabel = applyBtn.textContent || '';
     busy = true;
@@ -182,9 +162,20 @@ export async function runAddSelectionToBatch(
 
   dialog = modal({
     title: `${moving ? '移动到批次' : '加入批次'} · ${ids.length} 条`,
-    body,
+    bodyComponent: BatchDestinationModal,
+    bodyProps: {
+      options,
+      total: ids.length,
+      isBusy: () => busy,
+      onSelect: (option: BatchDestinationItem) => {
+        const unchanged = option.id
+          ? (memberCounts.get(option.id) || 0) === ids.length
+          : unbatchedCount === ids.length;
+        applyBtn.disabled = unchanged;
+        applyBtn.textContent = moving ? '确认移动' : '确认加入';
+      },
+    },
     guard: () => !busy,
-    onClose: () => mounted.unmount(),
     footer: [createBtn, mkBtn('取消', 'ghost', () => { if (!busy) dialog.close(); }), applyBtn],
   });
 }
@@ -207,19 +198,18 @@ export async function runChangeSelectionProfile(
   }
 
   const initialSelectedId = selectedProfileId || profileState.currentProfileId || profileState.profiles[0]?.id || '';
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getProfileId: () => string }>(body, BatchProfileModal, {
-    selectedId: initialSelectedId,
-  });
-
   const dialog = modal({
     title: `修改报账人 · ${ids.length} 条`,
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: BatchProfileModal,
+    bodyProps: {
+      selectedId: initialSelectedId,
+    },
     footer: [
       mkBtn('取消', 'ghost', () => dialog.close()),
       mkBtn('确认修改', 'primary', async () => {
-        const profileId = mounted.instance.getProfileId();
+        const body = dialog.getBodyComponent<InstanceType<typeof BatchProfileModal>>();
+        if (!body) return;
+        const profileId = body.getProfileId();
         try {
           const result = (await Api.updateEntryProfiles(ids, profileId, profileState.currentProfileId)) as ApiRecord;
           dialog.close();

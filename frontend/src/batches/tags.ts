@@ -1,7 +1,6 @@
 import { Api, type ApiRecord, type Entry } from '../api';
-import { mountVue } from '../mount';
-import { el, toast } from '../workspace/common';
-import { mkBtn, modal } from '../workspace/modal';
+import { toast } from '../workspace/common';
+import { mkBtn, modal, type ModalApi } from '../workspace/modal';
 import { refreshTagOptions } from '../workspace/startup';
 import { batchState, entryState, filterState } from '../workspace/state';
 import TagManageModal from './TagManageModal.vue';
@@ -10,7 +9,6 @@ import TagSelectionModal from './TagSelectionModal.vue';
 import { asErrMessage, resolveSelectionIds } from './shared';
 import type {
   BatchFlowCallbacks,
-  BatchModalHandle,
   BatchSelectionArg,
   TagChoiceItem,
 } from './types';
@@ -63,92 +61,79 @@ export async function runTagSelectionFlow(
   const allTags = await loadAllTags();
   const choices = buildTagChoices(entryState.entries, ids, allTags);
 
-  const body = el('div') as HTMLElement;
-  let dialog: BatchModalHandle;
-  const mounted = mountVue<{ focus: () => void }>(body, TagSelectionModal, {
-    choices,
-    total: ids.length,
-    onApply: async (rawTag: string, mode: 'add' | 'remove') => {
-      const tag = (rawTag || '').trim();
-      if (!tag) return;
-      try {
-        const res = (mode === 'remove'
-          ? await Api.removeTag(ids, tag)
-          : await Api.addTag(ids, tag)) as ApiRecord;
-        await refreshAfterTagChange(callbacks);
-        toast(
-          mode === 'remove' ? `已从 ${res.changed} 条移除「${tag}」` : `已给 ${res.changed} 条打上「${tag}」`,
-          'ok',
-        );
-        dialog.close();
-      } catch (err) {
-        toast(asErrMessage(err), 'err');
-      }
-    },
-  });
-
+  let dialog!: ModalApi;
   dialog = modal({
     title: `标签 · ${ids.length} 条`,
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: TagSelectionModal,
+    bodyProps: {
+      choices,
+      total: ids.length,
+      onApply: async (rawTag: string, mode: 'add' | 'remove') => {
+        const tag = (rawTag || '').trim();
+        if (!tag) return;
+        try {
+          const res = (mode === 'remove'
+            ? await Api.removeTag(ids, tag)
+            : await Api.addTag(ids, tag)) as ApiRecord;
+          await refreshAfterTagChange(callbacks);
+          toast(
+            mode === 'remove' ? `已从 ${res.changed} 条移除「${tag}」` : `已给 ${res.changed} 条打上「${tag}」`,
+            'ok',
+          );
+          dialog.close();
+        } catch (err) {
+          toast(asErrMessage(err), 'err');
+        }
+      },
+    },
     footer: [
       ...(allTags.length ? [mkBtn('管理标签', 'ghost', () => { dialog.close(); void runManageTagsFlow(callbacks); })] : []),
       mkBtn('关闭', 'ghost', () => dialog.close()),
     ],
   });
-  setTimeout(() => mounted.instance.focus?.(), 20);
+  setTimeout(() => dialog.getBodyComponent<InstanceType<typeof TagSelectionModal>>()?.focus(), 20);
 }
 
 export async function runManageTagsFlow(callbacks: TagRefreshCallbacks): Promise<void> {
   const allTags = await loadAllTags();
-  const body = el('div') as HTMLElement;
-  let dialog: BatchModalHandle;
-
-  const mounted = mountVue(body, TagManageModal, {
-    tags: [...allTags],
-    onRename: (tag: string) => {
-      dialog.close();
-      runRenameTagFlow(tag, callbacks);
-    },
-    onDelete: async (tag: string) => {
-      if (!confirm(`从所有条目删除标签「${tag}」？`)) return;
-      try {
-        const res = (await Api.deleteTag(tag)) as ApiRecord;
-        if (filterState.tagFilter === tag) filterState.tagFilter = '';
-        dialog.close();
-        await refreshAfterTagChange(callbacks);
-        toast(`已从 ${res.changed} 条删除「${tag}」`, 'ok');
-        void runManageTagsFlow(callbacks);
-      } catch (err) {
-        toast(asErrMessage(err), 'err');
-      }
-    },
-  });
+  let dialog!: ModalApi;
 
   dialog = modal({
     title: '管理标签',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: TagManageModal,
+    bodyProps: {
+      tags: [...allTags],
+      onRename: (tag: string) => {
+        dialog.close();
+        runRenameTagFlow(tag, callbacks);
+      },
+      onDelete: async (tag: string) => {
+        if (!confirm(`从所有条目删除标签「${tag}」？`)) return;
+        try {
+          const res = (await Api.deleteTag(tag)) as ApiRecord;
+          if (filterState.tagFilter === tag) filterState.tagFilter = '';
+          dialog.close();
+          await refreshAfterTagChange(callbacks);
+          toast(`已从 ${res.changed} 条删除「${tag}」`, 'ok');
+          void runManageTagsFlow(callbacks);
+        } catch (err) {
+          toast(asErrMessage(err), 'err');
+        }
+      },
+    },
     footer: [mkBtn('关闭', 'ghost', () => dialog.close())],
   });
 }
 
-export function runRenameTagFlow(oldTag: string, callbacks: TagRefreshCallbacks): void {
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue<{ getValue: () => string; focus: () => void }>(
-    body,
-    TagRenameModal,
-    { oldTag },
-  );
-
+function runRenameTagFlow(oldTag: string, callbacks: TagRefreshCallbacks): void {
   const dialog = modal({
     title: '重命名标签',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: TagRenameModal,
+    bodyProps: { oldTag },
     footer: [
       mkBtn('取消', 'ghost', () => { dialog.close(); void runManageTagsFlow(callbacks); }),
       mkBtn('保存', 'primary', async () => {
-        const newTag = mounted.instance.getValue().trim();
+        const newTag = dialog.getBodyComponent<InstanceType<typeof TagRenameModal>>()?.getValue().trim();
         if (!newTag || newTag === oldTag) return;
         try {
           const res = (await Api.renameTag(oldTag, newTag)) as ApiRecord;
@@ -163,5 +148,5 @@ export function runRenameTagFlow(oldTag: string, callbacks: TagRefreshCallbacks)
       }),
     ],
   });
-  setTimeout(() => mounted.instance.focus?.(), 20);
+  setTimeout(() => dialog.getBodyComponent<InstanceType<typeof TagRenameModal>>()?.focus(), 20);
 }

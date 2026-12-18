@@ -61,22 +61,7 @@ def test_installing_ocr_refreshes_recognition_controls_before_dialog_closes():
     run_selection(r"""
 (async () => {
   let dialog, installed = false;
-  modal = opts => {
-    const mask = document.createElement('div');
-    const box = document.createElement('div');
-    box.className = 'modal';
-    mask.appendChild(box);
-    if (opts.body instanceof Node) box.appendChild(opts.body);
-    document.querySelector('#modalRoot').appendChild(mask);
-    return (dialog = {
-      ...opts,
-      mask,
-      close() {
-        mask.remove();
-        opts.onClose?.();
-      },
-    });
-  };
+  observeDialogs(opened => { dialog = opened; });
   setUpdateNotice = () => {};
   toast = () => {};
   const host = document.body.appendChild(document.createElement('div'));
@@ -308,11 +293,7 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
     run_selection(r"""
 (async () => {
   const dialogs = [], messages = [], requested = [], opened = [];
-  mkBtn = (text, cls, onclick) => ({textContent: text, onclick});
-  modal = options => {
-    const dialog = {...options, closed: false, close() {this.closed = true;}};
-    dialogs.push(dialog); return dialog;
-  };
+  observeDialogs(dialog => dialogs.push(dialog));
   taskProgress = () => ({update() {}, close() {}});
   toast = message => messages.push(message);
   openEntryDetail = id => opened.push(id);
@@ -328,7 +309,7 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
   refreshEntries = async () => {entryState.entries = [];};
   await batchReparse(['good', 'bad']);
   await dialogs[0].footer[1].onclick();
-  assert.equal(dialogs[0].closed, true);
+  assert.equal(dialogs[0].mask.isConnected, false);
   assert.equal(messages.at(-1), '成功 1 张，1 张失败');
   const failures = dialogs[1];
   assert.equal(failures.title, '重新识别失败明细');
@@ -339,7 +320,7 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
   assert.equal(failureButtons.length, 1);
   failureButtons[0].click();
   assert.deepEqual(opened, ['bad']);
-  assert.equal(failures.closed, false);
+  assert.equal(failures.mask.isConnected, true);
   await failures.footer[1].onclick();
   assert.deepEqual(requested, [['good', 'bad'], ['bad']]);
   await dialogs[2].footer[1].onclick();
@@ -361,15 +342,9 @@ def test_reparse_failures_show_reasons_and_retry_only_failed_entries():
 def test_reparse_newer_results_require_explicit_selection():
     run_selection(r"""
 (async () => {
-  let dialog, forceNewer = false;
+  let dialog;
   const calls = [], messages = [];
-  document.createElement = () => {
-    const node = makeNode();
-    node.querySelector = selector => ({checked: selector === '#recognizeInvoice' || forceNewer});
-    return node;
-  };
-  mkBtn = (text, cls, onclick) => ({textContent: text, onclick});
-  modal = options => {dialog = {...options, close() {}}; return dialog;};
+  observeDialogs(opened => { dialog = opened; });
   taskProgress = () => ({update() {}, close() {}});
   toast = message => messages.push(message);
   refreshEntries = async () => {};
@@ -386,8 +361,9 @@ def test_reparse_newer_results_require_explicit_selection():
   assert.ok(!/id="recognizeNewer"[^>]*checked/.test(dialog.body.innerHTML));
   await dialog.footer[1].onclick();
   assert.equal(messages.at(-1), '保留 1 张更新方法的结果');
-  forceNewer = true;
   await batchReparse(['newer']);
+  dialog.body.querySelector('#recognizeNewer').click();
+  await Vue.nextTick();
   await dialog.footer[1].onclick();
   assert.equal(messages.at(-1), '成功 1 张');
   assert.deepEqual(calls, [false, true]);
@@ -878,20 +854,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   globalThis.verificationVisible = () => false;
   globalThis.cloudRecognitionVisible = () => false;
   globalThis.AdapterUI = { schemeBadgeHtml: () => '', settings: () => ({}) };
-  globalThis.modal = (opts) => {
-    const mask = document.createElement('div');
-    document.querySelector('#modalRoot').appendChild(mask);
-    curModal = {
-      ...opts,
-      mask,
-      close() {
-        this.closed = true;
-        mask.remove();
-        opts.onClose?.();
-      },
-    };
-    return curModal;
-  };
+  observeDialogs(opened => { curModal = opened; });
 
   const batchObj = {
     id: 'b-1', name: '七月采购', archived: false, count: 2, entry_ids: ['e-1', 'e-2'],
@@ -1021,7 +984,7 @@ def test_batch_reimbursement_summary_menu_dialog_and_permissions():
   assert.match(curModal.body.querySelector('#reimbHistoryBox').innerHTML, /整理中 → 已报销/);
   await curModal.footer[1].onclick();
   assert.deepEqual(apiCalls[1], ['localSave', 'b-1', 'reimbursed', '2026-07-12', '已到账', true, false]);
-  assert.equal(curModal.closed, true);
+  assert.equal(curModal.mask.isConnected, false);
 
   // 4. Shared archived reimbursed batch: member is read-only; admin can one-step 撤回已报销 with unarchiveIfNeeded=true
   batchObj.reimbursement_stage = 'reimbursed';

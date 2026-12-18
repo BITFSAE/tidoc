@@ -161,10 +161,33 @@ Object.assign(ctx.sandbox, {
     return btn;
   },
   modal: (opts) => {
+    assert.equal(opts.body, undefined, 'must pass bodyComponent instead of body');
+    assert.ok(opts.bodyComponent, 'expected bodyComponent');
+    if (opts.key && !opts.replace) {
+      const existing = modals.find((item) => item.mask.isConnected && item.opts.key === opts.key);
+      if (existing) return existing;
+    }
     const mask = ctx.sandbox.document.createElement('div');
-    mask.replaceChildren(opts.body);
+    const body = ctx.sandbox.document.createElement('div');
+    const app = ctx.sandbox.Vue.createApp(opts.bodyComponent, opts.bodyProps || {});
+    const vm = app.mount(body);
+    mask.replaceChildren(body);
     ctx.sandbox.document.querySelector('#modalRoot').appendChild(mask);
-    const handle = { mask, body: opts.body, foot: opts.footer, opts, close: () => { opts.onClose?.(); } };
+    const handle = {
+      mask,
+      body,
+      foot: opts.footer,
+      opts,
+      getBodyComponent: () => vm,
+      close: () => {
+        mask.remove();
+        try {
+          opts.onClose?.();
+        } finally {
+          app.unmount();
+        }
+      },
+    };
     modals.push(handle);
     return handle;
   },
@@ -242,16 +265,19 @@ const chooseSelectOption = async (el, value) => {
   assert.equal(selectLabel(schemeSelect), '方案一');
   assert.equal(toastMsgs.at(-1)[0], '方案检查失败');
 
-  // Trigger success -> replaces preview with s2 selected
+  // Trigger success -> replaces preview with s2 selected without firing onClose on old modal
+  let previewCloseCount = 0;
   shouldFail = false;
+  previewModal.opts.onClose = () => { previewCloseCount += 1; };
   await chooseSelectOption(schemeSelect, 's2');
+  assert.equal(previewCloseCount, 1);
   previewModal = modals[modals.length - 1];
   schemeSelect = previewModal.body.querySelector('[data-import-scheme]');
   assert.equal(selectLabel(schemeSelect), '方案二');
   previewModal.close();
   await flush();
 
-  // 2) Batch dialog: 2 schemes -> disables while inspecting, re-inspects on change
+  // 2) Batch dialog: 2 schemes -> disables while inspecting, re-inspects on change, deduplicates key & wires getBodyComponent
   const inspectCalls = [];
   let releaseInspect;
   ctx.sandbox.Api.inspectBindle = async (p, scheme) => {
@@ -261,22 +287,38 @@ const chooseSelectOption = async (el, value) => {
     }
     return { verified: true, archive_digest: 'd-' + p + '-' + scheme, entries: [{ invoice_no: 'I1', total: '20' }] };
   };
-  const batchHandle = ctx.sandbox.openBindleBatch(['/tmp/a.tidoc']);
+  let batchClosedCount = 0;
+  const cleanupCalls = [];
+  ctx.sandbox.cleanupDroppedPaths = async (paths) => { cleanupCalls.push(paths); };
+  const batchHandle = ctx.sandbox.openBindleBatch(['/tmp/a.tidoc'], {
+    cleanupPaths: ['/tmp/a.tidoc'],
+    onClose: () => { batchClosedCount += 1; },
+  });
+  const dupHandle = ctx.sandbox.openBindleBatch(['/tmp/b.tidoc']);
+  assert.equal(dupHandle, batchHandle, 'duplicate key returns existing batch modal without remounting');
+  assert.equal(ctx.sandbox.window.ActiveBindleBatch.mask, batchHandle.mask);
   await flush();
   const batchModal = modals[modals.length - 1];
   const batchSchemeSel = batchModal.body.querySelector('[data-import-scheme]');
   assert.ok(batchSchemeSel);
   assert.equal(batchModal.body.querySelector('select'), null, 'no native <select> in batch dialog');
   assert.equal(selectTrigger(batchSchemeSel).disabled, true, 'scheme select disabled while inspecting');
+  assert.equal(batchModal.opts.guard(), true);
 
   releaseInspect();
   await flush();
   assert.equal(selectTrigger(batchSchemeSel).disabled, false, 'scheme select re-enabled after inspect');
+  assert.equal(ctx.sandbox.window.ActiveBindleBatch.addPaths(['/tmp/c.tidoc'], ['/tmp/c.tidoc']), 1);
+  await flush();
+  assert.deepEqual(inspectCalls.slice(0, 2), [['/tmp/a.tidoc', 's1'], ['/tmp/c.tidoc', 's1']]);
 
   await chooseSelectOption(batchSchemeSel, 's2');
-  assert.deepEqual(inspectCalls, [['/tmp/a.tidoc', 's1'], ['/tmp/a.tidoc', 's2']]);
-  batchHandle.close();
+  assert.deepEqual(inspectCalls.slice(2), [['/tmp/a.tidoc', 's2'], ['/tmp/c.tidoc', 's2']]);
+  batchModal.opts.footer[1].onclick();
   await flush();
+  assert.equal(batchClosedCount, 1);
+  assert.equal(ctx.sandbox.window.ActiveBindleBatch, null);
+  assert.deepEqual(cleanupCalls, [['/tmp/a.tidoc', '/tmp/c.tidoc']]);
 
   // 3) <= 1 scheme -> neither preview nor batch renders scheme chooser
   ctx.sandbox.profileState.schemes = [{ id: 's1', name: '方案一' }];
@@ -346,10 +388,29 @@ Object.assign(ctx.sandbox, {
     return btn;
   },
   modal: (opts) => {
+    assert.equal(opts.body, undefined, 'must pass bodyComponent instead of body');
+    assert.ok(opts.bodyComponent, 'expected bodyComponent');
     const mask = ctx.sandbox.document.createElement('div');
-    mask.replaceChildren(opts.body);
+    const body = ctx.sandbox.document.createElement('div');
+    const app = ctx.sandbox.Vue.createApp(opts.bodyComponent, opts.bodyProps || {});
+    const vm = app.mount(body);
+    mask.replaceChildren(body);
     ctx.sandbox.document.querySelector('#modalRoot').appendChild(mask);
-    const handle = { mask, body: opts.body, foot: opts.footer, opts, close: () => { mask.remove(); opts.onClose?.(); } };
+    const handle = {
+      mask,
+      body,
+      foot: opts.footer,
+      opts,
+      getBodyComponent: () => vm,
+      close: () => {
+        mask.remove();
+        try {
+          opts.onClose?.();
+        } finally {
+          app.unmount();
+        }
+      },
+    };
     modals.push(handle);
     return handle;
   },

@@ -1,13 +1,11 @@
 import { Api } from '../api';
 import {
-  el,
   mkBtn,
   modal,
   TITLE_CLASS,
   TITLE_SHORT,
 } from '../app';
 import { preferenceState, profileState } from '../workspace/state';
-import { mountVue } from '../mount';
 import OperationDialog from './OperationDialog.vue';
 import {
   payeeModes as computePayeeModes,
@@ -15,7 +13,7 @@ import {
   titleColors,
   usesPayee as computeUsesPayee,
 } from './logic';
-import type { SchemeDefinition, SchemeRecord } from './types';
+import type { ModalApi, SchemeDefinition, SchemeRecord } from './types';
 
 let schemes: SchemeRecord[] = [];
 let current: SchemeRecord | null = null;
@@ -53,35 +51,32 @@ export async function operation<T>(message: string, action: (id: string) => Prom
     typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : Date.now().toString(16) + Math.random().toString(16).slice(2);
-  const body = el('div');
-  body.setAttribute('aria-busy', 'true');
-  const mounted = mountVue<{ setStatus: (text: string) => void }>(body, OperationDialog, {
-    initialMessage: message,
-  });
-
+  type OperationDialogExposed = { setStatus: (text: string) => void };
   let settled = false;
   let polling = false;
+  let dialog!: ModalApi;
   const cancel = mkBtn('取消操作', 'ghost', async () => {
     cancel.disabled = true;
-    mounted.instance.setStatus('正在取消，等待当前步骤完成…');
+    dialog.getBodyComponent<OperationDialogExposed>()?.setStatus('正在取消，等待当前步骤完成…');
     await Api.cancelAdapterOperation(id);
   });
-  const dialog = modal({
+  dialog = modal({
     title: message,
-    body,
+    bodyComponent: OperationDialog,
+    bodyProps: { initialMessage: message },
     footer: [cancel],
     onClose: () => {
-      mounted.unmount();
       if (!settled) Api.cancelAdapterOperation(id).catch(() => {});
     },
   });
+  dialog.body.setAttribute('aria-busy', 'true');
   const timer = window.setInterval(async () => {
     if (polling || settled) return;
     polling = true;
     try {
       const state = await Api.adapterOperationStatus(id);
       if (state && !cancel.disabled) {
-        mounted.instance.setStatus(
+        dialog.getBodyComponent<OperationDialogExposed>()?.setStatus(
           (state.message || message) + (state.total ? ` ${state.completed}/${state.total}` : ''),
         );
       }

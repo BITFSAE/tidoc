@@ -60,6 +60,9 @@ def test_batch_import_choice_dismisses_qr_tip_reactively_and_triggers_pickers():
 
   const tip = document.querySelector('#biQrTip .qr-tip');
   assert.ok(tip);
+  const choiceBody = document.querySelector('#modalRoot .modal-body');
+  assert.equal(choiceBody.firstElementChild.className, 'import-choice-grid');
+  assert.equal(choiceBody.children[1].id, 'biQrTip');
   document.querySelector('#biQrTip .qr-tip-close').click();
   await Vue.nextTick();
   assert.equal(preferenceState.qrTipDismissed, true);
@@ -207,6 +210,9 @@ def test_batch_import_preview_handles_qr_report_inline_profile_partial_failure_a
   // Focused reimbursed batch shows notice and keeps batch selection unbatched.
   assert.ok(notices.some(([msg]) => msg.includes('当前批次已报销锁定')));
   assert.equal(document.querySelector('#modalRoot select'), null, 'no native <select> in batch import preview');
+  const previewBody = document.querySelector('#modalRoot .modal-body');
+  assert.equal(previewBody.firstElementChild.tagName, 'LABEL');
+  assert.equal(previewBody.children[1].className, 'batch-import-summary');
   const batchTrigger = document.querySelector('#biBatchSelect');
   assert.ok(batchTrigger.classList.contains('select-trigger'), 'id forwarded to SelectTrigger');
   assert.equal(selectLabel(batchTrigger), '未进批次');
@@ -351,9 +357,10 @@ def test_export_dialog_summary_and_result_use_reactive_vue_components():
     openPath: async (target) => { openedPaths.push(target); },
   };
 
-  // Summary dialog caps preview at 12 rows and renders hint.
+  // Summary dialog caps preview at 12 rows and renders hint directly in .modal-body.
   await exportSummary(['e1']);
   await Vue.nextTick();
+  assert.equal(document.querySelector('#modalRoot .modal-body').firstElementChild.className, 'summary-strip');
   assert.equal(document.querySelectorAll('.summary-table tbody tr').length, 12);
   assert.ok(document.querySelector('.summary-strip').textContent.includes('¥1234.50'));
   assert.ok(document.querySelector('#modalRoot .modal-body .hint').textContent.includes('前 12 条'));
@@ -366,6 +373,8 @@ def test_export_dialog_summary_and_result_use_reactive_vue_components():
   await buildExportDialog(['e1', 'e2'], { mask: pendingMask });
   await Vue.nextTick();
 
+  const exportBody = document.querySelector('#modalRoot .modal-body');
+  assert.equal(exportBody.firstElementChild.className, 'export-options');
   const bindleBox = document.querySelector('[data-export="bindle"]');
   const excelBox = document.querySelector('[data-export="excel"]');
   const bindleName = document.querySelector('[data-export-name="bindle"]');
@@ -375,6 +384,18 @@ def test_export_dialog_summary_and_result_use_reactive_vue_components():
   assert.equal(excelBox.checked, false);
   assert.equal(excelName.disabled, true);
   assert.equal(excelName.closest('.export-filename-row').hidden, true);
+
+  // Empty filename focuses the missing filename input via dialog.getBodyComponent().
+  const savedBindleName = bindleName.value;
+  bindleName.value = '   ';
+  bindleName.dispatchEvent(new Event('input', { bubbles: true }));
+  const submitBtn = document.querySelector('#modalRoot .modal-foot .btn.primary');
+  await submitBtn.onclick();
+  assert.deepEqual(notices.at(-1), ['请填写文件名', 'err']);
+  assert.equal(document.activeElement, bindleName);
+  assert.equal(exportBody.inert, false);
+  bindleName.value = savedBindleName;
+  bindleName.dispatchEvent(new Event('input', { bubbles: true }));
 
   // Check Excel and optional ask_field.
   excelBox.checked = true;
@@ -387,10 +408,10 @@ def test_export_dialog_summary_and_result_use_reactive_vue_components():
   askBox.checked = true;
   askBox.dispatchEvent(new Event('change', { bubbles: true }));
 
-  const submitBtn = document.querySelector('#modalRoot .modal-foot .btn.primary');
   const cancelBtn = document.querySelector('#modalRoot .modal-foot .btn.ghost');
   const firstSubmit = submitBtn.onclick();
   assert.equal(submitBtn.disabled, true);
+  assert.equal(exportBody.inert, true);
   // Duplicate click & cancel while submitting are ignored.
   await submitBtn.onclick();
   cancelBtn.click();
@@ -407,7 +428,10 @@ def test_export_dialog_summary_and_result_use_reactive_vue_components():
   assert.equal(bindleName.disabled, true);
   assert.equal(excelBox.checked, true);
   assert.equal(submitBtn.disabled, false);
+  assert.equal(exportBody.inert, false);
   assert.match(notices.at(-1)[0], /总览保存失败/);
+
+  assert.equal([...document.querySelectorAll('#modalRoot .modal-body')].at(-1).firstElementChild.className, 'attach-list');
 
   const openBtn = document.querySelector('[data-open-export="/exports/十月报账-绑定包.tidoc"]');
   const dirBtn = document.querySelector('[data-open-export-dir="/exports"]');

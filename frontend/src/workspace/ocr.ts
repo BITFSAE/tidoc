@@ -6,7 +6,7 @@ import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { mountVue, type MountedVue } from '../mount';
 import { filterState, entryState, selectionState, updateState } from './state';
-import { $, el, toast, taskProgress, OCR_CONSOLE_URL } from './common';
+import { $, toast, taskProgress, OCR_CONSOLE_URL } from './common';
 import { refreshOcrStatus, cloudRecognitionVisible, ocrReady } from './startup';
 import { refreshEntries } from './filters';
 import { isEntryReimbursed, selectionHasReimbursed, reopenEntryDetail } from './entries';
@@ -17,13 +17,11 @@ import { openEntryDetail } from './detail';
 import OcrSuggestBar from './ocr/OcrSuggestBar.vue';
 import CloudRecognitionDialog from './ocr/CloudRecognitionDialog.vue';
 import OcrSummaryDialog from './ocr/OcrSummaryDialog.vue';
-import OcrDetailPanel from './ocr/OcrDetailPanel.vue';
 import ReparseDialog from './ocr/ReparseDialog.vue';
 import ReparseFailuresDialog from './ocr/ReparseFailuresDialog.vue';
 import type {
   CloudRecognitionSelection,
   InvoiceRecognitionPreview,
-  OcrItemLike,
   OcrPreviewEntry,
   OcrPreviewResponse,
   OcrRecognitionResponse,
@@ -34,7 +32,6 @@ import type {
   PaymentRecognitionPreview,
   RecognitionPreviewResponse,
   ReparseFailure,
-  ReparseSelection,
   RerecognizeInvoiceResult,
   RerecognizeResponse,
 } from './ocr/types';
@@ -120,40 +117,14 @@ export async function openOcrDialog(ids: string[]): Promise<void> {
   const payment: PaymentRecognitionPreview = recognition.payment || {};
   const entries: OcrPreviewEntry[] = preview.entries || [];
 
-  const body = el('div') as HTMLDivElement;
   let m!: ModalApi;
   let runBtn: HTMLButtonElement | null = null;
   let canRun = false;
 
-  const mounted = mountVue<{ getSelection: () => CloudRecognitionSelection }>(body, CloudRecognitionDialog, {
-    entries,
-    status,
-    invoiceAllowed,
-    payment,
-    paymentAi,
-    idsCount: ids.length,
-    onOpenSettings: () => {
-      // 从这里进设置就是为了改 Key 或费用，直接展开开发者选项。
-      try { localStorage.setItem('tidoc.settings.devOptionsOpen', '1'); } catch (_) { /* 忽略 */ }
-      m.close();
-      openSettings();
-    },
-    onInstallOcr: () => {
-      m.close();
-      openUpdateDialog();
-    },
-    onOpenQuota: () => {
-      Api.openExternalUrl(OCR_CONSOLE_URL).catch((e: unknown) => toast(errMsg(e), 'err'));
-    },
-    onCanRunChange: (nextCanRun: boolean) => {
-      canRun = nextCanRun;
-      if (runBtn) runBtn.disabled = !nextCanRun;
-    },
-  });
-
   runBtn = mkBtn('开始识别', 'primary', async () => {
     if (!runBtn) return;
-    const selection = mounted.instance.getSelection();
+    const selection = m.getBodyComponent<{ getSelection: () => CloudRecognitionSelection }>()?.getSelection();
+    if (!selection) return;
     const targets = selection.targets;
     if (!targets.length && !selection.runPayment) {
       toast('请选择可识别的材料', 'err');
@@ -201,8 +172,32 @@ export async function openOcrDialog(ids: string[]): Promise<void> {
 
   m = modal({
     title: '云识别',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: CloudRecognitionDialog,
+    bodyProps: {
+      entries,
+      status,
+      invoiceAllowed,
+      payment,
+      paymentAi,
+      idsCount: ids.length,
+      onOpenSettings: () => {
+        // 从这里进设置就是为了改 Key 或费用，直接展开开发者选项。
+        try { localStorage.setItem('tidoc.settings.devOptionsOpen', '1'); } catch (_) { /* 忽略 */ }
+        m.close();
+        openSettings();
+      },
+      onInstallOcr: () => {
+        m.close();
+        openUpdateDialog();
+      },
+      onOpenQuota: () => {
+        Api.openExternalUrl(OCR_CONSOLE_URL).catch((e: unknown) => toast(errMsg(e), 'err'));
+      },
+      onCanRunChange: (nextCanRun: boolean) => {
+        canRun = nextCanRun;
+        if (runBtn) runBtn.disabled = !nextCanRun;
+      },
+    },
     footer: [mkBtn('取消', 'ghost', () => m.close()), runBtn],
   });
 }
@@ -232,25 +227,22 @@ export function showOcrSummary(
     heads.push(`付款截图识别 ${(paymentJob as PaymentAiJobState & { recognized?: number }).recognized ?? paymentJob.completed} 张${filled ? ` · 填入实付 ${filled} 条` : ''}${flagged ? ` · 需核对 ${flagged} 条` : ''}${paymentJob.failed ? ` · 失败 ${paymentJob.failed} 张` : ''}`);
   }
 
-  const body = el('div') as HTMLElement;
   let m!: ModalApi;
-  const mounted = mountVue(body, OcrSummaryDialog, {
-    rows,
-    skipped,
-    paymentJob,
-    entryLabels,
-    onGotoEntry: (id: string) => {
-      m.close();
-      openEntryDetail(id);
-    },
-  });
-
   m = modal({
     title: '云识别完成',
-    onClose: () => mounted.unmount(),
     subhead: heads.join('；'),
     wide: true,
-    body,
+    bodyComponent: OcrSummaryDialog,
+    bodyProps: {
+      rows,
+      skipped,
+      paymentJob,
+      entryLabels,
+      onGotoEntry: (id: string) => {
+        m.close();
+        openEntryDetail(id);
+      },
+    },
     footer: [mkBtn('完成', 'primary', () => m.close())],
   });
 }
@@ -302,26 +294,6 @@ export const OCR_ACTION_LABEL: Record<string, string> = {
   local_preferred: '保留软件值', pending: '有差异',
 };
 
-const mountedDetailPanels = new WeakMap<HTMLElement, MountedVue>();
-
-export async function loadOcrDetail(
-  container: HTMLElement | null,
-  mm: ModalApi,
-  entryId: string,
-  currentItems: OcrItemLike[],
-  { readonly = false }: { readonly?: boolean } = {},
-): Promise<void> {
-  if (!container) return;
-  mountedDetailPanels.get(container)?.unmount();
-  const mounted = mountVue(container, OcrDetailPanel, {
-    mm,
-    entryId,
-    currentItems: currentItems || [],
-    readonly,
-  });
-  mountedDetailPanels.set(container, mounted);
-}
-
 export async function batchDelete(): Promise<void> {
   const ids = [...selectionState.selected];
   if (!ids.length) return;
@@ -340,16 +312,14 @@ export async function batchDelete(): Promise<void> {
 
 // 「重新识别」只在本机重新读发票文件，不联网、不计费；付款截图 AI 识别在「云识别」里。
 export function openReparseFailures(failures: ReparseFailure[], labels: Map<string, string>): void {
-  const body = el('div') as HTMLElement;
-  const mounted = mountVue(body, ReparseFailuresDialog, {
-    failures,
-    labels: Object.fromEntries(labels),
-    onOpen: (id: string) => openEntryDetail(id),
-  });
   const m: ModalApi = modal({
     title: '重新识别失败明细',
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: ReparseFailuresDialog,
+    bodyProps: {
+      failures,
+      labels: Object.fromEntries(labels),
+      onOpen: (id: string) => openEntryDetail(id),
+    },
     footer: [
       mkBtn('关闭', 'ghost', () => m.close()),
       mkBtn('重试失败条目', 'primary', () => {
@@ -379,22 +349,10 @@ export async function batchReparse(entryIds?: string[] | MouseEvent | null, from
   const payment: PaymentRecognitionPreview = preview.payment || {};
   const newer = Number(invoice.newer || 0);
   const pending = Array.isArray(invoice.pending_ids) ? invoice.pending_ids.length : Number(invoice.pending || 0);
-  const body = el('div') as HTMLDivElement;
-  const mounted = mountVue<{ getSelection: () => ReparseSelection }>(body, ReparseDialog, {
-    total: Number(invoice.total || 0),
-    pending,
-    current: Number(invoice.current || 0),
-    newer,
-    showCloudHint: Boolean(payment.total && cloudRecognitionVisible()),
-  });
-
   let m!: ModalApi;
   const runBtn = mkBtn('开始识别', 'primary', async () => {
-    const vueSelection = mounted.instance.getSelection();
-    const recognizeInvoice = Boolean(
-      body.querySelector<HTMLInputElement>('#recognizeInvoice')?.checked ?? vueSelection.recognizeInvoice,
-    );
-    if (!recognizeInvoice) { toast('没有需要重新识别的发票', 'err'); return; }
+    const selection = m.getBodyComponent<InstanceType<typeof ReparseDialog>>()?.getSelection();
+    if (!selection?.recognizeInvoice) { toast('没有需要重新识别的发票', 'err'); return; }
     runBtn.disabled = true;
     runBtn.textContent = '识别中…';
     const progress = taskProgress(`本机重新识别发票 0/${ids.length} 条`);
@@ -402,9 +360,7 @@ export async function batchReparse(entryIds?: string[] | MouseEvent | null, from
       const result: RerecognizeInvoiceResult = {
         processed: 0, resolved: 0, remaining: 0, failed: [], results: [], skipped_current: 0, skipped_newer: 0,
       };
-      const forceNewer = newer > 0
-        ? Boolean(body.querySelector<HTMLInputElement>('#recognizeNewer')?.checked ?? vueSelection.forceNewer)
-        : false;
+      const { forceNewer } = selection;
       const countKeys = ['processed', 'resolved', 'remaining', 'skipped_current', 'skipped_newer'] as const;
       for (let index = 0; index < ids.length; index++) {
         progress.update(`本机重新识别发票 ${index + 1}/${ids.length} 条`);
@@ -441,8 +397,14 @@ export async function batchReparse(entryIds?: string[] | MouseEvent | null, from
   m = modal({
     title: '重新识别发票',
     subhead: fromNotice ? `当前列表中 ${ids.length} 张发票可更新` : `已选择 ${ids.length} 张发票`,
-    body,
-    onClose: () => mounted.unmount(),
+    bodyComponent: ReparseDialog,
+    bodyProps: {
+      total: Number(invoice.total || 0),
+      pending,
+      current: Number(invoice.current || 0),
+      newer,
+      showCloudHint: Boolean(payment.total && cloudRecognitionVisible()),
+    },
     footer: [mkBtn('取消', 'ghost', () => m.close()), runBtn],
   });
 }

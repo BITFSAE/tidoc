@@ -1,32 +1,22 @@
 import type {
   Batch,
-  BatchDeleteResult,
-  BatchListResponse,
   BatchReimbursementHistoryItem,
   BatchReimbursementHistoryResponse,
   Entry,
-  EntryBatchMembership,
-  Profile,
   SharedBatchLink,
 } from '../api';
 import type { HubBatchLink } from '../hub/types';
-import type { ModalApi } from '../workspace/modal';
 
 export type {
   Batch,
-  BatchDeleteResult,
-  BatchListResponse,
   BatchReimbursementHistoryItem,
   BatchReimbursementHistoryResponse,
   Entry,
-  EntryBatchMembership,
-  Profile,
   SharedBatchLink,
 };
 
 export type BatchLike = Partial<Batch> & { id: string; name: string };
 export type BatchShareMeta = SharedBatchLink | HubBatchLink;
-export type BatchModalHandle = ModalApi;
 
 export interface BatchMenuOptions {
   keyboard?: boolean;

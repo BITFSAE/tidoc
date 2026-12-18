@@ -3,9 +3,11 @@ import { Api } from '../api';
 import {
   isEntryReimbursed,
   mkBtn,
+  modal,
   refreshEntries,
   taskProgress,
   toast,
+  type ModalApi,
 } from '../app';
 import { entryState } from '../workspace/state';
 import HubBatchReviewModal from './HubBatchReviewModal.vue';
@@ -17,7 +19,6 @@ import {
   isHubSessionCurrent,
   isModalAlive,
   matchesCurrentHub,
-  mountVueModal,
   nextSubmissionId,
   runWithBusyButton,
   setButtonBusy,
@@ -32,7 +33,6 @@ import {
   type BatchReviewIssueRow,
   type BatchReviewOutcome,
   type BatchReviewPlan,
-  type ModalHandle,
   type OnDoneCallback,
   type TidocEntry,
 } from './types';
@@ -163,11 +163,7 @@ async function openEntryReviewModal(
   const openCheckTexts = collectOpenCheckTexts(entry);
   let submissionId = '';
   const dialogState = reactive({ busy: false, statusMsg: '' });
-  let m: ModalHandle;
-  let vmRef: {
-    getValues: () => { reviewState: SingleReviewState; reviewNote: string; pushLocal: boolean };
-    focusNote: () => void;
-  } | null = null;
+  let m: ModalApi;
 
   const resetSubmission = () => {
     submissionId = '';
@@ -176,12 +172,13 @@ async function openEntryReviewModal(
   };
 
   const saveBtn = mkBtn(submitLabel, 'primary', async () => {
-    if (dialogState.busy || !vmRef) return;
-    const { reviewState, reviewNote, pushLocal } = vmRef.getValues();
+    const body = m.getBodyComponent<InstanceType<typeof HubReviewDialogModal>>();
+    if (dialogState.busy || !body) return;
+    const { reviewState, reviewNote, pushLocal } = body.getValues();
     if (reviewState === 'needs_fix' && !reviewNote) {
       dialogState.statusMsg = emptyNoteMessage;
       toast('请填写退回原因', 'err');
-      vmRef.focusNote();
+      body.focusNote();
       return;
     }
     const session = captureHubSession();
@@ -220,12 +217,12 @@ async function openEntryReviewModal(
     }
   });
 
-  ({ modalHandle: m, vm: vmRef } = mountVueModal<{
-    getValues: () => { reviewState: SingleReviewState; reviewNote: string; pushLocal: boolean };
-    focusNote: () => void;
-  }>(
-    HubReviewDialogModal,
-    {
+  m = modal({
+    title,
+    compact,
+    guard: () => !dialogState.busy,
+    bodyComponent: HubReviewDialogModal,
+    bodyProps: {
       mode,
       entry,
       initialSelectedState: selectedState,
@@ -233,15 +230,10 @@ async function openEntryReviewModal(
       dialogState,
       onResetSubmission: resetSubmission,
     },
-    {
-      title,
-      compact,
-      guard: () => !dialogState.busy,
-      footer: [mkBtn('取消', 'ghost', () => { if (!dialogState.busy) m.close(); }), saveBtn],
-    },
-  ));
+    footer: [mkBtn('取消', 'ghost', () => { if (!dialogState.busy) m.close(); }), saveBtn],
+  });
   if (mode === 'return') {
-    vmRef?.focusNote();
+    m.getBodyComponent<InstanceType<typeof HubReviewDialogModal>>()?.focusNote();
   }
 }
 
@@ -441,12 +433,7 @@ export async function openBatchReviewDialog(
     resultView: null,
   });
 
-  let m: ModalHandle;
-  let vmRef: {
-    getAction: () => BatchReviewAction;
-    getReturnNote: () => string;
-    focusNote: () => void;
-  } | null = null;
+  let m: ModalApi;
 
   const cancelBtn = mkBtn('取消', 'ghost', () => {
     if (!busy) {
@@ -469,19 +456,20 @@ export async function openBatchReviewDialog(
   };
 
   const submitBtn = mkBtn('通过 0 条', 'primary', async () => {
-    if (busy || accountChanged || !vmRef) return;
+    const body = m.getBodyComponent<InstanceType<typeof HubBatchReviewModal>>();
+    if (busy || accountChanged || !body) return;
     if (!isAdmin()) {
       haltForAccountChange(m?.mask?.querySelector('.modal-close') as HTMLButtonElement | null);
       return;
     }
-    const action = vmRef.getAction();
+    const action = body.getAction();
     const plan = summarizeAction(action);
     const meta = BATCH_REVIEW_ACTION_META[action];
-    const reviewNote = action === 'needs_fix' ? vmRef.getReturnNote() : '';
+    const reviewNote = action === 'needs_fix' ? body.getReturnNote() : '';
     if (action === 'needs_fix' && !reviewNote) {
       dialogState.statusText = '请填写统一退回原因后再提交。';
       toast('请填写退回原因', 'err');
-      vmRef.focusNote();
+      body.focusNote();
       return;
     }
     const pending = plan.targets.filter((entry) => outcomes.get(entry.id)?.status !== 'ok');
@@ -635,13 +623,12 @@ export async function openBatchReviewDialog(
 
   syncFooterForPlan(startAction, summarizeAction(startAction));
 
-  ({ modalHandle: m, vm: vmRef } = mountVueModal<{
-    getAction: () => BatchReviewAction;
-    getReturnNote: () => string;
-    focusNote: () => void;
-  }>(
-    HubBatchReviewModal,
-    {
+  m = modal({
+    title: '批量审核',
+    compact: true,
+    guard: () => !busy,
+    bodyComponent: HubBatchReviewModal,
+    bodyProps: {
       totalSelected: ids.length,
       hiddenCount,
       initialAction: startAction,
@@ -649,11 +636,6 @@ export async function openBatchReviewDialog(
       summarizeAction,
       onActionChanged: syncFooterForPlan,
     },
-    {
-      title: '批量审核',
-      compact: true,
-      guard: () => !busy,
-      footer: [cancelBtn, submitBtn],
-    },
-  ));
+    footer: [cancelBtn, submitBtn],
+  });
 }

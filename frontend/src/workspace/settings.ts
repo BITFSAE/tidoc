@@ -10,14 +10,11 @@ import {
   AUTO_UPDATE_KEY,
   SHOW_CREATED_AT_KEY,
 } from './common';
-import {
-} from './startup';
 import { modal, openOnce, mkBtn } from './modal';
 import { openProfileManager } from './profiles';
 import { openUpdateDialog, openUsageGuide, openShortcutHelp } from './help';
 import { updateOcrSuggestBar } from './ocr';
 import SettingsDialog from '../settings/SettingsDialog.vue';
-import { mountSettingsModal } from '../settings/mount';
 import type {
   BuildSettingsOptions,
   OcrComponentStatus,
@@ -99,27 +96,25 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
   const previous = options.replace || null;
   if (previous && !previous.mask.isConnected) return; // 加载期间用户已经关掉了占位窗口
 
-  let m: ReturnType<typeof modal>;
-  const { body, unmount } = mountSettingsModal(SettingsDialog, {
-    state: dialogState,
-    onCloseAndReopen: () => {
-      m.close();
-      openSettings();
-    },
-    onOpenProfiles: () => openProfileManager(false),
-    onOpenUpdates: () => openUpdateDialog(),
-    onOpenGuide: () => openUsageGuide(false),
-    onOpenShortcuts: openShortcutHelp,
-  });
-
+  let m!: ReturnType<typeof modal>;
   m = modal({
     title: '设置',
-    body,
+    bodyComponent: SettingsDialog,
+    bodyProps: {
+      state: dialogState,
+      onCloseAndReopen: () => {
+        m.close();
+        openSettings();
+      },
+      onOpenProfiles: () => openProfileManager(false),
+      onOpenUpdates: () => openUpdateDialog(),
+      onOpenGuide: () => openUsageGuide(false),
+      onOpenShortcuts: openShortcutHelp,
+    },
     wide: true,
     key: 'settings',
     replace: previous?.mask,
     footer: [mkBtn('关闭', 'ghost', () => m.close())],
-    onClose: unmount,
   });
 
   (m.mask as HTMLElement & { _onResume?: (closed: HTMLElement) => Promise<void> | void })._onResume = async (closed) => {

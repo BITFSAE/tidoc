@@ -478,7 +478,7 @@ def test_detail_modal_flushes_pending_saves_and_navigates_with_arrow_keys():
     detailBanner: (_entry, _onChanged, opts) => { hubBeforeAction = opts.beforeAction; return null; },
     detailHeaderAction: () => null,
   };
-  globalThis.AdapterUI = { decorateEntry: () => {}, settings: () => ({}) };
+  globalThis.AdapterUI = { settings: () => ({}) };
   globalThis.Api = {
     getEntry: async (id) => { events.push(['getEntry', id]); return makeDetailEntry(id); },
     correctLocked: async () => new Promise((resolve) => { commitDeferred = () => { events.push(['committed']); resolve({}); }; }),

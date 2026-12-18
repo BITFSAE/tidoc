@@ -12,7 +12,6 @@ import {
   refreshTitleOptions,
   toast,
 } from '../app';
-import { mountVue } from '../mount';
 import BitfsaeRecoveryDialog from './BitfsaeRecoveryDialog.vue';
 import CopySchemeDialog from './CopySchemeDialog.vue';
 import ExportSchemeDialog from './ExportSchemeDialog.vue';
@@ -49,7 +48,6 @@ export async function setup(): Promise<void> {
   await refresh();
   if (!status.needs_selection) return;
   await new Promise<void>((resolve) => {
-    const body = el('div');
     let finished = false;
     let m: ModalApi;
     const choose = async (id: string) => {
@@ -63,23 +61,22 @@ export async function setup(): Promise<void> {
         toast(errorMessage(error), 'err');
       }
     };
-    const mounted = mountVue(body, SetupChoiceDialog, {
-      schemes: getSchemes(),
-      onChoose: choose,
-      onImport: async () => {
-        const installed = await importPackage();
-        if (installed) {
-          const targetId = installed.id || installed.scheme_id;
-          if (targetId) await choose(targetId);
-        }
-      },
-    });
     m = modal({
       title: '选择报账方案',
-      body,
+      bodyComponent: SetupChoiceDialog,
+      bodyProps: {
+        schemes: getSchemes(),
+        onChoose: choose,
+        onImport: async () => {
+          const installed = await importPackage();
+          if (installed) {
+            const targetId = installed.id || installed.scheme_id;
+            if (targetId) await choose(targetId);
+          }
+        },
+      },
       footer: [],
       onClose: () => {
-        mounted.unmount();
         if (!finished) {
           setTimeout(async () => {
             await setup();
@@ -96,19 +93,16 @@ export async function maybePromptBitfsaeRecovery(
 ): Promise<void> {
   if (!recovery?.should_prompt) return;
   if ($('#modalRoot')?.lastChild) return;
-  const body = el('div');
-  const mounted = mountVue<{ isOptOut: () => boolean; setError: (e: unknown) => void }>(
-    body,
-    BitfsaeRecoveryDialog,
-    { recovery },
-  );
+  type BitfsaeRecoveryExposed = { isOptOut: () => boolean; setError: (e: unknown) => void };
   let handled = false;
   let m: ModalApi;
   const dismiss = async () => {
     if (handled) return;
     handled = true;
     try {
-      await Api.dismissBitfsaeSchemeRecovery(mounted.instance.isOptOut());
+      await Api.dismissBitfsaeSchemeRecovery(
+        Boolean(m.getBodyComponent<BitfsaeRecoveryExposed>()?.isOptOut()),
+      );
     } catch {
       // ignore dismiss error
     }
@@ -133,7 +127,7 @@ export async function maybePromptBitfsaeRecovery(
       const detail = res?.rebound_entries ? `，已更新 ${res.rebound_entries} 条在办条目` : '';
       toast(`已切换回「${res?.target_scheme_name || 'BITFSAE 车队报账'}」${detail}`, 'ok');
     } catch (e) {
-      mounted.instance.setError(e);
+      m.getBodyComponent<BitfsaeRecoveryExposed>()?.setError(e);
       confirmBtn.disabled = false;
       skipBtn.disabled = false;
       confirmBtn.textContent = '回到 BITFSAE 方案';
@@ -142,11 +136,11 @@ export async function maybePromptBitfsaeRecovery(
   m = modal({
     title: '回到默认 BITFSAE 报账方案？',
     compact: true,
-    body,
+    bodyComponent: BitfsaeRecoveryDialog,
+    bodyProps: { recovery },
     footer: [skipBtn, confirmBtn],
     onClose: () => {
       if (!handled) dismiss();
-      mounted.unmount();
     },
   });
 }
@@ -176,45 +170,47 @@ export async function importPackage(
   const resolvedPreview = preview;
 
   return new Promise((resolve) => {
-    const body = el('div');
+    type ImportPackageExposed = {
+      getOptions: () => { mode: string; scheme_id: string | null; resolutions: Record<string, string> };
+      isUnresolved: () => boolean;
+      setError: (e: unknown) => void;
+    };
     let installed: { id?: string; scheme_id?: string } | null = null;
     let m: ModalApi;
-    const submit = mkBtn('安装方案', 'primary', async () => {
+    let submit!: HTMLButtonElement;
+    const syncSubmitState = (unresolved: boolean) => {
+      submit.disabled = unresolved;
+      submit.title = unresolved ? '请先为每项冲突选择处理方式' : '';
+    };
+    submit = mkBtn('安装方案', 'primary', async () => {
+      const body = m.getBodyComponent<ImportPackageExposed>();
+      if (!body) return;
       submit.disabled = true;
       submit.textContent = '安装中…';
       try {
         installed = await operation('安装报账方案', (id) =>
-          Api.installAdapter(resolvedPreview.preview_id, mounted.instance.getOptions(), id),
+          Api.installAdapter(resolvedPreview.preview_id, body.getOptions(), id),
         );
         await refresh();
         m.close();
         toast('报账方案已安装', 'ok');
       } catch (error) {
-        mounted.instance.setError(error);
+        body.setError(error);
         submit.textContent = '安装方案';
-        syncSubmitState(mounted.instance.isUnresolved());
+        syncSubmitState(body.isUnresolved());
       }
-    });
-    const syncSubmitState = (unresolved: boolean) => {
-      submit.disabled = unresolved;
-      submit.title = unresolved ? '请先为每项冲突选择处理方式' : '';
-    };
-    const mounted = mountVue<{
-      getOptions: () => { mode: string; scheme_id: string | null; resolutions: Record<string, string> };
-      isUnresolved: () => boolean;
-      setError: (e: unknown) => void;
-    }>(body, ImportPackageDialog, {
-      preview: resolvedPreview,
-      schemes: getSchemes(),
-      onSyncSubmit: syncSubmitState,
     });
     m = modal({
       title: '导入报账方案',
       key: 'scheme-import',
-      body,
+      bodyComponent: ImportPackageDialog,
+      bodyProps: {
+        preview: resolvedPreview,
+        schemes: getSchemes(),
+        onSyncSubmit: syncSubmitState,
+      },
       footer: [mkBtn('取消', 'ghost', () => m.close()), submit],
       onClose: () => {
-        mounted.unmount();
         resolve(installed);
       },
     });
@@ -236,11 +232,18 @@ async function openSchemePage(pending: ModalApi): Promise<void> {
   ]);
   if (!pending.mask.isConnected) return;
 
-  const body = el('div');
+  type SchemeSettingsPageExposed = {
+    dirtyCount: () => number;
+    confirmLeave: () => Promise<boolean>;
+    resetAll: () => void;
+    save: () => Promise<void>;
+  };
   const note = el('span', 'modal-foot-note');
   let dialog: ModalApi | null = null;
 
-  const save = mkBtn('保存更改', 'primary', () => mounted.instance.save());
+  const save = mkBtn('保存更改', 'primary', () =>
+    dialog?.getBodyComponent<SchemeSettingsPageExposed>()?.save(),
+  );
   const resetAll = mkBtn('全部恢复默认', 'ghost', async () => {
     const ok = await confirmDialog({
       title: '恢复默认设置',
@@ -248,7 +251,7 @@ async function openSchemePage(pending: ModalApi): Promise<void> {
       confirmText: '恢复默认',
       danger: true,
     });
-    if (ok) mounted.instance.resetAll();
+    if (ok) dialog?.getBodyComponent<SchemeSettingsPageExposed>()?.resetAll();
   });
 
   const syncFooter = (count: number) => {
@@ -258,78 +261,63 @@ async function openSchemePage(pending: ModalApi): Promise<void> {
     save.textContent = count ? `保存 ${count} 项更改` : '保存更改';
   };
 
-  const mounted = mountVue<{
-    dirtyCount: () => number;
-    confirmLeave: () => Promise<boolean>;
-    resetAll: () => void;
-    save: () => Promise<void>;
-  }>(body, SchemeSettingsPage, {
-    initialScheme,
-    initialSchemes: getSchemes(),
-    initialHasSchemeFields: Boolean(fieldsDesc?.fields?.length),
-    initialStopped: allSchemes.filter((s) => s.disabled),
-    onRefreshState: async () => {
-      await refresh();
-      return getSchemes();
-    },
-    onSyncFooter: syncFooter,
-    onScrollTop: () => {
-      if (dialog) dialog.body.scrollTop = 0;
-    },
-    onImportPackage: () => importPackage(),
-    onOpenPayees: (schemeId: string) => payees(schemeId),
-    onOpenCopy: (scheme: SchemeRecord, onCopied: (copied?: SchemeRecord | null) => Promise<void>) =>
-      copy(scheme, onCopied),
-    onOpenExport: (scheme: SchemeRecord) => exportScheme(scheme),
-    onOpenHistory: (
-      scheme: SchemeRecord,
-      beforeChange: () => Promise<boolean>,
-      onChanged: () => Promise<void>,
-    ) => revisionHistory(scheme, beforeChange, onChanged),
-    onOpenEditFields: (scope: string, ownerId: string, schemeId: string) =>
-      editFields(scope, ownerId, schemeId),
-  });
-
-  if (!pending.mask.isConnected) {
-    mounted.unmount();
-    return;
-  }
-
   dialog = modal({
     title: '报账方案',
     wide: true,
-    body,
     key: 'scheme-page',
-    guard: () => mounted.instance.confirmLeave(),
+    bodyComponent: SchemeSettingsPage,
+    bodyProps: {
+      initialScheme,
+      initialSchemes: getSchemes(),
+      initialHasSchemeFields: Boolean(fieldsDesc?.fields?.length),
+      initialStopped: allSchemes.filter((s) => s.disabled),
+      onRefreshState: async () => {
+        await refresh();
+        return getSchemes();
+      },
+      onSyncFooter: syncFooter,
+      onScrollTop: () => {
+        if (dialog) dialog.body.scrollTop = 0;
+      },
+      onImportPackage: () => importPackage(),
+      onOpenPayees: (schemeId: string) => payees(schemeId),
+      onOpenCopy: (scheme: SchemeRecord, onCopied: (copied?: SchemeRecord | null) => Promise<void>) =>
+        copy(scheme, onCopied),
+      onOpenExport: (scheme: SchemeRecord) => exportScheme(scheme),
+      onOpenHistory: (
+        scheme: SchemeRecord,
+        beforeChange: () => Promise<boolean>,
+        onChanged: () => Promise<void>,
+      ) => revisionHistory(scheme, beforeChange, onChanged),
+      onOpenEditFields: (scope: string, ownerId: string, schemeId: string) =>
+        editFields(scope, ownerId, schemeId),
+    },
+    guard: () => dialog?.getBodyComponent<SchemeSettingsPageExposed>()?.confirmLeave() ?? true,
     replace: pending.mask,
     footer: [resetAll, note, mkBtn('关闭', 'ghost', () => dialog?.requestClose()), save],
-    onClose: () => mounted.unmount(),
   });
-  syncFooter(mounted.instance.dirtyCount());
+  syncFooter(dialog.getBodyComponent<SchemeSettingsPageExposed>()?.dirtyCount() ?? 0);
 }
 
 async function copy(
   scheme: SchemeRecord,
   onCopied: ((copied?: SchemeRecord | null) => Promise<void>) | null = null,
 ): Promise<void> {
-  const body = el('div');
-  const mounted = mountVue<{ getName: () => string; setError: (e: unknown) => void }>(
-    body,
-    CopySchemeDialog,
-    { initialName: `${scheme.name} 副本` },
-  );
+  type CopySchemeExposed = { getName: () => string; setError: (e: unknown) => void };
   let m: ModalApi;
   let submitBtn: HTMLButtonElement;
   const submit = async () => {
+    const body = m.getBodyComponent<CopySchemeExposed>();
+    if (!body) return;
     window.TidocUI?.setBusy(submitBtn, true);
     try {
-      const copied = await Api.copyScheme(scheme.id, mounted.instance.getName());
+      const copied = await Api.copyScheme(scheme.id, body.getName());
       await refresh();
       m.close();
       if (onCopied) await onCopied(copied);
       toast('已复制方案', 'ok');
     } catch (e) {
-      mounted.instance.setError(e);
+      body.setError(e);
     } finally {
       window.TidocUI?.setBusy(submitBtn, false);
     }
@@ -339,32 +327,33 @@ async function copy(
     title: '复制报账方案',
     key: 'scheme-copy',
     compact: true,
-    body,
+    bodyComponent: CopySchemeDialog,
+    bodyProps: { initialName: `${scheme.name} 副本` },
     footer: [mkBtn('取消', 'ghost', () => m.close()), submitBtn],
-    onClose: () => mounted.unmount(),
   });
 }
 
 async function exportScheme(scheme: SchemeRecord): Promise<void> {
-  const body = el('div');
-  const mounted = mountVue<{
+  type ExportSchemeExposed = {
     getValues: () => Record<string, string>;
     setError: (e: unknown) => void;
-  }>(body, ExportSchemeDialog, { scheme });
+  };
   let m: ModalApi;
   const exportBtn = mkBtn('导出', 'primary', async () => {
+    const body = m.getBodyComponent<ExportSchemeExposed>();
+    if (!body) return;
     window.TidocUI?.setBusy(exportBtn, true);
     try {
-      const r = await Api.exportAdapter(scheme.id, mounted.instance.getValues());
+      const r = await Api.exportAdapter(scheme.id, body.getValues());
       if (!r.path) {
-        mounted.instance.setError(new Error(r.message || '请填写修改后的方案标识'));
+        body.setError(new Error(r.message || '请填写修改后的方案标识'));
         return;
       }
       m.close();
       await Api.openPath(r.path);
       toast('方案已导出', 'ok');
     } catch (e) {
-      mounted.instance.setError(e);
+      body.setError(e);
     } finally {
       window.TidocUI?.setBusy(exportBtn, false);
     }
@@ -372,9 +361,9 @@ async function exportScheme(scheme: SchemeRecord): Promise<void> {
   m = modal({
     title: '导出报账方案',
     key: 'scheme-export',
-    body,
+    bodyComponent: ExportSchemeDialog,
+    bodyProps: { scheme },
     footer: [mkBtn('取消', 'ghost', () => m.close()), exportBtn],
-    onClose: () => mounted.unmount(),
   });
 }
 
@@ -384,20 +373,18 @@ async function revisionHistory(
   onChanged: (() => Promise<void>) | undefined,
 ): Promise<void> {
   const records = await Api.schemeRevisionHistory(scheme.id);
-  const body = el('div', 'settings-shell');
   let m: ModalApi;
-  const mounted = mountVue(body, RevisionHistoryDialog, {
-    scheme,
-    records,
-    beforeChange,
-    onChanged,
-    onCloseModal: () => m.close(),
-  });
   m = modal({
     title: '历史版本',
     key: 'scheme-history',
-    body,
+    bodyComponent: RevisionHistoryDialog,
+    bodyProps: {
+      scheme,
+      records,
+      beforeChange,
+      onChanged,
+      onCloseModal: () => m.close(),
+    },
     footer: [mkBtn('完成', 'primary', () => m.close())],
-    onClose: () => mounted.unmount(),
   });
 }

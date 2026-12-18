@@ -1,6 +1,5 @@
-import { reactive, type Component } from 'vue';
-import { actualBatchId, el, modal } from '../app';
-import { mountVue } from '../mount';
+import { reactive } from 'vue';
+import { actualBatchId, type ModalApi } from '../app';
 import { batchState } from '../workspace/state';
 import type {
   ActionOptions,
@@ -10,8 +9,6 @@ import type {
   HubSettingsState,
   HubSpace,
   HubSyncReport,
-  ModalHandle,
-  ModalOptions,
   OnDoneCallback,
   TidocBatch,
 } from './types';
@@ -204,35 +201,10 @@ export function summaryText(): string {
   return `已连接 · ${hubStore.state.name || '未命名'}（${roleLabel}）`;
 }
 
-export function isModalAlive(handle: ModalHandle | null | undefined): boolean {
+export function isModalAlive(handle: ModalApi | null | undefined): boolean {
   if (!handle) return false;
-  return handle.mask ? handle.mask.isConnected : !handle.closed;
-}
-
-export function mountVueModal<TExpose = Record<string, unknown>>(
-  component: Component,
-  props: Record<string, unknown>,
-  options: ModalOptions,
-): { modalHandle: ModalHandle; vm: TExpose } {
-  const host = el('div');
-  const { instance: vm, unmount: cleanup } = mountVue<TExpose>(host, component, props);
-  const modalHandle = modal({
-    title: options.title,
-    wide: options.wide,
-    compact: options.compact,
-    key: options.key,
-    guard: options.guard,
-    body: host,
-    footer: options.footer,
-    onClose: () => {
-      cleanup();
-      options.onClose?.();
-    },
-  }) as ModalHandle;
-  if (modalHandle.body && !modalHandle.body.contains(host)) {
-    cleanup();
-  }
-  return { modalHandle, vm };
+  const closed = (handle as { closed?: boolean }).closed;
+  return handle.mask ? handle.mask.isConnected : !closed;
 }
 
 export function nextSubmissionId(): string {

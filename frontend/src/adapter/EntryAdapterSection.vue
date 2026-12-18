@@ -5,9 +5,12 @@ import type { EntryAdapterSource, EntryRecord, SchemeDefinition } from './types'
 
 const props = defineProps<{
   entry: EntryRecord;
+  locked: boolean;
   onEditFields: () => void;
   onRebind: () => void;
 }>();
+
+const lockTitle = computed(() => props.locked ? '所属批次已报销锁定，不可修改' : undefined);
 
 const materialCodes = new Set(['MATERIAL_REQUIRED', 'RULE_MATERIAL_REQUIRED', 'INVOICE_BLOCKED']);
 
@@ -39,10 +42,10 @@ function historyKindLabel(kind: string): string {
     <template v-if="notices.length">&nbsp;<span class="badge warning">待处理</span></template>
   </summary>
   <div>
-    <button v-if="hasFields" type="button" class="btn small ghost" @click="onEditFields">
+    <button v-if="hasFields" type="button" class="btn small ghost" :disabled="locked" :title="lockTitle" @click="onEditFields">
       填写报账信息
     </button>
-    <button type="button" class="btn small ghost" @click="onRebind">更改方案</button>
+    <button type="button" class="btn small ghost" :disabled="locked" :title="lockTitle" @click="onRebind">更改方案</button>
   </div>
   <DiagnosticsList :items="notices" :entries="[entry]" />
   <details v-for="(source, sIdx) in sources" :key="sIdx">

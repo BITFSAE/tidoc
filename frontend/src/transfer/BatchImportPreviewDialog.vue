@@ -34,7 +34,6 @@ const props = defineProps<{
   sourceLabel?: string;
   qrReport: QrReport | null;
   onOpenExisting: (entryId: string) => void;
-  onRetryQrPreview: (scan: BatchScanResult, label: string, paths: string[]) => void;
 }>();
 
 const claimantSelectRef = ref<InstanceType<typeof SelectField> | null>(null);
@@ -179,128 +178,122 @@ defineExpose({ getFormState, focusNewBatchName, applySubmitResult });
 </script>
 
 <template>
-  <div>
-    <label v-if="schemes.length > 1" class="form-row">
-      报账方案
-      <SelectField
-        v-model="selectedSchemeId"
-        data-import-scheme
-        aria-label="报账方案"
-        :options="schemeOptions"
-        block
-      />
-    </label>
-
-    <div class="batch-import-summary">
-      <div><span>条目</span><b>{{ scan.invoice_pdf_count || groups.length }}</b></div>
-      <div><span>XML</span><b>{{ scan.matched_xml_count || 0 }}</b></div>
-      <div><span>跳过</span><b>{{ ignored.length + ungrouped.length }}</b></div>
-    </div>
-
-    <div class="bindle-inline-note" style="margin-top:10px">
-      {{ sourceText }}（按发票 PDF 建条并带入同组 XML）
-    </div>
-
-    <QrReportBanner
-      v-if="qrReport"
-      :report="qrReport"
-      @retry-preview="(retryScan, label, paths) => onRetryQrPreview(retryScan, label, paths)"
+  <label v-if="schemes.length > 1" class="form-row">
+    报账方案
+    <SelectField
+      v-model="selectedSchemeId"
+      data-import-scheme
+      aria-label="报账方案"
+      :options="schemeOptions"
+      block
     />
+  </label>
 
-    <div class="import-assignment-grid">
-      <div class="form-row claimant-row">
-        <label>报账人</label>
-        <div class="profile-picker-row">
-          <SelectField
-            ref="claimantSelectRef"
-            v-model="selectedProfileId"
-            data-claimant-select
-            aria-label="报账人"
-            :options="profileOptions"
-            block
-          />
-          <button type="button" class="btn small ghost profile-create-btn" @click="createProfile">
-            新建报账人
-          </button>
-        </div>
-      </div>
-
-      <div class="form-row claimant-row">
-        <label for="biBatchSelect">报账批次</label>
-        <SelectField
-          id="biBatchSelect"
-          v-model="selectedBatchId"
-          aria-label="报账批次"
-          :options="batchOptions"
-          block
-          @change="onBatchChange"
-        />
-        <input
-          id="biNewBatchName"
-          ref="newBatchInputRef"
-          v-model="newBatchName"
-          :class="{ hidden: selectedBatchId !== NEW_IMPORT_BATCH }"
-          placeholder="输入新批次名称"
-          aria-label="新批次名称"
-        />
-      </div>
-    </div>
-
-    <div class="bi-groups" style="margin-top:14px">
-      <template v-if="groups.length">
-        <div
-          v-for="(g, gi) in groups"
-          :key="g.key || gi"
-          :class="['bi-group', { off: !g.selected, failed: Boolean(g.error), created: g.created }]"
-        >
-          <div class="bi-group-head">
-            <label class="bi-ignore">
-              <input
-                v-model="g.selected"
-                type="checkbox"
-                :data-bi-group="gi"
-                :disabled="g.created"
-                @change="onGroupToggle(g)"
-              />
-              {{ g.created ? '已创建' : '导入' }}
-            </label>
-            <b>组 {{ g.label }}</b>
-            <span class="bi-count">{{ batchGroupSummary(g) }}</span>
-          </div>
-          <div v-for="(f, fi) in g.files" :key="`${f.path}:${fi}`" class="bi-file">
-            <span class="attach-type">{{ fileTypeLabel(f) }}</span>
-            <span class="bi-name" :data-tooltip-overflow="f.name">{{ f.name }}</span>
-            <span v-if="f.warning" class="bi-warning">{{ f.warning }}</span>
-          </div>
-          <div v-if="g.warnings.length" class="bi-warning">{{ g.warnings.join('；') }}</div>
-          <div v-if="g.error" class="bi-error">
-            <b>未创建：</b>{{ g.error }}<template v-if="g.existingBatchReimbursed && g.existingBatchReimbDate && !String(g.error).includes(g.existingBatchReimbDate)">（报销日期：{{ g.existingBatchReimbDate }}）</template><template v-if="g.existingEntryId"> <button type="button" class="link-btn" :data-bi-existing="g.existingEntryId" @click="onOpenExisting(g.existingEntryId)">查看已有条目</button></template>
-          </div>
-        </div>
-      </template>
-      <div v-else class="hint">
-        没有找到可导入的发票 PDF 或有效 XML。可以先导入 XML，打印票面前补充 PDF。
-      </div>
-    </div>
-
-    <PreviewFileListSection
-      v-if="pendingItems.length"
-      title="可自动绑定材料"
-      :items="pendingItems"
-    />
-    <PreviewFileListSection
-      v-if="ungroupedItems.length"
-      title="未匹配 XML"
-      description="这些 XML 暂未识别到发票号，请检查文件后重试。有发票号的 XML 可先导入，打印票面前再补 PDF。"
-      description-class="hint"
-      :items="ungroupedItems"
-    />
-    <PreviewFileListSection
-      v-if="ignoredItems.length"
-      title="未参与批量"
-      description="拖到主界面或条目详情中绑定到具体条目"
-      description-class="bindle-inline-note"
-      :items="ignoredItems"
-    />
+  <div class="batch-import-summary">
+    <div><span>条目</span><b>{{ scan.invoice_pdf_count || groups.length }}</b></div>
+    <div><span>XML</span><b>{{ scan.matched_xml_count || 0 }}</b></div>
+    <div><span>跳过</span><b>{{ ignored.length + ungrouped.length }}</b></div>
   </div>
+
+  <div class="bindle-inline-note" style="margin-top:10px">
+    {{ sourceText }}（按发票 PDF 建条并带入同组 XML）
+  </div>
+
+  <QrReportBanner v-if="qrReport" :report="qrReport" />
+
+  <div class="import-assignment-grid">
+    <div class="form-row claimant-row">
+      <label>报账人</label>
+      <div class="profile-picker-row">
+        <SelectField
+          ref="claimantSelectRef"
+          v-model="selectedProfileId"
+          data-claimant-select
+          aria-label="报账人"
+          :options="profileOptions"
+          block
+        />
+        <button type="button" class="btn small ghost profile-create-btn" @click="createProfile">
+          新建报账人
+        </button>
+      </div>
+    </div>
+
+    <div class="form-row claimant-row">
+      <label for="biBatchSelect">报账批次</label>
+      <SelectField
+        id="biBatchSelect"
+        v-model="selectedBatchId"
+        aria-label="报账批次"
+        :options="batchOptions"
+        block
+        @change="onBatchChange"
+      />
+      <input
+        id="biNewBatchName"
+        ref="newBatchInputRef"
+        v-model="newBatchName"
+        :class="{ hidden: selectedBatchId !== NEW_IMPORT_BATCH }"
+        placeholder="输入新批次名称"
+        aria-label="新批次名称"
+      />
+    </div>
+  </div>
+
+  <div class="bi-groups" style="margin-top:14px">
+    <template v-if="groups.length">
+      <div
+        v-for="(g, gi) in groups"
+        :key="g.key || gi"
+        :class="['bi-group', { off: !g.selected, failed: Boolean(g.error), created: g.created }]"
+      >
+        <div class="bi-group-head">
+          <label class="bi-ignore">
+            <input
+              v-model="g.selected"
+              type="checkbox"
+              :data-bi-group="gi"
+              :disabled="g.created"
+              @change="onGroupToggle(g)"
+            />
+            {{ g.created ? '已创建' : '导入' }}
+          </label>
+          <b>组 {{ g.label }}</b>
+          <span class="bi-count">{{ batchGroupSummary(g) }}</span>
+        </div>
+        <div v-for="(f, fi) in g.files" :key="`${f.path}:${fi}`" class="bi-file">
+          <span class="attach-type">{{ fileTypeLabel(f) }}</span>
+          <span class="bi-name" :data-tooltip-overflow="f.name">{{ f.name }}</span>
+          <span v-if="f.warning" class="bi-warning">{{ f.warning }}</span>
+        </div>
+        <div v-if="g.warnings.length" class="bi-warning">{{ g.warnings.join('；') }}</div>
+        <div v-if="g.error" class="bi-error">
+          <b>未创建：</b>{{ g.error }}<template v-if="g.existingBatchReimbursed && g.existingBatchReimbDate && !String(g.error).includes(g.existingBatchReimbDate)">（报销日期：{{ g.existingBatchReimbDate }}）</template><template v-if="g.existingEntryId"> <button type="button" class="link-btn" :data-bi-existing="g.existingEntryId" @click="onOpenExisting(g.existingEntryId)">查看已有条目</button></template>
+        </div>
+      </div>
+    </template>
+    <div v-else class="hint">
+      没有找到可导入的发票 PDF 或有效 XML。可以先导入 XML，打印票面前补充 PDF。
+    </div>
+  </div>
+
+  <PreviewFileListSection
+    v-if="pendingItems.length"
+    title="可自动绑定材料"
+    :items="pendingItems"
+  />
+  <PreviewFileListSection
+    v-if="ungroupedItems.length"
+    title="未匹配 XML"
+    description="这些 XML 暂未识别到发票号，请检查文件后重试。有发票号的 XML 可先导入，打印票面前再补 PDF。"
+    description-class="hint"
+    :items="ungroupedItems"
+  />
+  <PreviewFileListSection
+    v-if="ignoredItems.length"
+    title="未参与批量"
+    description="拖到主界面或条目详情中绑定到具体条目"
+    description-class="bindle-inline-note"
+    :items="ignoredItems"
+  />
 </template>

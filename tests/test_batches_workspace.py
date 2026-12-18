@@ -84,6 +84,37 @@ ctx.loadTsFile(path.join(FRONTEND_SRC, 'workspace/state.ts'));
 ctx.loadTsFile(path.join(FRONTEND_SRC, 'workspace/common.ts'));
 ctx.loadTsFile(path.join(FRONTEND_SRC, 'mount.ts'), { scoped: true });
 ctx.loadTsFile(path.join(FRONTEND_SRC, 'workspace/batches.ts'));
+ctx.run(`
+  globalThis.makeTestModal = (opts) => {
+    const mask = document.createElement('div');
+    const body = opts.body instanceof Node ? opts.body : document.createElement('div');
+    mask.appendChild(body);
+    document.getElementById('modalRoot').appendChild(mask);
+    const mounted = opts.bodyComponent
+      ? mountVue(body, opts.bodyComponent, opts.bodyProps || {})
+      : null;
+    let unmountCount = 0;
+    const handle = {
+      ...opts,
+      passedBody: opts.body,
+      mask,
+      body,
+      closed: false,
+      get unmountCount() { return unmountCount; },
+      getBodyComponent() { return mounted ? mounted.instance : null; },
+      close() {
+        handle.closed = true;
+        mask.remove();
+        opts.onClose?.();
+        if (mounted) {
+          unmountCount += 1;
+          mounted.unmount();
+        }
+      },
+    };
+    return handle;
+  };
+`, '<modal-helper>');
 ctx.run(process.argv[2], '<test>');
 """
     result = run_node_script(harness, script, check=False)
@@ -216,14 +247,7 @@ def test_batch_lifecycle_modals_and_tag_flows():
   const flush = () => new Promise((r) => setTimeout(r, 0));
   toast = (msg, kind) => notices.push([msg, kind]);
   refreshEntries = async () => { apiCalls.push('refreshEntries'); };
-  modal = (opts) => {
-    curModal = {
-      ...opts,
-      closed: false,
-      close() { this.closed = true; opts.onClose?.(); },
-    };
-    return curModal;
-  };
+  modal = (opts) => (curModal = makeTestModal(opts));
 
   let tags = ['差旅', '办公'];
   batchState.batches = [{ id: 'b1', name: '七月', archived: false, stats: { count: 1 } }];
@@ -247,14 +271,19 @@ def test_batch_lifecycle_modals_and_tag_flows():
     deleteTag: async (t) => { apiCalls.push(['deleteTag', t]); tags = tags.filter((x) => x !== t); return { changed: 1 }; },
   };
 
-  // 1. Create batch modal with detached checkbox click.
+  // 1. Create batch modal with detached checkbox click via bodyComponent + getBodyComponent.
   await newBatchFlow(['e1']);
+  assert.equal(curModal.bodyComponent !== undefined, true);
+  assert.equal(curModal.passedBody, undefined);
+  assert.equal(curModal.onClose, undefined);
+  assert.equal(typeof curModal.getBodyComponent().getValues, 'function');
   const bName = curModal.body.querySelector('#bName');
   bName.value = '差旅报销';
   bName.dispatchEvent(new Event('input', { bubbles: true }));
   curModal.body.querySelector('#bShared').click();
   await curModal.footer[1].onclick();
   assert.equal(curModal.closed, true);
+  assert.equal(curModal.unmountCount, 1);
   assert.deepEqual(apiCalls.slice(0, 4), [
     ['create', '差旅报销', '', ['e1']],
     ['link', 'b-new'],
@@ -265,6 +294,9 @@ def test_batch_lifecycle_modals_and_tag_flows():
 
   // 2. Rename & archive flows.
   await renameBatchFlow({ id: 'b1', name: '七月', note: '旧备注' });
+  assert.equal(curModal.onClose, undefined);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(document.activeElement, curModal.body.querySelector('#bName'));
   const editName = curModal.body.querySelector('#bName');
   editName.value = '七月更新';
   editName.dispatchEvent(new Event('input', { bubbles: true }));
@@ -272,12 +304,15 @@ def test_batch_lifecycle_modals_and_tag_flows():
   assert.deepEqual(apiCalls.at(-2), ['update', 'b1', { name: '七月更新', note: '旧备注' }]);
 
   await archiveBatchFlow({ id: 'b1', name: '七月更新', archived: false, stats: { count: 2, incomplete: 1, total: '12.00' } });
+  assert.equal(curModal.onClose, undefined);
   assert.match(curModal.body.innerHTML, /仍有 1 个条目材料未齐/);
   await curModal.footer[1].onclick();
   assert.deepEqual(apiCalls.at(-2), ['archive', 'b1', true]);
 
-  // 3. Delete batch modal updates button text on checkbox toggle.
+  // 3. Delete batch modal preserves .batch-delete-confirm wrapper and updates button text on checkbox toggle.
   await deleteBatchFlow({ id: 'b1', name: '七月' });
+  assert.equal(curModal.onClose, undefined);
+  assert.ok(curModal.body.querySelector('.batch-delete-confirm'));
   assert.equal(curModal.footer[1].textContent, '删除批次');
   curModal.body.querySelector('input[name="batchDeleteEntries"]').click();
   await Vue.nextTick();
@@ -287,6 +322,9 @@ def test_batch_lifecycle_modals_and_tag_flows():
 
   // 4. Tag selection + manage + rename + delete flow.
   await tagSelectionFlow(['e1', 'e2']);
+  assert.equal(curModal.onClose, undefined);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(document.activeElement, curModal.body.querySelector('#tagInput'));
   const addChip = curModal.body.querySelector('[data-tag="办公"]');
   assert.equal(addChip.disabled, false);
   addChip.click();
@@ -295,7 +333,9 @@ def test_batch_lifecycle_modals_and_tag_flows():
   assert.equal(curModal.closed, true);
 
   await manageTagsFlow();
+  assert.equal(curModal.onClose, undefined);
   curModal.body.querySelector('[data-rename-tag="差旅"]').click();
+  assert.equal(curModal.onClose, undefined);
   const renameInput = curModal.body.querySelector('#renameTagInput');
   renameInput.value = '出差';
   renameInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -308,6 +348,7 @@ def test_batch_lifecycle_modals_and_tag_flows():
   await flush();
   assert.equal(filterState.tagFilter, '');
   assert.ok(apiCalls.some((c) => Array.isArray(c) && c[0] === 'deleteTag' && c[1] === '出差'));
+  curModal.close();
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 """)
 
@@ -324,14 +365,7 @@ def test_batch_reimbursement_and_membership_flows():
   };
   toast = (msg, kind) => notices.push([msg, kind]);
   refreshEntries = async () => { apiCalls.push('refreshEntries'); };
-  modal = (opts) => {
-    curModal = {
-      ...opts,
-      closed: false,
-      close() { this.closed = true; opts.onClose?.(); },
-    };
-    return curModal;
-  };
+  modal = (opts) => (curModal = makeTestModal(opts));
 
   profileState.profiles = [{ id: 'p1', name: '张三', reviewer: '李四' }, { id: 'p2', name: '王五', reviewer: '李四' }];
   profileState.currentProfileId = 'p1';
@@ -359,9 +393,14 @@ def test_batch_reimbursement_and_membership_flows():
     updateEntryProfiles: async (ids, profileId) => { apiCalls.push(['profile', ids, profileId]); return { changed: 1 }; },
   };
 
-  // 1. Reimbursement precheck warning and form values.
+  // 1. Reimbursement precheck warning, .reimb-dialog wrapper, duplicate-open guard, and form values.
   await openBatchReimbursementDialog({ id: 'b1', name: '本地批' });
+  assert.ok(curModal.body.querySelector('.reimb-dialog'));
   assert.match(curModal.body.innerHTML, /1 条缺材料/);
+  // Opening while already connected is ignored; closing allows reopening.
+  const firstModal = curModal;
+  await openBatchReimbursementDialog({ id: 'b1', name: '本地批' });
+  assert.equal(curModal, firstModal);
   const noteInput = curModal.body.querySelector('#reimbNote');
   noteInput.value = '凭证001';
   noteInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -369,16 +408,23 @@ def test_batch_reimbursement_and_membership_flows():
   await curModal.footer[1].onclick();
   assert.deepEqual(apiCalls.at(-2).slice(0, 6), ['reimb', 'b1', 'reimbursed', expectedDate, '凭证001', false]);
 
-  // 2. Destination modal renders Vue fallback cloud mark and moves entries.
+  // 2. Destination modal renders Vue fallback cloud mark, moves entries, and supports 新建批次 action.
   await openEntryBatchFlow({ id: 'e1' });
+  assert.equal(curModal.onClose, undefined);
   assert.match(curModal.body.querySelector('[data-batch-destination="b2"] .batch-shared-mark').getAttribute('title'), /十月组/);
   curModal.body.querySelector('[data-batch-destination="b2"]').click();
   await flush();
   await curModal.footer[2].onclick();
   assert.deepEqual(apiCalls.at(-2), ['move', ['e1'], 'b2']);
 
+  await openEntryBatchFlow({ id: 'e1' });
+  curModal.footer[0].onclick();
+  assert.ok(curModal.body.querySelector('#bName'));
+  curModal.close();
+
   // 3. Profile change modal updates selected profile.
   await changeSelectionProfile(['e1'], 'p2');
+  assert.equal(curModal.onClose, undefined);
   await curModal.footer[1].onclick();
   assert.deepEqual(apiCalls.at(-2), ['profile', ['e1'], 'p2']);
 })().catch((err) => { console.error(err); process.exitCode = 1; });
@@ -396,10 +442,7 @@ def test_batch_profile_creation_selects_new_profile_and_submits_its_id():
     profileState.profiles = [...profileState.profiles, profile];
     done(profile);
   };
-  modal = opts => {
-    document.body.appendChild(opts.body);
-    return dialog = {...opts, close: () => opts.onClose()};
-  };
+  modal = opts => (dialog = makeTestModal(opts));
   Api.updateEntryProfiles = async (ids, profileId) => {
     submitted = [ids, profileId];
     return {changed: 1};

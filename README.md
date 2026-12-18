@@ -4,8 +4,9 @@
 
 # Tidoc
 
+[![最新正式版](https://img.shields.io/github/v/release/BITFSAE/tidoc?label=latest)](https://github.com/BITFSAE/tidoc/releases/latest)
 [![CI](https://github.com/BITFSAE/tidoc/actions/workflows/ci.yml/badge.svg)](https://github.com/BITFSAE/tidoc/actions/workflows/ci.yml)
-[![Release](https://github.com/BITFSAE/tidoc/actions/workflows/release.yml/badge.svg)](https://github.com/BITFSAE/tidoc/actions/workflows/release.yml)
+[![发布工作流](https://github.com/BITFSAE/tidoc/actions/workflows/release.yml/badge.svg)](https://github.com/BITFSAE/tidoc/actions/workflows/release.yml)
 [![Docs](https://github.com/BITFSAE/tidoc/actions/workflows/docs.yml/badge.svg)](https://github.com/BITFSAE/tidoc/actions/workflows/docs.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 

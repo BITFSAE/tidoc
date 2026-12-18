@@ -1,22 +1,48 @@
 DO NOT send optional commentary
 
-Repository workflow:
-- Branching & release: routine changes may be made and committed directly on `main`; do not create a feature branch unless asked. A commit does not authorize pushing, tagging, building a release, or publishing a new version—perform those only on explicit request.
-- Windows & CI: Windows-only behavior (open file handles, locale code pages, CRLF line endings, console windows, socket shutdown/close interruption) is invisible on macOS and English-locale CI. Verify OS-specific changes on a real Windows machine (connection details are not kept in this repo), and let `ci.yml` (`macos-latest`, `windows-latest`) pass on `main` before tagging a release (`release.yml` also runs `test` across `ubuntu-latest`, `macos-latest`, and `windows-latest`).
-- Timing-sensitive tests: do not combine sub-second polling/backoff intervals (`<= 0.1s`) or bare `time.sleep` waits with exact request-count (`== 1`) assertions. Widen the interval around single-tick probes, drain settled state before clearing logs, trigger once explicitly (`next_due_at = 0`), prefer idempotency assertions (`generation`, no unintended writes), and repeat concurrent/timing-sensitive tests locally (`for i in 1 2 3; do pytest ...; done`) before pushing.
-- Sync & authoritative homes: keep docs in sync with code in the same change (`README.md`, `DESIGN.md`, `CHANGELOG.md`, `docs/UPDATE.md`, `requirements*`, `docs/`). Each fact has one authoritative home: `README.md` holds the status list and links, `DESIGN.md` holds architecture and design intent, `docs/UPDATE.md` holds release/ops details, and `docs/` holds user-facing usage. Keep `requirements*` and `DESIGN.md` limited to dependencies code actually imports.
+默认用中文回答。先读相关实现、测试和已有改动，保留用户的工作。只改与任务有关的内容，避免顺手重排整个文件。
 
-Product & UI guidance:
-- Primary path & single surface: treat Tidoc as an operator tool for repeated reimbursement work (`invoice import -> material completion -> review/filter -> batch/export/print`). Keep one clear working surface—prefer filters, presets, inline/card actions, context menus, and compact dialogs over separate feature pages or duplicate navigation. Place common operations (payment screenshots, inspection files, paid amount, notes, batch select, export, print) on the invoice card and detail header, and low-frequency maintenance under settings or advanced sections.
-- Messy inputs & concrete shortcuts: design for real inputs (PDF before XML or without XML, mixed drops, folder batches, recognition fixes, revisiting incomplete items days later) with visible, recoverable states. Invest in concrete operator shortcuts (batch actions, tags, notes, drag/drop, right-click, double-click, quick filters) rather than abstract customization.
-- Copy, hints & honest state: keep user-facing text task-oriented (`打印导出组件`, `材料`, `报账批次`, `检查更新`) and hide dependency/package jargon outside troubleshooting. Make hints timely and dismissible, never repeat first-run guidance after acknowledgment, and keep expert shortcuts discoverable via titles, subtle hints, and context menus. In update/install flows, show in-progress states (downloading/verifying/installing) and refresh visible status in the same dialog immediately on completion.
-- Explicit network behavior: network activity must be user-initiated or clearly toggleable in settings; never add silent background requests without exposing a setting and updating `docs/guide/settings.md` and `docs/update/index.md` (the authoritative network inventory).
-- Visual polish: keep UI quiet, dense, and scannable—restrained blocks, clear grouping, small status badges, real data first, no decorative clutter. Never repeat a badge/pill label in adjacent copy; avoid bordered `.hint` boxes for single-line notes, loading states, or empty states (use plain `--ink-soft` text); hide unactionable internal metadata; keep segmented controls adaptive and `<= 760px` breakpoints aligned across grid siblings; keep selected filter/grouping controls free of underlines or thick borders with distinct keyboard focus; inspect UI changes visually via `scripts/docs_screenshots` before finishing.
+## 提交与发布
 
-Documentation site (`docs/`, VitePress):
-- System framing & anti-recency bias: keep top-level surfaces (homepage hero/cards, `docs/intro/`, `README.md` summary) anchored to Tidoc's stable end-to-end workflow (`导入识别 → 补齐材料与核对 → 筛选、批次与归档 → 导出、打印与协作`) and usage modes (`个人单机 / 一机代多人 / 团队协作`). Never promote a newly added sub-feature or safeguard (e.g., `已报销锁定`), parsing detail, or micro-interaction into top-level headings, hero copy, or unbalanced patch bullets.
-- Information architecture & single source of truth: order the sidebar by primary operator flow first and place collaboration, scheme configuration, and specialized guides after; ensure every reader-facing page is linked from the sidebar (no orphan pages). Give mature subsystems their own page instead of appending paragraphs to old sections; keep one authoritative page per rule and cross-link elsewhere.
-- Model first, high-frequency first, real scenarios: start each guide with 1–2 sentences or a compact boundary table explaining roles and relationships (e.g., `条目 vs 批次`, `已审核 / 已报销 / 已归档`, `绑定包 vs 协同共享区`, where settings live) before button steps. Keep experimental or low-frequency features (e.g., AI assistance) at the end; include compact「遇到的情况 → 推荐做法」tables on core guides. Fold unavoidable legacy/compatibility notices into end-of-page `::: details`, and omit obsolete version-specific bug notes or implementation internals (concurrency counts, retry semantics, specific beta tags).
-- Audience & terminology: write every page outside `开发相关` for users learning Tidoc from their task ("我想导入发票"), naming buttons and views exactly as shown in `「」` and keeping docs, UI copy, and screenshots consistent. Only `开发相关` (marked for developers) may use technical terms; never leak internal terms (`修订`, `快照`, `重绑定`, `方案修订`, `IPC`, `HMAC`, `manifest`, `context`, `schema`, `适配包协议`, `预检内部阶段`, symbol names, DB/file layouts) into user pages. Link first use of unavoidable product terms (`条目`, `材料`, `报账批次`, `绑定包`, `识别提醒`) to `基本概念`.
-- Style & truthfulness: plain, concise imperative engineering Chinese matching https://www.bitfsae.com/news/tidoc-guide—no marketing copy, emotional wording, self-praise, absolute claims without bounds, "不是……而是……", filler, or invented metaphors/abstractions (`封口`, `结案`, `老账`/`旧账`, `多源`, `多维`/`不同维度`, `收纳`, `正交`, `收尾`, `横向`/`纵向`). Use UI terms and direct wording (`锁定`, `归档`, `防止重复报销`, `互不影响`). State limits honestly (e.g., 付款截图金额识别 is experimental; 阿里云 OCR is optional and paid) and never cite unverified figures.
-- SEO, screenshots & verification: give every reader-facing page a unique frontmatter `description` (and a keyword-bearing `title` when `h1` is generic); never add `noindex` to existing pages unless asked. Regenerate app UI screenshots and `docs/public/og-image.png` with `python -m scripts.docs_screenshots` using fictional data only (extend `scripts/docs_screenshots/` rather than capturing by hand). Build with `cd docs && npm ci && npm run build`, and verify both dead page links and `#heading` anchors across `docs/` and `README.md` before finishing.
+- 日常改动可直接在 `main` 完成。按完整任务提交，用户要求时才建分支。推送、打标签、构建发布包、发布版本分别需要明确授权。
+- 打发布标签前，确认目标提交在 `main` 上的 `ci.yml` 已通过。平台矩阵以 `.github/workflows/` 为准，发布步骤见 `docs/UPDATE.md`。
+- 交付时说明改动、验证结果和未验证项。区分本地提交、远程 CI 和已发布版本。
+
+## 实现与兼容
+
+- 优先保证旧版用户升级后能继续使用发票、材料、批次、方案、偏好和绑定包。改持久化格式时用旧版样例验证升级和数据完整性。内部接口可直接替换，同步迁移调用方和测试，删除失效路径。
+- 桌面端保持离线加载。改 `frontend/src/` 源码，不手改 `tidoc/web/dist/`、依赖或生成文件。复用现有组件和业务模块，简单逻辑就近写，注释解释约束与原因。
+- Vue 模板绑定领域状态。筛选、选择等联动复用已有操作。单选用 `SelectField`，业务弹窗用 `modal({ bodyComponent, bodyProps })`。焦点、滚动、拖放、浮层定位可直接操作 DOM。
+- 改 Python 桥接时同步 `frontend/src/bridge.d.ts`、API 封装、类型与测试。改绑定包、协同或方案接口时核对读写双方、格式定义、示例和错误处理。
+- 联网由用户主动触发，或在设置中提供明确开关。变更联网行为时同步 `docs/guide/settings.md` 和联网清单 `docs/update/index.md`。仓库中不得提交真实票据、个人信息或密钥。
+
+## 文档归属
+
+同一改动同步更新受影响的文档。`README.md` 维护状态清单、开发入口和链接，`DESIGN.md` 记录架构与取舍，`CHANGELOG.md` 记录已完成的用户或维护变化，`docs/` 说明用法。`requirements*` 和 `DESIGN.md` 只列代码实际使用的依赖。
+
+## 验证
+
+环境与命令见 [README 开发节](README.md#开发)。新功能补行为测试，修复缺陷补回归测试。
+
+- 前端改动运行 `python -m scripts.build_frontend --typecheck` 和 `npm --prefix frontend test`。优先直接挂载 Vue 组件测试交互。先完成构建，再运行依赖离线资源的测试。
+- 后端及跨模块流程运行相关 pytest 用例。广泛改动跑全量 `pytest -q`。改列表性能时用 `npm --prefix frontend run bench` 同环境比较，jsdom 不计布局和绘制。
+- 并发和时序测试推送前本地连跑三次。不要用 ≤ 0.1 秒的轮询或退避、固定 `sleep` 配合请求次数 `== 1`。单次探测拉长间隔，等任务稳定后清日志，用 `next_due_at = 0` 显式触发，优先断言 `generation` 和无意外写入。
+- Windows 特有改动须在 Windows 真机验证。重点检查文件占用、中文代码页、CRLF、控制台窗口和套接字关闭中断。macOS 或英文环境 CI 无法覆盖全部情况。连接信息不入库。
+
+## 界面
+
+- 保持单一工作区。付款截图、查验单、实付金额、备注、批量选择、导出和打印靠近卡片、详情或选择栏。低频维护放设置或高级区域。
+- 覆盖先 PDF 后 XML、缺 XML、混合拖入、文件夹批量导入、识别纠错和隔日续办。显示未完成原因和恢复操作。用菜单和简短提示说明拖放、右键、双击等快捷操作。
+- 使用「材料」「报账批次」「打印导出组件」「检查更新」等界面用语。提示可关闭，首次引导确认后不再出现。下载、校验、安装显示进度，完成后在原窗口刷新状态。
+- 数据优先，分组清楚。徽标文字不在相邻位置重复，隐藏无操作价值的内部信息。单行说明、加载和空状态用 `--ink-soft`，不用带框的 `.hint`。
+- 分段控件自适应，同排网格统一 ≤ 760px 断点。筛选和分组的选中态不用下划线或粗边框，键盘焦点清晰。界面改动完成前用下述脚本检查常规和窄窗口截图。
+
+## Documentation site
+
+- 首页、简介和 README 概述围绕「导入识别 → 补齐材料与核对 → 筛选、批次与归档 → 导出、打印与协作」，兼顾个人单机、一机代多人和团队协作。局部功能不升格为主标题。
+- 侧栏先按操作流程排列，再放协作、方案和专项指南。每个读者页面都要有入口。成熟主题单独成页，同一规则只详述一次。
+- 指南先用一两句或小表说明对象关系，再写常用步骤。核心指南加「遇到的情况 → 推荐做法」表。实验和低频功能放后面，必要的旧版说明放文末 `::: details`。
+- 除「开发相关」外，按用户任务写简明中文，不写内部术语、代码或实现细节。按钮和视图用「」标出，与界面、截图一致。条目、材料、报账批次、绑定包、识别提醒首次出现时链接到「基本概念」。
+- 直述操作、限制和费用。注明付款截图金额识别仍属实验功能，阿里云 OCR 可选且收费。避免宣传、自评、抽象比喻、「不是……而是……」和未经验证的数字。
+- 每页写独立的 `description`，通用标题补含关键词的 `title`。未经要求不添加 `noindex`。
+- 应用截图和分享图只用虚构数据，通过 `python -m scripts.docs_screenshots` 生成。缺场景时扩展脚本，不手工截取。文档改动运行 `cd docs && npm ci && npm run build`，检查站内及 README 的页面链接和标题锚点。

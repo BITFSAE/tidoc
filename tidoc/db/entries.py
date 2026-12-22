@@ -36,7 +36,7 @@ VALUE_SOURCE_MANUAL = "manual"
 # These versions describe recognition rules, not the Tidoc release. Keep them
 # unchanged for ordinary app releases and bump only the affected value when its
 # local recognition logic or result contract changes.
-LOCAL_INVOICE_RECOGNITION_VERSION = "invoice-local-2026-11-29-1"
+LOCAL_INVOICE_RECOGNITION_VERSION = "invoice-local-2026-12-22-1"
 RAILWAY_FIELD_SET = frozenset(RAILWAY_FIELDS)
 _JSON_OBJ_OK = "json_valid(e.recognition_data) = 1 AND json_type(e.recognition_data) = 'object'"
 _SQL_INVOICE_TYPE = (
@@ -1481,7 +1481,7 @@ class EntryRepo:
         title = entry["title"] or ""
         invalid_title = (title.startswith("*") and "*" in title[1:]) or bool(
             title and re.fullmatch(r"[\W_]+", title)
-        ) or title == "下载次数"
+        ) or title == "下载次数" or bool(re.fullmatch(r"小\s*计", title))
         # A configured or manually chosen title is a grouping decision. Only
         # repair invalid values traceable to the old buyer recognition.
         if (not buyer_name or entry["title_profile_id"] or not invalid_title or title == buyer_name

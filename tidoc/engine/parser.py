@@ -235,6 +235,11 @@ def _extract_layout_parties(text: str) -> tuple[str, str, str, str] | None:
     for index, line in enumerate(lines):
         if not re.search(r"名\s*称", line):
             continue
+        # 重叠的空白票面会把两列标签全部排到名称前，竖排的购、销也重复出现。
+        repeated = re.fullmatch(r"购{2,}(?:名称:){4,}([^:]+?)销{2,}([^:]+)", _normalize_label(line))
+        if repeated:
+            buyer, seller = repeated.groups()
+            break
         # Vertical headings can put 购/销 on the preceding row and 买/售
         # beside the name cells. Require the paired heading before using them.
         split_heading = index > 0 and re.fullmatch(r"\s*购\s+销\s*", lines[index - 1])
@@ -348,6 +353,8 @@ def _looks_like_invoice_meta(line: str) -> bool:
     norm = _normalize_label(line)
     if not norm:
         return True
+    if norm == "小计" or norm.startswith("单位数量单价金额税率"):
+        return True
     if norm == "下载次数" or re.fullmatch(r"[\d\W_]+", norm):
         return True
     # Some invoice generators place all field labels first and the actual values
@@ -453,6 +460,18 @@ def _extract_parties(lines: list[str], context=None) -> tuple[str, str, str, str
     explicit = _extract_explicit_role_parties(lines)
     if explicit:
         return explicit
+
+    # 部分数电票先输出空白票面和全部商品，再按票号、日期、购销双方输出值。
+    first_item = next((i for i, line in enumerate(lines) if line.startswith("*")), len(lines))
+    for i in range(first_item + 1, len(lines) - 5):
+        if not re.fullmatch(r"\d{20}", lines[i]):
+            continue
+        if not re.fullmatch(r"\d{4}年\d{1,2}月\d{1,2}日", lines[i + 1]):
+            continue
+        buyer, buyer_id, seller, seller_id = lines[i + 2:i + 6]
+        if (re.fullmatch(r"[0-9A-Z]{18}", buyer_id) and re.fullmatch(r"[0-9A-Z]{18}", seller_id)
+                and not _looks_like_invoice_meta(buyer) and not _looks_like_invoice_meta(seller)):
+            return seller, seller_id, buyer, buyer_id
 
     parties: list[tuple[str, str]] = []  # (name, tax_id)
     pending = 0          # 仍在等待抬头配对的「名称:」数量
@@ -858,6 +877,9 @@ def _parse_pdf_items(lines: list[str], *, layout: bool = False) -> list[ParsedIt
     last: ParsedItem | None = None
     last_base_name = ""
     pending_name_parts: list[str] = []
+    last_product_parts: list[str] = []
+    last_product: ParsedItem | None = None
+    last_spec_prefix = ""
     allow_layout_suffix = False
     layout_blank_lines = 0
     awaiting_page_header = False
@@ -972,17 +994,45 @@ def _parse_pdf_items(lines: list[str], *, layout: bool = False) -> list[ParsedIt
                 continue
             awaiting_page_header = False
         if is_item_boundary(line):
+            last_product = None
             allow_layout_suffix = False
             continue
         if pending_name_parts and line.startswith("*"):
             # An unreadable item must not consume the next item's numeric cells.
             pending_name_parts = []
         if pending_name_parts:
+            # 普通文本里，折扣行重复完整品名，金额、税率和税额另占一行。
+            # 只按整行匹配相邻商品，主行多出的独立行是规格型号。
+            reduction = re.fullmatch(r"(-\d+\.\d{2})\s+\d+(?:\.\d+)?%\s+(-\d+\.\d{2}|0\.00)", line)
+            if not layout and reduction:
+                name = _normalize_name(pending_name_parts)
+                amount, tax = map(d, reduction.groups())
+                if (last and last is last_product and last.total > 0
+                        and last_product_parts[:len(pending_name_parts)] == pending_name_parts):
+                    last.spec = _normalize_name(last_product_parts[len(pending_name_parts):]) + last_spec_prefix
+                    last.name = name
+                    last.actual_name = last_base_name = clean_item_name(name)
+                    last.total = money(last.total + amount + tax)
+                else:
+                    last = make_item(name, "", None, amount, tax)
+                    items.append(last)
+                    last_base_name = last.actual_name
+                last_product = None
+                pending_name_parts = []
+                continue
             loose = _parse_loose_amount_tax_line(line)
             if loose:
                 unit, quantity, amount, tax = loose
                 raw_name = _normalize_name(pending_name_parts)
                 item = make_item(raw_name, unit, quantity, amount, tax)
+                if not layout:
+                    last_product = item
+                    last_product_parts = pending_name_parts
+                    last_spec_prefix = ""
+                    if unit:
+                        marker = re.search(rf"\s+{re.escape(unit)}\s+(?=\d)", line)
+                        if marker:
+                            last_spec_prefix = line[:marker.start()].strip()
                 items.append(item)
                 last = item
                 last_base_name = item.actual_name

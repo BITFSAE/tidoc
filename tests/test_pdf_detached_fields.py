@@ -94,12 +94,12 @@ def test_positioned_total_requires_both_independent_checks(tmp_path, changes):
     assert not parsed.total_present
 
 
-@pytest.mark.parametrize('mode', ['missing', 'saved', 'manual', 'cleared', 'manual_title'])
+@pytest.mark.parametrize('mode', ['missing', 'saved', 'manual', 'cleared', 'manual_title', 'subtotal'])
 def test_reparse_repairs_missing_total_and_punctuation_title(api, tmp_path, mode):
     path = make_detached_pdf(tmp_path / 'fictional.pdf')
     profile = api.profiles.create('测试报账人', '')
     entry_id = api.entries.create(profile['id'], parsed=ParsedInvoice(
-        invoice_no=NUMBER, buyer_name='：', seller='下载次数',
+        invoice_no=NUMBER, buyer_name='小 计' if mode == 'subtotal' else '：', seller='下载次数',
         total=Decimal('0'), total_present=False, source='pdf',
     ))
     api.attachments.add(entry_id, path, 'invoice_pdf')
@@ -119,10 +119,51 @@ def test_reparse_repairs_missing_total_and_punctuation_title(api, tmp_path, mode
     result = api.reparse_entries([entry_id])
     assert result['ok'] and result['data']['results'][0]['ok'], result
     entry = api.entries.get(entry_id)
-    assert entry['total'] == ('11.30' if mode in {'missing', 'manual_title'} else before['total'])
+    assert entry['total'] == ('11.30' if mode in {'missing', 'manual_title', 'subtotal'} else before['total'])
     assert entry['title'] == ('用户分区' if mode == 'manual_title' else BUYER)
     assert entry['buyer_name'] == BUYER
     assert entry['seller'] == SELLER
     assert entry['fields']['paid_amount'] == before['fields']['paid_amount']
     assert entry['fields']['actual_item_name']['current'] == '人工品名'
     assert entry['items'][0]['spec'] == 'M4*12-100个'
+
+
+def test_repeated_headers_and_detached_party_values(monkeypatch, tmp_path):
+    from tidoc.engine import parser
+
+    header = '小 计\n名称： 名称：\n单 位 数 量 单 价 金 额 税率 /征收率 税 额\n项目名称 规格型号\n'
+    plain = header * 3 + (
+        '*用品*样品\n盒\n大号\n件 2 5.00 10.00 13% 1.30\n'
+        '*用品*样品\n盒\n-1.00 13% -0.13\n'
+        f'{NUMBER}\n2026年12月01日\n{BUYER}\n{BUYER_ID}\n{SELLER}\n{SELLER_ID}\n'
+        '价税合计（小写）¥10.17'
+    )
+    label = '统一社会信用代码/纳税人识别号：'
+    layout = (
+        f'发票号码：{NUMBER}\n开票日期：2026年12月01日\n'
+        f'购购购{"名称：  名称：" * 3}{BUYER}销销销{SELLER}\n'
+        f'信信信{label * 6}{BUYER_ID}信信信{SELLER_ID}\n'
+        '价税合计（小写）¥10.17'
+    )
+    monkeypatch.setattr(parser, '_pdf_text', lambda _: plain)
+    monkeypatch.setattr(parser, '_pdf_layout_text', lambda _: layout)
+    invoice = parse_pdf(tmp_path / 'repeated.pdf')
+    assert (invoice.buyer_name, invoice.buyer_tax_id) == (BUYER, BUYER_ID)
+    assert (invoice.seller, invoice.seller_tax_id) == (SELLER, SELLER_ID)
+    for key in ('buyer_name', 'buyer_tax_id', 'seller', 'seller_tax_id'):
+        assert invoice.field_checks[key].state == 'agree'
+    item, = invoice.items
+    assert (item.actual_name, item.spec, item.unit, item.quantity) == ('样品盒', '大号', '件', 2)
+    assert item.total == invoice.total == Decimal('10.17')
+
+
+def test_detached_discount_keeps_different_wrapped_product_separate():
+    from tidoc.engine.parser import _parse_pdf_items
+
+    items = _parse_pdf_items([
+        '*用品*样品', '盒', '件 2 5.00 10.00 13% 1.30',
+        '*用品*样品', '袋', '-1.00 13% -0.13',
+    ])
+    assert [(item.actual_name, item.total) for item in items] == [
+        ('样品盒', Decimal('11.30')), ('样品袋', Decimal('-1.13')),
+    ]

@@ -96,6 +96,18 @@
 
 .topbar-actions { margin-left: auto; }
 
+.workspace-tips { flex: 1 1 0; min-width: 0; container-type: inline-size; }
+.tip-controls { display: flex; align-items: center; gap: 2px; }
+.workspace-tips button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  color: var(--ink-soft); border: 0; background: transparent; border-radius: 6px;
+  padding: 5px; cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap;
+}
+.workspace-tips button:hover { color: var(--primary); }
+.workspace-tips button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.tip-close { width: 24px; height: 24px; }
+@container (max-width: 320px) { .tip-controls { display: none; } }
+
 #newEntryBtn { margin-left: 0; }
 .btn.primary { display: inline-flex; align-items: center; gap: 6px; }
 .btn.primary svg { color: var(--primary-ink); }

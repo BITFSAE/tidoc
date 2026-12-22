@@ -494,7 +494,7 @@ async function onCleanupBackups(): Promise<void> {
         </div>
         <button class="btn small" id="setExportJobs" @click="AdapterUI.jobs()">查看</button>
       </div>
-      <div class="settings-row">
+      <div v-if="state.hubConnected || profileState.scheme?.package_id === 'org.bitfsae.reimbursement'" class="settings-row">
         <div class="settings-row-copy">
           <b>协同共享区</b>
           <span id="setHubSummary">{{ state.hubSummary }}</span>
@@ -755,6 +755,16 @@ async function onCleanupBackups(): Promise<void> {
             <span id="setSchemeSummary">当前使用「{{ state.schemeName }}」</span>
           </div>
           <button class="btn small" id="setAdapters" @click="AdapterUI.openSettings()">管理</button>
+        </div>
+      </section>
+      <section v-if="!state.hubConnected && profileState.scheme?.package_id !== 'org.bitfsae.reimbursement'"
+        class="dev-subsection" aria-label="自建团队服务器">
+        <div class="settings-row">
+          <div class="settings-row-copy">
+            <b>自建团队服务器</b>
+            <span>仅供已部署共享区的团队使用。离线交接可用绑定包。</span>
+          </div>
+          <button class="btn small" id="setCustomHub" @click="HubUI.openSettings()">配置</button>
         </div>
       </section>
       <PaymentAiSettings :initial="state.paymentAi" />

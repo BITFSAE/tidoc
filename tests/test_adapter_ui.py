@@ -585,7 +585,7 @@ ctx.loadTsFile(path.join(FRONTEND_SRC, 'adapter-ui.ts'));
 const A = ctx.run('AdapterUI');
 
 (async () => {
-  // 1. A.setup() opens real modal with SetupChoiceDialog: org.bitfsae.reimbursement first, org.tidoc.generic second
+  // 1. A.setup() opens real modal with SetupChoiceDialog: generic first, then BITFSAE
   const setupPromise = A.setup();
   await new Promise((r) => setTimeout(r, 10));
   const setupMask = modalRoot.querySelector('.modal-mask');
@@ -634,9 +634,9 @@ const A = ctx.run('AdapterUI');
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 """
     out = json.loads(run_node_script(script).stdout)
-    assert out['choiceTexts'] == ['BITFSAE 车队', '通用方案']
-    assert out['setupWrapperCount'] == 4  # p.hint + 2 .adapter-choice + ghost import button directly in .modal-body
-    assert ['completeAdapterSetup', 'bit'] in out['calls']
+    assert out['choiceTexts'] == ['通用方案', 'BITFSAE 车队']
+    assert out['setupWrapperCount'] == 4  # instructions + 2 .adapter-choice + ghost import button directly in .modal-body
+    assert ['completeAdapterSetup', 'gen'] in out['calls']
     assert out['opensWhenFalse'] == 0
     assert out['recoveryHasNoExtraWrapper'] is True
     assert out['remainingModals'] == 0

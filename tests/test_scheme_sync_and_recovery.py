@@ -641,6 +641,16 @@ def test_recovery_prompt_version_window(tmp_path, version, in_window):
         api.db.close()
 
 
+def test_generic_setup_does_not_prompt_to_switch_teams_on_upgrade(tmp_path):
+    api = Api(tmp_path / "generic")
+    try:
+        _setup_generic(api)
+        status = api.adapters.bitfsae_scheme_recovery_status(current_version="0.1.44", upgraded=True)
+        assert status["should_prompt"] is False
+    finally:
+        api.db.close()
+
+
 def test_recovery_prompt_requires_upgrade_and_needed_state(tmp_path):
     api, _legacy, _bit = _legacy_default_api(tmp_path)
     try:

@@ -196,7 +196,7 @@ export function batchReviewAvailable(): boolean {
 }
 
 export function summaryText(): string {
-  if (!hubStore.state.connected) return '未连接（纯离线模式）';
+  if (!hubStore.state.connected) return '可选，需团队服务器。离线交接可用绑定包';
   const roleLabel = hubStore.state.role === 'admin' ? '管理员' : '队员';
   return `已连接 · ${hubStore.state.name || '未命名'}（${roleLabel}）`;
 }

@@ -1800,6 +1800,7 @@ class AdapterService:
         should_prompt = bool(
             upgraded
             and in_window
+            and (is_default_bitfsae or current['id'] == legacy_id)
             and setup.get('ready')
             and needed
             and not opt_out

@@ -750,6 +750,18 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
 
   assert.equal(host.querySelector('select'), null);
   assert.match(host.querySelector('#setComponentsUpdate').textContent, /有可用更新/);
+  profileState.scheme = {package_id: 'org.tidoc.generic'};
+  await Vue.nextTick();
+  assert.equal(host.querySelector('#setHubManage'), null);
+  assert.ok(host.querySelector('#setDevOptions #setCustomHub'));
+  state.hubConnected = true;
+  await Vue.nextTick();
+  assert.ok(host.querySelector('#setHubManage'));
+  assert.equal(host.querySelector('#setCustomHub'), null);
+  state.hubConnected = false;
+  profileState.scheme = {package_id: 'org.bitfsae.reimbursement'};
+  await Vue.nextTick();
+  assert.ok(host.querySelector('#setHubManage'));
 
   // 偏好和 AI 服务商 SelectField 下拉切换
   const chooseById = async (id, value) => {

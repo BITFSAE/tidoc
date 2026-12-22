@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue';
+import { profileState } from '../workspace/state';
 import { Api } from '../api';
 import { loadProfiles, refreshEntries, toast } from '../app';
 import HubAdminPanel from './HubAdminPanel.vue';
@@ -29,8 +30,9 @@ const props = defineProps<{
   ) => void;
 }>();
 
+const teamScheme = computed(() => profileState.scheme?.package_id === 'org.bitfsae.reimbursement');
 const joinMode = ref<'login' | 'invite' | 'token'>('login');
-const serverUrl = ref(hubStore.state.server_url || hubStore.state.default_url);
+const serverUrl = ref(hubStore.state.server_url || '');
 const loginName = ref(props.defaultProfileName);
 const loginCode = ref('');
 const loginAutoReceive = ref(true);
@@ -62,7 +64,7 @@ watch(
     if (!connecting.value) {
       showConnected.value = !!connected;
       if (!connected) {
-        serverUrl.value = hubStore.state.server_url || hubStore.state.default_url;
+        serverUrl.value = hubStore.state.server_url || '';
       }
     }
   },
@@ -164,7 +166,7 @@ async function handleDisconnect(): Promise<void> {
   try {
     const res = await Api.hubDisconnect();
     if (res.hub) hubStore.state = { ...hubStore.state, ...res.hub };
-    serverUrl.value = hubStore.state.server_url || hubStore.state.default_url;
+    serverUrl.value = hubStore.state.server_url || '';
     props.onApplyVisibility();
     await props.onRefreshState();
     await refreshEntries();
@@ -187,6 +189,7 @@ defineExpose({ refreshAdminIfMounted });
 <template>
   <div class="hub-settings">
     <template v-if="!isConnected">
+      <p v-if="teamScheme" class="hub-inline-note">BITFSAE 服务器仅供车队成员使用。请向管理员领取登录码。</p>
       <div class="bindle-segments" role="radiogroup" aria-label="连接方式">
         <label>
           <input v-model="joinMode" type="radio" name="hubJoinMode" value="login" />
@@ -207,9 +210,12 @@ defineExpose({ refreshAdminIfMounted });
         <input
           id="hubServerUrl"
           v-model="serverUrl"
-          placeholder="https://www.bitfsae.com/tidoc-hub"
+          placeholder="填写团队管理员提供的地址"
         />
       </div>
+
+      <button v-if="teamScheme && hubStore.state.default_url && !serverUrl" type="button" class="link-btn"
+        id="hubUseTeamServer" @click="serverUrl = hubStore.state.default_url">填入 BITFSAE 车队服务器地址</button>
 
       <div id="hubLoginFields" :class="{ hidden: joinMode !== 'login' }">
         <div class="form-grid compact">

@@ -332,6 +332,7 @@ def test_personal_login_uses_existing_account_and_honors_receive_choice():
     run_hub(r"""
 settings = {connected: false, default_url: 'http://local.test'};
 context.profileState.profiles = [{name: '示例成员'}];
+context.profileState.scheme = {package_id: 'org.bitfsae.reimbursement'};
 context.Api.hubLogin = async (...args) => {
   calls.push(['login', ...args]);
   settings = {connected: true, server_url: args[0], user_id: 'fixed-member', name: args[1],
@@ -341,7 +342,10 @@ context.Api.hubLogin = async (...args) => {
 await run('HubUI.openSettings()');
 assert.match(dialog.body.innerHTML, /个人登录码/);
 assert.equal(dialog.body.querySelector('[name="hubJoinMode"]:checked').value, 'login');
-setValue(dialog.body.querySelector('#hubServerUrl'), 'http://local.test');
+assert.equal(dialog.body.querySelector('#hubServerUrl').value, '');
+dialog.body.querySelector('#hubUseTeamServer').click();
+await flush();
+assert.equal(dialog.body.querySelector('#hubServerUrl').value, 'http://local.test');
 setValue(dialog.body.querySelector('#hubLoginName'), '示例成员');
 setValue(dialog.body.querySelector('#hubLoginCode'), 'TD-TEST-CODE');
 setChecked(dialog.body.querySelector('#hubLoginAutoReceive'), false);

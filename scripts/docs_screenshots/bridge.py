@@ -217,7 +217,7 @@ SHIM = """<script>(function () {
     "hub-member-first-run": function () {
       until(function () {
         return Array.from(document.querySelectorAll(".modal-foot button")).some(function (b) {
-          return b.textContent === "已有个人登录码，直接登录";
+          return b.textContent === "用团队共享区登录码登录";
         });
       }, settle);
     },

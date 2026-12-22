@@ -14,8 +14,8 @@ export function openProfileManager(forceCreate = false) {
     bodyComponent: ProfileManagerDialog,
     bodyProps: { onEditProfile: editProfileFlow },
     footer: [
-      ...(forceCreate && !profileState.profiles.length
-        ? [mkBtn('已有个人登录码，直接登录', 'ghost', () => {
+      ...(forceCreate && !profileState.profiles.length && profileState.scheme?.package_id === 'org.bitfsae.reimbursement'
+        ? [mkBtn('用团队共享区登录码登录', 'ghost', () => {
             m.close();
             HubUI.openSettings();
           })]

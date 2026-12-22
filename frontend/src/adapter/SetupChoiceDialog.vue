@@ -9,7 +9,7 @@ const props = defineProps<{
 }>();
 
 const choices = computed(() => {
-  const packageIds = ['org.bitfsae.reimbursement', 'org.tidoc.generic'];
+  const packageIds = ['org.tidoc.generic', 'org.bitfsae.reimbursement'];
   return packageIds
     .map((packageId) => props.schemes.find((s) => s.package_id === packageId))
     .filter((s): s is SchemeRecord => Boolean(s));
@@ -17,7 +17,7 @@ const choices = computed(() => {
 </script>
 
 <template>
-  <p class="hint">之后可在「设置 › 开发者选项」切换，已有条目保留原规则。</p>
+  <p class="adapter-choice-about adapter-intro">选择默认方案，之后可在「设置 › 开发者选项」中切换。</p>
   <button
     v-for="scheme in choices"
     :key="scheme.id"
@@ -26,7 +26,9 @@ const choices = computed(() => {
     @click="onChoose(scheme.id)"
   >
     <b>{{ scheme.name }}</b>
-    <span class="adapter-choice-about">{{ scheme.definition.manifest.description || '' }}</span>
+    <span class="adapter-choice-about">{{ scheme.package_id === 'org.tidoc.generic'
+      ? '个人或其他团队选此项。默认只需发票，不限制抬头。'
+      : '适用于 BITFSAE 车队成员。预设北京理工大学和教育基金会抬头，需填写审核人。' }}</span>
   </button>
-  <button type="button" class="btn ghost" @click="onImport">导入报账方案</button>
+  <button type="button" class="btn ghost adapter-import-choice" @click="onImport">导入报账方案</button>
 </template>

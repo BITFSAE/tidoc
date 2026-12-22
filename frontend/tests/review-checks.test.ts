@@ -220,6 +220,26 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
     assert.equal((host.querySelector('#batchVerificationBtn') as HTMLElement).classList.contains('hidden'), true);
   });
 
+  it('顶栏提示可以切换、收起并从灯泡恢复', async () => {
+    localStorage.removeItem('tidoc.workspaceTips');
+    const { host } = mountComponent(TopBar);
+    const next = host.querySelector<HTMLButtonElement>('.tip-next')!;
+    assert.match(next.textContent!, /左右拖动/);
+    next.click();
+    await flush();
+    assert.match(next.textContent!, /Shift/);
+    host.querySelector<HTMLButtonElement>('.tip-close')!.click();
+    await flush();
+    assert.equal(host.querySelector('#workspaceTip'), null);
+    assert.equal(next.getAttribute('aria-label'), '展开操作提示');
+    const second = mountComponent(TopBar);
+    assert.equal(second.host.querySelector('#workspaceTip'), null);
+    next.click();
+    await flush();
+    assert.match(next.textContent!, /Shift/);
+    localStorage.removeItem('tidoc.workspaceTips');
+  });
+
   it('TopBar 随 updateState 响应式更新设置徽标与核心更新按钮', async () => {
     const { host } = mountComponent(TopBar);
 

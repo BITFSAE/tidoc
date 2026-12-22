@@ -73,6 +73,8 @@
 .hub-push-result, .hub-push-result > .btn { margin-top: 8px; }
 .hub-push-dialog .hub-inline-note { margin: 0 0 8px; }
 .hub-inline-note { font-size: 12px; color: var(--ink-soft); line-height: 1.5; margin: 0; }
+.hub-settings > .hub-inline-note:first-child { margin-bottom: 10px; }
+#hubUseTeamServer { margin-bottom: 12px; }
 .hub-settings .bindle-segments { margin: 0 0 14px; }
 .hub-quick-create { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .hub-quick-create input { flex: 1; min-width: 140px; }

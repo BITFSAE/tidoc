@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import WorkspaceTips from './WorkspaceTips.vue';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
 import { updateState } from './state';
@@ -50,6 +51,7 @@ function openLink(url: string) {
   </svg>
       </span>
     </div>
+    <WorkspaceTips />
     <div class="topbar-actions">
       <button id="hubBtn" @click="HubUI.openWorkspace()" class="btn ghost icon-text" :class="{ hidden: !hubConnected }" title="加入或查看共享批次">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/><path d="M12 12v5m0-5-2 2m2-2 2 2"/></svg>

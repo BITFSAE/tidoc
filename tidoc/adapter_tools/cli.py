@@ -441,7 +441,7 @@ def _strict_pack(source, out):
     docx_outputs = [o for o in package.definition.get("outputs", []) if o.get("type") == "docx"]
     if docx_outputs:
         try:
-            import docxtpl  # noqa: F401
+            import docform  # noqa: F401
             import jinja2  # noqa: F401
         except ImportError as exc:
             raise EnvironmentFailure("pack 含 DOCX 模板，必须安装 requirements-print.txt 并完成真实渲染验证。") from exc

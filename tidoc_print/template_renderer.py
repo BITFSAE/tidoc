@@ -1,11 +1,11 @@
-"""Restricted docxtpl rendering; templates never receive live Python objects."""
+"""Restricted docform rendering; templates never receive live Python objects."""
 from __future__ import annotations
 
 from datetime import date as Date
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 from jinja2 import StrictUndefined, Undefined
 from jinja2.sandbox import SandboxedEnvironment
 

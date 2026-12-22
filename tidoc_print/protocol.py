@@ -54,7 +54,7 @@ def capabilities():
         except OSError:
             missing.append('resource:' + package + '/' + relative)
             legacy_available = False
-    docx = schema_available and catalog_available and not any(name in missing for name in ('docx','docxtpl','jinja2'))
+    docx = schema_available and catalog_available and not any(name in missing for name in ('docx','docform','jinja2'))
     pdf = schema_available and not any(name in missing for name in ('pypdf','PIL','reportlab'))
     return {'component':'tidoc_print','version':__version__,'ipc_versions':(([1] if legacy_available else [])+[2]) if schema_available else [],'context_versions':[1] if schema_available else [], 'render_features':(['incomplete_payee'] if docx else []) + (['cross_scheme_pdf'] if pdf else []), 'renderers':(['docx'] if docx else []) + (['pdf_bundle'] if pdf else []), 'pdf_features':(['skip_blank_inspection_tails', 'page_layout'] if pdf else []), 'adapter_capabilities':(['output.docx.v1'] if docx else []) + (['output.pdf.v1'] if pdf else []), 'missing':missing, 'limits':{'timeout_seconds':120,'context_bytes':16*1024*1024,'loop_depth':3},'cancel':True}
 

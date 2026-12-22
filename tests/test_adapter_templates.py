@@ -1,4 +1,4 @@
-"""Actual docxtpl, sandbox, all Word parts and source/executable IPC regression."""
+"""Actual docform, sandbox, all Word parts and source/executable IPC regression."""
 from copy import deepcopy
 from pathlib import Path
 import json
@@ -29,6 +29,19 @@ def make_template(path,body='{{ title.name }}',header=None,footer=None):
     if footer:document.sections[0].footer.paragraphs[0].text=footer
     document.save(path)
     return path
+
+
+def test_render_table_without_grid(tmp_path):
+    document = Document()
+    table = document.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = '{{ title.name }}'
+    table._tbl.remove(table._tbl.tblGrid)
+    template = tmp_path / 'no-grid.docx'
+    document.save(template)
+
+    output = render_template(template, context(), tmp_path / 'output.docx')
+    cell = Document(output).tables[0]._tbl.tr_lst[0].tc_lst[0]
+    assert cell.xpath('.//w:t/text()') == ['学校']
 
 
 def test_whole_xml_structural_loops_headers_footers_escape_and_static_image(tmp_path):
@@ -148,7 +161,7 @@ def test_v2_isolation_paths_pure_data_and_cancellation(tmp_path):
     assert not Path(req['output_dir']).exists()
 
 
-def test_legacy_ipc_converts_to_same_docxtpl_renderer(tmp_path):
+def test_legacy_ipc_converts_to_same_docform_renderer(tmp_path):
     request={'entries':[{'entry_id':'a','title':'学校','invoice_no':'1','total':'12.30','items':[{'actual_name':'物品','product_name':'品名','quantity':'1','unit':'个','total':'12.30'}]}],'out_dir':str(tmp_path/'legacy'),'options':{'make_entry_bundle_pdf':False,'make_acceptance_doc':False},'profiles':{}}
     normalized=validate_request(request)
     assert normalized['ipc_version']==2
@@ -279,7 +292,7 @@ def test_catalog_and_resource_lookup_import_no_core_or_renderer_modules():
 import builtins
 original=builtins.__import__
 def isolated(name,*args,**kwargs):
-    if name.startswith(('tidoc.db','tidoc.api','webview','docx','docxtpl','jinja2','jsonschema')):
+    if name.startswith(('tidoc.db','tidoc.api','webview','docx','docform','jinja2','jsonschema')):
         raise AssertionError('heavy import: '+name)
     return original(name,*args,**kwargs)
 builtins.__import__=isolated
@@ -553,6 +566,18 @@ def test_core_component_status_retains_source_resource_failure(tmp_path,monkeypa
     assert status['available'] is False
     assert status['missing']==['resource:schemas/team-adapter/1/context.schema.json']
     assert '修复' in status['error']
+
+
+def test_missing_docform_disables_only_word_output(monkeypatch):
+    import importlib.util
+
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, 'find_spec',
+                        lambda name: None if name == 'docform' else find_spec(name))
+    status = capabilities()
+    assert status['missing'] == ['docform']
+    assert status['renderers'] == ['pdf_bundle']
+    assert status['adapter_capabilities'] == ['output.pdf.v1']
 
 
 def test_component_self_test_detects_unloadable_dependency_despite_find_spec(monkeypatch):

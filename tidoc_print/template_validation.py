@@ -5,7 +5,7 @@ import re
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from docxtpl import DocxTemplate
+from docform import DocxTemplate
 from jinja2 import nodes
 from lxml import etree
 
@@ -160,7 +160,7 @@ def validate_template(path, definition=None, context=None):
                     error('UNSUPPORTED_TEMPLATE_PART', name, '该 DOCX 部件不支持模板标记'); continue
                 for index, paragraph in enumerate(root.iter(W + 'p')):
                     runs = [''.join(run.itertext()) for run in paragraph.iter(W + 'r')]
-                    # Word text is examined per run before docxtpl's permissive repair.
+                    # Word text is examined per run before docform's permissive repair.
                     joined = ''.join(runs)
                     offsets, end = [], 0
                     for run in runs:

@@ -15,7 +15,7 @@ from __future__ import annotations
 __version__ = "0.1.25"
 
 # 组件所需的重依赖模块名
-_REQUIRED = ("docx", "docxtpl", "jinja2", "pypdf", "PIL", "reportlab", "jsonschema")
+_REQUIRED = ("docx", "docform", "jinja2", "pypdf", "PIL", "reportlab", "jsonschema")
 
 
 def missing_dependencies() -> list[str]:

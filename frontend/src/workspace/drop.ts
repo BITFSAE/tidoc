@@ -18,7 +18,9 @@ import {
   settlePaymentAmountAfterAdd,
   type PaymentAddInfo,
 } from './actions';
-import { modal, mkBtn } from './modal';
+import { getTopModalMask } from '../dialogs/modalManager';
+import { openEntryDetail } from './detail';
+import { confirmDialog, modal, mkBtn } from './modal';
 import { openBatchImportPreview } from './import';
 import { ATTACHMENT_TYPE_OPTS } from '../detail/helpers';
 
@@ -204,7 +206,11 @@ export async function addDroppedMaterialFiles(
       return false;
     }
     progress?.update('正在校验并添加到当前条目…');
-    const result = await addMaterialInfosToEntry(entryId, infos);
+    const result = await addTargetedMaterials(entryId, infos, progress, paths);
+    if ('previewOpened' in result) {
+      cleanupDeferred = result.previewOpened;
+      return false;
+    }
     // 全部在确认框里取消时没有新增材料，调用方不应再提示“已添加”。
     added = result.added_paths ? result.added_paths.length > 0 : true;
   } finally {
@@ -248,6 +254,62 @@ export async function addMaterialInfosToEntry(
   return { message: message || (addedPaths.length ? '' : '未添加材料，已有查验单保持不变。'), added_paths: addedPaths };
 }
 
+class DifferentInvoice extends Error {
+  constructor(readonly entry: Entry, readonly files: MaterialFileInfo[]) {
+    super('所选发票与当前条目的发票号码不同，请单独导入。');
+  }
+}
+
+// 仅在明确指定条目的入口转入导入预览。自动绑定、批量绑定仍由调用方处理错误。
+async function addTargetedMaterials(
+  entryId: string, infos: MaterialFileInfo[], progress: PaymentAiProgressHandle | null,
+  cleanupPaths: string[], closePicker?: () => void,
+): Promise<AddMaterialsResult | { previewOpened: boolean }> {
+  const detail = entryState.activeDetailModal;
+  const origin = getTopModalMask();
+  const isCurrent = () => getTopModalMask() === origin
+    && entryState.activeDetailModal === detail
+    && (!detail || entryState.activeDetailEntryId === entryId);
+  try {
+    return await addMaterialInfosToEntry(entryId, infos);
+  } catch (error) {
+    if (!(error instanceof DifferentInvoice)) throw error;
+    if (!isCurrent()) return { previewOpened: false };
+    const { entry, files } = error;
+    const scan = await Api.scanFiles(files.map(file => file.path));
+    if (!scan.groups.length || scan.ignored?.length || scan.ungrouped?.length
+      || scan.groups.some(group => !group.invoice_no || group.invoice_no === entry.invoice_no)) {
+      throw new Error(scan.ignored?.[0]?.warning || scan.ungrouped?.[0]?.warning || '无法确认发票号码，请检查原始发票文件。');
+    }
+    const invoiceNo = scan.groups.length === 1 ? scan.groups[0].invoice_no : '';
+    const existing = invoiceNo
+      ? (await Api.listEntries({ keyword: invoiceNo })).find(item => item.invoice_no === invoiceNo)
+      : undefined;
+    progress?.close();
+    const skipped = files.length < infos.length ? '本次未添加其他材料，请另行添加。' : '';
+    if (!isCurrent()) return { previewOpened: false };
+    const confirmed = await confirmDialog({
+      title: existing ? '这张发票已导入' : scan.groups.length === 1 ? '这是另一张发票' : '这些发票与当前条目不同',
+      message: (existing
+        ? '这张发票已有对应条目，可以打开查看或补充材料。'
+        : '所选发票与当前条目的发票号码不同。每张发票需要单独建一个条目。') + skipped,
+      confirmText: existing ? '打开已有条目' : '新建条目',
+    });
+    if (!confirmed || !isCurrent()) return { previewOpened: false };
+
+    closePicker?.();
+    if (existing) {
+      await openEntryDetail(existing.id, null, { replaceModal: detail || undefined });
+      return { previewOpened: false };
+    }
+    openBatchImportPreview(scan, undefined, {
+      fromEntry: { profileId: entry.profile_id, batchId: entry.batches?.[0]?.id || '' },
+      cleanupPaths,
+    });
+    return { previewOpened: true };
+  }
+}
+
 export async function validateDroppedMaterialsForEntry(
   entryId: string,
   infos: MaterialFileInfo[],
@@ -256,32 +318,31 @@ export async function validateDroppedMaterialsForEntry(
   if (isEntryReimbursed(entry as WorkspaceEntry)) {
     throw new Error('该条目所属批次已报销锁定，如需补充材料请先撤回已报销');
   }
-  const wrongInvoices: string[] = [];
+  const wrongInvoices: MaterialFileInfo[] = [];
   const unconfirmedInvoices: string[] = [];
   for (const info of infos) {
     const path = info.path;
     const type = info.type || classifyAttachmentByName(path);
     if (type !== 'invoice_pdf' && type !== 'invoice_xml') continue;
     try {
-      const result = (type === 'invoice_xml'
+      const result = type === 'invoice_xml'
         ? await Api.parseFiles(path, null)
-        : await Api.parseFiles(null, path)) as { parsed?: { invoice_no?: string } } | null;
+        : await Api.parseFiles(null, path);
       const invoiceNo = result?.parsed?.invoice_no || '';
       if (entry.invoice_no && invoiceNo && invoiceNo !== entry.invoice_no) {
-        wrongInvoices.push(baseName(path));
+        wrongInvoices.push(info);
       } else if (entry.invoice_no && !invoiceNo) {
         unconfirmedInvoices.push(baseName(path));
       }
-    } catch (_) {
+    } catch (error) {
+      if (infos.length === 1) throw error;
       if (entry.invoice_no || entry.has_invoice) unconfirmedInvoices.push(baseName(path));
     }
   }
-  if (wrongInvoices.length) {
-    throw new Error(`这张发票不属于当前条目：${wrongInvoices.join('、')}。发票 PDF/XML 请拖到主界面批量导入。`);
-  }
   if (unconfirmedInvoices.length) {
-    throw new Error(`无法确认发票是否属于当前条目：${unconfirmedInvoices.join('、')}。请用“替换”或从主界面导入。`);
+    throw new Error(`无法确认发票是否属于当前条目：${unconfirmedInvoices.join('、')}。请检查文件是否为原始发票 PDF 或 XML。`);
   }
+  if (wrongInvoices.length) throw new DifferentInvoice(entry, wrongInvoices);
 }
 
 export async function autoBindMaterialInfos(
@@ -559,7 +620,11 @@ export function setupClipboardUpload(): void {
           return;
         }
         progress.update(preferenceState.paymentAiEnabled ? '正在添加材料并识别付款金额…' : '正在添加材料…');
-        const result = await addMaterialInfosToEntry(activeEntryId, infos);
+        const result = await addTargetedMaterials(activeEntryId, infos, progress, paths);
+        if ('previewOpened' in result) {
+          if (!result.previewOpened) await cleanupDroppedPaths(paths);
+          return;
+        }
         await cleanupDroppedPaths(paths);
         const detailModal = entryState.activeDetailModal as ModalApi | null;
         if (detailModal?.mask?.isConnected && $('#modalRoot')?.lastChild === detailModal.mask) {
@@ -769,6 +834,7 @@ export async function pickAndAddAttachmentsToEntry(
   entryId: string,
   type: string,
   onAdded: () => Promise<void> | void,
+  closePicker?: () => void,
 ): Promise<void> {
   let progress: ReturnType<typeof taskProgress> | null = null;
   try {
@@ -778,19 +844,22 @@ export async function pickAndAddAttachmentsToEntry(
     progress = taskProgress(type === 'payment_screenshot'
       ? (preferenceState.paymentAiEnabled ? '正在识别付款截图金额…' : '正在添加付款截图…')
       : '正在校验并添加材料…');
-    if (type === 'payment_screenshot') {
+    let message = '';
+    if (type === 'invoice_pdf' || type === 'invoice_xml') {
+      const result = await addTargetedMaterials(entryId, paths.map(path => ({ path, type })), progress, [], closePicker);
+      if ('previewOpened' in result) return;
+    } else if (type === 'payment_screenshot') {
       const infos = (await materialInfosForPaths(paths, progress)).map((info) => ({ ...info, type }));
       progress.update('正在添加截图并处理实付金额…');
       const result = await addMaterialInfosToEntry(entryId, infos);
-      await onAdded();
-      toast(result.message || '材料已添加', 'ok');
+      message = result.message;
     } else {
       let added = 0;
       for (const p of paths) if (await addAttachmentWithInspectionConfirmation(entryId, p, type)) added++;
       if (!added) return;
-      await onAdded();
-      toast('材料已添加', 'ok');
     }
+    await onAdded();
+    toast(message || '材料已添加', 'ok');
   } catch (err) {
     toast(asErrorMessage(err), 'err');
   } finally {
@@ -804,23 +873,26 @@ export async function addAttachmentFlow(
   presetType?: AttachmentType | string,
 ): Promise<void> {
   let m!: ModalApi;
+  let submitting = false;
   m = modal({
     title: '添加材料',
     bodyComponent: AddAttachmentDialog,
     bodyProps: { presetType },
     footer: [
       mkBtn('取消', 'ghost', () => m.close()),
-      mkBtn('选择文件并添加', 'primary', () => {
+      mkBtn('选择文件并添加', 'primary', async () => {
+        if (submitting) return;
         const type = m.getBodyComponent<{ getType: () => string }>()?.getType();
         if (!type) return;
-        return pickAndAddAttachmentsToEntry(
-          entryId,
-          type,
-          async () => {
+        submitting = true;
+        try {
+          await pickAndAddAttachmentsToEntry(entryId, type, async () => {
             m.close();
             await reopenEntryDetail(parentModal, entryId, { affectsStatus: true });
-          },
-        );
+          }, () => m.close());
+        } finally {
+          submitting = false;
+        }
       }),
     ],
   });

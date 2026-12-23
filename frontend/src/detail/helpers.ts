@@ -28,9 +28,9 @@ export const ATTACHMENT_TYPE_OPTS: ReadonlyArray<readonly [string, string]> = [
 ];
 
 export const BUILTIN_ROLE_HINTS: Record<string, string> = {
-  invoice: '上传发票 PDF 或 XML，用于识别发票信息。',
-  payment_screenshot: '上传付款截图，作为实付凭证。',
-  physical_image: '上传实物照片，作为物资凭证。',
+  invoice: '这里只补充同一张发票的 PDF 或 XML。另一张发票请单独新建条目。',
+  payment_screenshot: '同一张发票分多次付款时，可一次选择多张付款截图。',
+  physical_image: '可一次选择多张实物图。',
   inspection_pdf: '上传发票查验单 PDF。',
   other: '',
 };

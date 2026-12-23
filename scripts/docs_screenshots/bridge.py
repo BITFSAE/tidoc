@@ -535,6 +535,9 @@ SHIM = """<script>(function () {
         settle();
       });
     },
+    "invoice-mismatch": invoiceMismatch,
+    "invoice-mismatch-preview": invoiceMismatch,
+    "invoice-mismatch-existing": invoiceMismatch,
     "import-preview": function () {
       until(function () { return cards().length; }, function () {
         Api.scanFiles(%(import_paths)s).then(function (scan) {
@@ -544,6 +547,31 @@ SHIM = """<script>(function () {
       });
     }
   };
+
+  function invoiceMismatch() {
+    var scene = query.get("dialog");
+    var paths = %(import_paths)s;
+    var path = scene === "invoice-mismatch-existing" ? %(existing_invoice)s : paths[0];
+    api.pick_files = async function () { return {ok: true, data: {paths: [path]}}; };
+    until(function () { return pickCard("超五类网线"); }, async function (card) {
+      await openEntryDetail(card.dataset.entryId);
+      document.querySelector('[data-add-att-type="invoice_pdf"]').click();
+      function submit() {
+        document.getElementById("atType").closest(".modal").querySelector(".btn.primary").click();
+        until(function () { return document.querySelector(".modal.compact .btn.primary"); }, function (button) {
+          if (scene !== "invoice-mismatch-preview") return settle();
+          button.click();
+          until(function () { return document.querySelector(".batch-import-summary"); }, settle);
+        });
+      }
+      if (scene !== "invoice-mismatch-existing") return submit();
+      document.getElementById("atType").click();
+      until(function () { return document.querySelector('#selectMenu [data-value="invoice_xml"]'); }, function (option) {
+        option.click();
+        submit();
+      });
+    });
+  }
 
   // 带识别提醒的详情：打开「锂电池组」的详情，只把「关键信息」一栏摆在深色底上，裁剪时只留下它。
   function warningDetail() {
@@ -740,7 +768,7 @@ def _update_status(core_version: str, print_version: str, ocr_version: str) -> d
     }
 
 
-def make_server(api, sprite_titles, sprite_heights, sprite_width, *, bindle_path="", bindle_batch_paths=(), import_paths=(), hub_shot=None) -> ThreadingHTTPServer:
+def make_server(api, sprite_titles, sprite_heights, sprite_width, *, bindle_path="", bindle_batch_paths=(), import_paths=(), existing_invoice="", hub_shot=None) -> ThreadingHTTPServer:
     from tidoc import __version__
     from tidoc_ocr import __version__ as ocr_version
     from tidoc_print import __version__ as print_version
@@ -757,6 +785,7 @@ def make_server(api, sprite_titles, sprite_heights, sprite_width, *, bindle_path
         "bindle_path": json.dumps(str(bindle_path)),
         "bindle_batch_paths": json.dumps([str(path) for path in bindle_batch_paths], ensure_ascii=False),
         "import_paths": json.dumps([str(path) for path in import_paths], ensure_ascii=False),
+        "existing_invoice": json.dumps(str(existing_invoice)),
         "import_label": json.dumps(f"{len(import_paths)} 个文件", ensure_ascii=False),
         "hub_shot": json.dumps(hub_shot),
     }

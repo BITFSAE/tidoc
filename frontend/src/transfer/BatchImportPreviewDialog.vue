@@ -190,13 +190,13 @@ defineExpose({ getFormState, focusNewBatchName, applySubmitResult });
   </label>
 
   <div class="batch-import-summary">
-    <div><span>条目</span><b>{{ scan.invoice_pdf_count || groups.length }}</b></div>
-    <div><span>XML</span><b>{{ scan.matched_xml_count || 0 }}</b></div>
+    <div><span>条目</span><b>{{ groups.length }}</b></div>
+    <div><span>XML</span><b>{{ (scan.matched_xml_count || 0) + (scan.invoice_xml_only_count || 0) }}</b></div>
     <div><span>跳过</span><b>{{ ignored.length + ungrouped.length }}</b></div>
   </div>
 
   <div class="bindle-inline-note" style="margin-top:10px">
-    {{ sourceText }}（按发票 PDF 建条并带入同组 XML）
+    {{ sourceText }}（每张发票建一个条目，同一张发票的 PDF 和 XML 放在一起）
   </div>
 
   <QrReportBanner v-if="qrReport" :report="qrReport" />

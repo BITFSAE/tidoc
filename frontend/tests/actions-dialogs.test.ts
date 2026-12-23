@@ -58,6 +58,15 @@ describe('Actions & Attachment Dialogs SelectField 与领域状态迁移', () =>
 
     await selectOption(trigger, 'payment_screenshot');
     assert.equal(exposed.getType(), 'payment_screenshot');
+    assert.match(host.textContent ?? '', /多张付款截图/);
+    for (const type of ['invoice_pdf', 'invoice_xml']) {
+      await selectOption(trigger, type);
+      assert.match(host.textContent ?? '', /同一张发票.*单独新建条目/);
+      assert.doesNotMatch(host.textContent ?? '', /多张付款截图/);
+    }
+    await selectOption(trigger, 'physical_image');
+    assert.match(host.textContent ?? '', /多张实物图/);
+    assert.doesNotMatch(host.textContent ?? '', /单独新建条目/);
   });
 
   it('AttachDroppedFilesDialog 通过 SelectField 联动条目、材料类型与自定义角色', async () => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { ATTACHMENT_TYPE_OPTS } from '../detail/helpers';
+import { ATTACHMENT_TYPE_OPTS, BUILTIN_ROLE_HINTS } from '../detail/helpers';
 import SelectField from '../select/SelectField.vue';
 
 const props = defineProps<{
@@ -14,6 +14,13 @@ const selectedType = ref(
     ? props.presetType
     : ATTACHMENT_TYPE_OPTS[0][0],
 );
+
+const hints: Record<string, string> = {
+  invoice_pdf: BUILTIN_ROLE_HINTS.invoice,
+  invoice_xml: BUILTIN_ROLE_HINTS.invoice,
+  payment_screenshot: BUILTIN_ROLE_HINTS.payment_screenshot,
+  physical_image: BUILTIN_ROLE_HINTS.physical_image,
+};
 
 function getType(): string {
   return selectedType.value;
@@ -32,5 +39,6 @@ defineExpose({ getType });
       aria-label="材料类型"
       block
     />
+    <p v-if="hints[selectedType]" aria-live="polite" style="color:var(--ink-soft)">{{ hints[selectedType] }}</p>
   </div>
 </template>

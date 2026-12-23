@@ -124,12 +124,14 @@ export function openBatchImportPreview(
   const ignored = scan.ignored || [];
   const pendingMaterialInfos = options.pendingMaterialInfos || [];
   const activeBatches = batchState.batches.filter((batch) => !batch.archived && !isBatchReimbursed(batch));
-  const currentBatchId = actualBatchId();
+  const currentBatchId = options.fromEntry?.batchId ?? actualBatchId();
   const currentBatchObj = currentBatchId ? batchState.batches.find((batch) => batch.id === currentBatchId) : null;
   const focusedReimbursed = !!(currentBatchObj && isBatchReimbursed(currentBatchObj));
-  const initialProfileId = profileState.currentProfileId || profileState.profiles[0]?.id || '';
+  const initialProfileId = options.fromEntry?.profileId || profileState.currentProfileId || profileState.profiles[0]?.id || '';
   const initialBatchId = activeBatches.some((batch) => batch.id === currentBatchId) ? currentBatchId : '';
-  if (focusedReimbursed) {
+  if (options.fromEntry?.batchId && !initialBatchId) {
+    toast('原批次不可选，请在导入时重新选择批次。');
+  } else if (focusedReimbursed) {
     toast('当前批次已报销锁定，新导入条目已放入「未进批次」');
   }
 

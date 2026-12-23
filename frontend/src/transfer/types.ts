@@ -30,6 +30,7 @@ export interface BatchScanResult {
 }
 
 export interface BatchImportPreviewOptions {
+  fromEntry?: { profileId: string; batchId: string };
   pendingMaterialInfos?: MaterialFileInfo[];
   qrReport?: QrReport | null;
   cleanupPaths?: string[];

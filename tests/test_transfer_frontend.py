@@ -443,3 +443,145 @@ def test_export_dialog_summary_and_result_use_reactive_vue_components():
   assert.deepEqual(openedPaths, ['/exports/十月报账-绑定包.tidoc', '/exports']);
 })().catch((e) => { console.error(e); process.exitCode = 1; });
 """)
+
+
+def test_different_invoice_drop_keeps_origin_assignment_and_cleans_up_on_cancel_or_create():
+    run_transfer(r"""
+(async () => {
+  const cleaned = [], writes = [];
+  const file = {path:'/stage/new.xml', name:'new.xml', type:'invoice_xml'};
+  profileState.profiles = [{id:'p1',name:'甲'}, {id:'p2',name:'乙'}];
+  profileState.currentProfileId = 'p1';
+  batchState.batches = [{id:'b1',name:'当前批次'}, {id:'b2',name:'原批次'}];
+  batchState.batchFilter = 'b1';
+  globalThis.Api = {
+    getEntry: async () => ({id:'source',invoice_no:'100',profile_id:'p2',batches:[{id:'b2'}]}),
+    parseFiles: async (xml,pdf) => {
+      assert.equal(xml,file.path); assert.equal(pdf,null);
+      return {parsed:{invoice_no:'200'}};
+    },
+    scanFiles: async paths => {
+      assert.deepEqual(paths,[file.path]);
+      return {total_files:1, invoice_xml_only_count:1, groups:[{key:'xml',label:'200',invoice_no:'200',files:[file]}]};
+    },
+    listEntries: async () => [{id:'unrelated',invoice_no:'1200'}],
+    addAttachment: async () => writes.push('add'),
+    batchCreateEntries: async (profile, groups, note, scheme, batch) => {
+      writes.push([profile, groups[0].files, batch]);
+      return {created:1,created_entries:[{entry_id:'new',group:'xml'}],failed:[]};
+    },
+    setEntriesBatch: async (ids,batch) => writes.push([ids,batch]),
+    cleanupDroppedFiles: async paths => cleaned.push(...paths),
+  };
+  materialInfosForPaths = async () => [file];
+  const pending = addDroppedMaterialFiles('source',[file]);
+  await new Promise(resolve => setTimeout(resolve,0));
+  const ok = document.querySelector('.modal.compact .btn.primary');
+  assert.equal(ok.textContent,'新建条目');
+  ok.click();
+  assert.equal(await pending,false);
+  assert.deepEqual(cleaned,[]);
+  assert.deepEqual(writes,[]);
+  const preview = document.querySelector('.modal.wide');
+  assert.match(preview.querySelector('[data-claimant-select]').textContent,/乙/);
+  assert.match(preview.querySelector('#biBatchSelect').textContent,/原批次/);
+  assert.match(preview.querySelector('.batch-import-summary').textContent,/XML1/);
+  assert.match(preview.textContent,/new.xml/);
+  preview.querySelector('.modal-close').click();
+  await Vue.nextTick();
+  assert.deepEqual(cleaned,[file.path]);
+  assert.deepEqual(writes,[]);
+
+  refreshEntries = async () => {};
+  confirmDialog = async () => true;
+  await addDroppedMaterialFiles('source',[file]);
+  assert.deepEqual(cleaned,[file.path]);
+  document.querySelector('.modal.wide .btn.primary').click();
+  await new Promise(resolve => setTimeout(resolve,0));
+  assert.deepEqual(writes,[['p2',[{path:file.path,type:file.type}],'b2'],[['new'],'b2']]);
+  assert.deepEqual(cleaned,[file.path,file.path]);
+  assert.equal(document.querySelector('#modalRoot .modal'),null);
+})().catch(e => { console.error(e); process.exitCode=1; });
+""")
+
+
+def test_invoice_picker_cancel_existing_unknown_and_matching_number():
+    run_transfer(r"""
+(async () => {
+  const opened = [], added = [], prompts = [], errors = [];
+  let number = '200', accept = false, closed = 0, refreshed = 0;
+  const file = {path:'/new.pdf',type:'invoice_pdf'};
+  globalThis.Api = {
+    pickFiles: async () => ({paths:[file.path]}),
+    getEntry: async () => ({id:'source',invoice_no:'100',profile_id:'p2',batches:[]}),
+    parseFiles: async () => ({parsed:{invoice_no:number}}),
+    scanFiles: async () => ({groups:[{invoice_no:number,files:[file]}]}),
+    listEntries: async () => [{id:'existing',invoice_no:'200'}],
+    addAttachment: async (...args) => { added.push(args);return {id:'a'}; },
+  };
+  toast = (msg,kind) => {if (kind==='err') errors.push(msg);};
+  confirmDialog = async options => { prompts.push(options.confirmText);return accept; };
+  openEntryDetail = async id => opened.push(id);
+  const pick = () => pickAndAddAttachmentsToEntry('source',file.type,()=>refreshed++,()=>closed++);
+  await pick();
+  assert.deepEqual(opened,[]); assert.equal(closed,0);
+  accept=true;
+  await pick();
+  assert.deepEqual(opened,['existing']); assert.equal(closed,1);
+  number='';
+  await pick();
+  assert.equal(errors.length,1);
+  assert.deepEqual(added,[]);
+  number='100';
+  await pick();
+  assert.equal(added.length,1);
+  assert.equal(refreshed,1);
+  assert.deepEqual(prompts,['打开已有条目','打开已有条目']);
+})().catch(e => { console.error(e); process.exitCode=1; });
+""")
+
+
+def test_invoice_paste_keeps_other_materials_separate_and_cleans_up_on_cancel_or_error():
+    run_transfer(r"""
+(async () => {
+  const cleaned = [], writes = [], previews = [], errors = [], prompts = [];
+  const paths = ['/stage/other.pdf','/stage/pay.png'];
+  let paste, accept = false, unreadable = false;
+  document.addEventListener = (name, fn) => { if (name==='paste') paste=fn; };
+  setupClipboardUpload();
+  entryState.activeDetailEntryId = 'source';
+  const event = { preventDefault() {}, clipboardData: {files:paths.map(path=>({name:path,path}))} };
+  toast = (message, kind) => {if (kind==='err') errors.push(message);};
+  confirmDialog = async options => { prompts.push(options.message);return accept; };
+  openBatchImportPreview = (scan,label,options) => previews.push(options);
+  materialInfosForPaths = async () => paths.map(path=>({path,type:classifyAttachmentByName(path)}));
+  globalThis.Api = {
+    getEntry: async () => ({id:'source',invoice_no:'100',profile_id:'p2',batches:[]}),
+    parseFiles: async () => {
+      if (unreadable) throw new Error('读取失败');
+      return {parsed:{invoice_no:'200'}};
+    },
+    scanFiles: async files => {
+      assert.deepEqual(files,[paths[0]]);
+      return {groups:[{invoice_no:'200',files:[]}]};
+    },
+    listEntries: async () => [],
+    addAttachment: async () => writes.push('add'),
+    cleanupDroppedFiles: async files => cleaned.push(files),
+  };
+  await paste(event);
+  assert.match(prompts[0],/其他材料/);
+  assert.deepEqual(cleaned,[paths]);
+  assert.equal(previews.length,0);
+  accept = true;
+  await paste(event);
+  assert.deepEqual(previews,[{fromEntry:{profileId:'p2',batchId:''},cleanupPaths:paths}]);
+  assert.equal(cleaned.length,1);
+  unreadable = true;
+  await paste(event);
+  assert.equal(errors.length,1);
+  assert.equal(prompts.length,2);
+  assert.equal(cleaned.length,2);
+  assert.deepEqual(writes,[]);
+})().catch(e => { console.error(e); process.exitCode=1; });
+""")

@@ -224,10 +224,10 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
     localStorage.removeItem('tidoc.workspaceTips');
     const { host } = mountComponent(TopBar);
     const next = host.querySelector<HTMLButtonElement>('.tip-next')!;
-    assert.match(next.textContent!, /左右拖动/);
+    assert.match(next.textContent!, /一个条目，对应一张发票/);
     next.click();
     await flush();
-    assert.match(next.textContent!, /Shift/);
+    assert.match(next.textContent!, /同一订单.*单独建一个条目/);
     host.querySelector<HTMLButtonElement>('.tip-close')!.click();
     await flush();
     assert.equal(host.querySelector('#workspaceTip'), null);
@@ -236,7 +236,7 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
     assert.equal(second.host.querySelector('#workspaceTip'), null);
     next.click();
     await flush();
-    assert.match(next.textContent!, /Shift/);
+    assert.match(next.textContent!, /同一订单.*单独建一个条目/);
     localStorage.removeItem('tidoc.workspaceTips');
   });
 

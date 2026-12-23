@@ -140,6 +140,10 @@ SHOTS = [
 
 # 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
 INSPECT_SHOTS = [
+    Shot("invoice-mismatch", scene="invoice-mismatch", kind="dialog", expect_width=460),
+    Shot("invoice-mismatch-narrow", scene="invoice-mismatch", kind="dialog", size=(540, 780), expect_width=460),
+    Shot("invoice-mismatch-preview", scene="invoice-mismatch-preview", kind="dialog", expect_width=880),
+    Shot("invoice-mismatch-existing", scene="invoice-mismatch-existing", kind="dialog", expect_width=460),
     Shot("batch-profile", scene="batch-profile", kind="dialog"),
     Shot("detail-material-delete", scene="detail-material-delete", kind="dialog", expect_width=880, size=(1200, 1800)),
     *(Shot(f"detail-return-{mode}", scene=f"detail-return-{mode}", lossless=True)
@@ -310,9 +314,10 @@ def main(argv: list[str] | None = None) -> None:
             data.seed(api, temp / "files")
             bindle_path = data.seed_bindle_preview(api, temp / "files") if any(shot.scene == "bindle" for shot in shots) else ""
             bindle_batch_paths = data.seed_bindle_batch(api, temp / "batch-bindles") if any(shot.scene == "bindle-batch" for shot in shots) else []
-            import_paths = data.seed_import_preview(temp / "import") if any(shot.scene == "import-preview" for shot in shots) else []
+            import_paths = data.seed_import_preview(temp / "import") if any(shot.scene == "import-preview" or shot.scene.startswith("invoice-mismatch") for shot in shots) else []
             server = make_server(api, SPRITE_TITLES, SPRITE_HEIGHTS, SPRITE_WIDTH,
-                                 bindle_path=bindle_path, bindle_batch_paths=bindle_batch_paths, import_paths=import_paths)
+                                 bindle_path=bindle_path, bindle_batch_paths=bindle_batch_paths, import_paths=import_paths,
+                                 existing_invoice=temp / "files" / "26999000000000000101.xml")
         railway_server = None
         if any(shot.scene.startswith('railway-') for shot in shots):
             from . import railway_data

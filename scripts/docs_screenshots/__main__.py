@@ -140,6 +140,7 @@ SHOTS = [
 
 # 只用于人工视检的变体：确认分组在窄窗和深色主题下的排版。默认不生成，用 --only 指定。
 INSPECT_SHOTS = [
+    Shot("components-narrow", "dark", scene="components", size=(540, 1000)),
     Shot("invoice-mismatch", scene="invoice-mismatch", kind="dialog", expect_width=460),
     Shot("invoice-mismatch-narrow", scene="invoice-mismatch", kind="dialog", size=(540, 780), expect_width=460),
     Shot("invoice-mismatch-preview", scene="invoice-mismatch-preview", kind="dialog", expect_width=880),

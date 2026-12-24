@@ -59,7 +59,7 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
   const multiMode = (preferences[MULTI_CLAIMANT_KEY] || (profileState.multiClaimantMode ? '1' : '0')) === '1';
   const autoUpdateMode = preferences[AUTO_UPDATE_KEY] === '1';
   const showCreatedAtMode = preferences[SHOW_CREATED_AT_KEY] === '1';
-  const betaChannel = settingsData.channel === 'beta';
+  updateState.betaChannel = settingsData.channel === 'beta';
 
   const titleOptions = filterState.titleOptions.length ? [...filterState.titleOptions] : configuredTitleNames();
   const savedTitle = localStorage.getItem('tidoc.defaultTitle') || '';
@@ -87,7 +87,6 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
     verificationCaptchaCalls: verificationPrefs.captcha_calls || 0,
     verificationCaptchaCost: verificationPrefs.captcha_cost || 0,
     autoUpdateMode,
-    betaChannel,
     schemeName: profileState.scheme?.name || '未选择',
     maintenance: null,
     maintenanceError: false,

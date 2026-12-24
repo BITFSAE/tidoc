@@ -76,6 +76,15 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     });
   };
 
+  const readChannel = async () => {
+    try {
+      const { channel } = await Api.updateChannel();
+      updateState.betaChannel = channel === 'beta';
+    } catch {
+      updateState.betaChannel = null;
+    }
+  };
+
   const render = async (message = '') => {
     const status = (await Api.checkUpdates()) as UpdateStatus;
     if (!m.mask.isConnected) return;
@@ -104,16 +113,12 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
 
   const onRefresh = async () => {
     setBusy('正在重新检查版本…');
+    if (updateState.betaChannel === null) await readChannel();
     try {
       await render();
     } catch (e) {
       await renderError((e as Error).message);
     }
-  };
-
-  const onRetry = () => {
-    setBusy('正在重新检查版本…');
-    render().catch((e) => renderError((e as Error).message));
   };
 
   const onDownloadCore = async () => {
@@ -169,7 +174,14 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     appInfo,
     components: UPDATE_COMPONENTS,
     onRefresh,
-    onRetry,
+    onRetry: onRefresh,
+    onChannelSaved: () => {
+      // 切换通道后不再展示或安装上次检查的版本，即使新检查失败。
+      state.shownStatus = null;
+      state.status = null;
+      state.mode = 'loading';
+      if (m.mask.isConnected) void onRefresh();
+    },
     onOpenReleases: openReleases,
     onDownloadCore,
     onOpenCore,
@@ -188,6 +200,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
   pending.close();
 
   try {
+    await readChannel();
     const cached = (await Api.cachedUpdateStatus()) as UpdateStatus;
     if (m.mask.isConnected && cached.checked_at && cached.updates?.length) {
       try {

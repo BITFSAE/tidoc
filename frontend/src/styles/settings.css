@@ -188,7 +188,7 @@
   .update-summary > button { grid-column: 2; justify-self: start; }
   .update-component-main { grid-template-columns: 1fr; gap: 10px; }
   .update-component-action { justify-content: flex-start; }
-  .update-fallback { align-items: flex-start; flex-direction: column; }
+  .update-fallback { flex-wrap: wrap; gap: 12px; }
   .release-version-line { align-items: flex-start; flex-direction: column; gap: 7px; }
 }
 

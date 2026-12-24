@@ -36,7 +36,6 @@ export interface SettingsDialogState {
   verificationCaptchaCalls: number;
   verificationCaptchaCost: number;
   autoUpdateMode: boolean;
-  betaChannel: boolean;
   schemeName: string;
   maintenance: StorageMaintenanceStatus | null;
   maintenanceError: boolean;

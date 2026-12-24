@@ -91,6 +91,8 @@ export const preferenceState = shallowReactive({
 });
 
 export const updateState = shallowReactive({
+  betaChannel: null as boolean | null,
+  channelBusy: false,
   updateStatus: null as UpdateStatus | null,
   coreUpdateRuntime: null as UpdateRuntime | null,
   ocrStatus: null as OcrComponentStatus | null,      // 阿里云 OCR：组件安装 + 密钥配置状态（本地检查，不联网）

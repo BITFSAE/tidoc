@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BetaChannelSwitch from './BetaChannelSwitch.vue';
 import { computed, ref, type Ref } from 'vue';
 import HtmlFragment from '../entries/HtmlFragment';
 import PaymentAiSettings from '../payment/PaymentAiSettings.vue';
@@ -96,7 +97,6 @@ const watchClearBusy = ref(false);
 const verificationTrashBusy = ref(false);
 const verificationAutoBusy = ref(false);
 const autoUpdateBusy = ref(false);
-const betaChannelBusy = ref(false);
 
 const cleanupBusy = ref(false);
 const cleanupDone = ref(false);
@@ -330,17 +330,6 @@ function onToggleAutoUpdate(ev: Event): Promise<void> {
       scheduleAutoUpdateCheck({ reason: 'disabled' });
       toast('已关闭自动检查', 'ok');
     }
-  });
-}
-
-function onToggleBetaChannel(ev: Event): Promise<void> {
-  return runSwitchToggle(ev, betaChannelBusy, async (enabled) => {
-    await Api.setUpdateChannel(enabled ? 'beta' : 'stable');
-    props.state.betaChannel = enabled;
-    setUpdateNotice(null);
-    toast(enabled ? '已开启测试版更新' : '已改为只接收正式版', 'ok');
-    // 立即按新通道检查一次（自动检查关闭时只等下次手动检查）。
-    if (props.state.autoUpdateMode) maybeAutoCheckUpdates(true);
   });
 }
 
@@ -724,17 +713,7 @@ async function onCleanupBackups(): Promise<void> {
           <b>接收测试版更新</b>
           <span>提前体验新功能，稳定性较低</span>
         </div>
-        <label class="switch-line">
-          <input
-            type="checkbox"
-            role="switch"
-            id="setBetaChannel"
-            :checked="state.betaChannel"
-            :disabled="betaChannelBusy"
-            @change="onToggleBetaChannel"
-          />
-          <span>{{ state.betaChannel ? '已开启' : '已关闭' }}</span>
-        </label>
+        <BetaChannelSwitch @saved="state.autoUpdateMode && maybeAutoCheckUpdates(true)" />
       </div>
     </div>
 

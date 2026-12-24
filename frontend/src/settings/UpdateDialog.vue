@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BetaChannelSwitch from './BetaChannelSwitch.vue';
 import { computed } from 'vue';
 import { I, wrapSvg, isPrerelease, fmtBytes, fmtCheckTime } from '../workspace/common';
 import { updateState } from '../workspace/state';
@@ -28,6 +29,7 @@ const props = defineProps<{
   components: Record<string, UpdateComponentConfig>;
   onRefresh: () => void;
   onRetry: () => void;
+  onChannelSaved: () => void;
   onOpenReleases: () => void;
   onDownloadCore: () => void;
   onOpenCore: () => void;
@@ -154,14 +156,8 @@ function notesOf(u: UpdateItem): string[] {
           <span>{{ state.errorMessage }}</span>
         </div>
       </div>
-      <div class="update-fallback">
-        <button class="github-release-btn" data-open-release :disabled="state.busy" @click="onOpenReleases">
-          <span style="display: contents" v-html="githubIconHtml" />
-          <span>GitHub Releases</span>
-        </button>
-      </div>
       <div class="update-inline-actions">
-        <button class="btn small" data-refresh-update :disabled="state.busy" @click="onRetry">重新检查</button>
+        <button class="btn small" data-refresh-update :disabled="state.busy || updateState.channelBusy" @click="onRetry">重新检查</button>
       </div>
     </template>
 
@@ -172,7 +168,7 @@ function notesOf(u: UpdateItem): string[] {
           <b>{{ summaryTitle }}</b>
           <span>{{ summarySubtitle }}</span>
         </div>
-        <button class="btn small ghost" data-refresh-update :disabled="state.busy" @click="onRefresh">
+        <button class="btn small ghost" data-refresh-update :disabled="state.busy || updateState.channelBusy" @click="onRefresh">
           重新检查
         </button>
       </div>
@@ -212,7 +208,7 @@ function notesOf(u: UpdateItem): string[] {
                 v-if="installableOf(u)"
                 :class="installButtonClass(u)"
                 :data-install-component="u.component"
-                :disabled="state.busy"
+                :disabled="state.busy || updateState.channelBusy"
                 @click="onInstallComponent(u.component)"
               >{{ installButtonText(u) }}</button>
               <button
@@ -220,21 +216,21 @@ function notesOf(u: UpdateItem): string[] {
                 class="btn small"
                 :data-restart-core="coreAutoState === 'ready' ? '' : undefined"
                 :data-download-core="coreAutoState !== 'ready' && !coreAutoBusy ? '' : undefined"
-                :disabled="state.busy || coreAutoBusy"
+                :disabled="state.busy || updateState.channelBusy || coreAutoBusy"
                 @click="handleTopbarUpdateAction()"
               >{{ coreAutoButtonText() }}</button>
               <button
                 v-else-if="u.available && u.downloaded"
                 class="btn small"
                 data-open-core
-                :disabled="state.busy"
+                :disabled="state.busy || updateState.channelBusy"
                 @click="onOpenCore"
               >打开更新包</button>
               <button
                 v-else-if="u.available"
                 class="btn small"
                 data-download-core
-                :disabled="state.busy"
+                :disabled="state.busy || updateState.channelBusy"
                 @click="onDownloadCore"
               >下载并打开</button>
             </div>
@@ -279,13 +275,19 @@ function notesOf(u: UpdateItem): string[] {
         <div v-else-if="state.operationError" class="hint warn">{{ state.operationError }}</div>
         <div v-else-if="state.operationMessage" class="hint ok">{{ state.operationMessage }}</div>
       </div>
-
-      <div class="update-fallback">
-        <button class="github-release-btn" data-open-release :disabled="state.busy" @click="onOpenReleases">
-          <span style="display: contents" v-html="githubIconHtml" />
-          <span>GitHub Releases</span>
-        </button>
-      </div>
     </template>
+    <div v-if="state.mode !== 'loading'" class="update-fallback">
+      <button class="github-release-btn" data-open-release :disabled="state.busy || updateState.channelBusy" @click="onOpenReleases">
+        <span style="display: contents" v-html="githubIconHtml" />
+        <span>GitHub Releases</span>
+      </button>
+      <BetaChannelSwitch
+        v-if="updateState.betaChannel !== null"
+        compact
+        :disabled="state.busy || coreAutoBusy"
+        @saved="onChannelSaved"
+      />
+      <span v-else>未能读取更新设置，请重新检查。</span>
+    </div>
   </div>
 </template>

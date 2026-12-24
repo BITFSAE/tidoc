@@ -109,7 +109,7 @@ def test_webview_settings_allow_tax_site_certificate_fallback():
     try:
         app._configure_webview_settings()
         assert webview.settings["ALLOW_DOWNLOADS"] is True
-        assert webview.settings["IGNORE_SSL_ERRORS"] is True
+        assert webview.settings["IGNORE_SSL_ERRORS"] is (sys.platform != "linux")
     finally:
         webview.settings["ALLOW_DOWNLOADS"] = original_downloads
         webview.settings["IGNORE_SSL_ERRORS"] = original_ssl

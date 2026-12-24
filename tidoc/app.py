@@ -155,7 +155,7 @@ def _configure_webview_settings() -> None:
     """在任何原生 WebView 创建前配置查验所需的全局行为。"""
     # WebView2 只会在控件初始化时根据此设置注册证书错误处理器。tidoc 的主
     # 界面是本地文件，唯一的内嵌远程页面是用户主动打开的税务查验平台。
-    webview.settings["IGNORE_SSL_ERRORS"] = True
+    webview.settings["IGNORE_SSL_ERRORS"] = sys.platform != "linux"
     webview.settings["ALLOW_DOWNLOADS"] = True
     try:
         import objc

@@ -14,15 +14,15 @@ def run():
     window = webview.create_window("查验测试", html="<p>Tidoc 12345678 查验单</p>")
     install_pdf_print(window, session, lambda _: None)
     assert window.events.loaded.wait(20)
-    window.evaluate_js("window.print()")
+    window.run_js("window.print()")
     from time import monotonic, sleep
     deadline = monotonic() + 30
     while not session.get("auto_save_rejected") and (
         session.get("auto_save_printing") or not output.is_file()
     ) and monotonic() < deadline:
         sleep(0.2)
-    master.destroy()
     window.destroy()
+    master.destroy()
 
 
 with tempfile.TemporaryDirectory() as tmp:

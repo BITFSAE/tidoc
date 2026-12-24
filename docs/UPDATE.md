@@ -17,9 +17,13 @@ CDN 缓存规则：
 
 铁路字段随绑定包与共享区交接，普通发票的序列化结果不变。打印上下文仍为 v1，铁路客票的总览列由核心生成，不要求更新打印导出组件。打印组件 `0.1.25` 增加 PDF 页面拼版，通过 `pdf_features` 中的 `page_layout` 声明能力：旧组件不显示拼版选项，仍按原尺寸输出；携带拼版要求的任务会被拒绝并提示更新。旧方案仅设置 `page_size=a4` 时保留满页铺放，显式选择 `page_layout=preserve` 时使用原尺寸。拼版保留原页面的旋转方向与可见裁切区域，不改写原文件。用户操作见[铁路电子客票](/guide/railway)。
 
+## Linux 桌面包
+
+`linux.yml` 在 Ubuntu 22.04 x86_64 构建 .deb 与 AppImage，在 Ubuntu 22.04、24.04、26.04 容器内使用虚拟显示器验证。发布前检查两个文件是否列入上传计划和 GitHub Release。清单中 `core.platforms.linux` 对应 .deb，`core.platforms.linux-appimage` 对应 AppImage。Linux 不单独发布组件，不进行静默提权。
+
 ## 查验单自动保存
 
-核心升级后，Windows / macOS 在线查验可在发票详情出现后自动保存查验单。Windows 使用 WebView2 的异步 PDF 输出，A4 横向；macOS 使用 WKWebView 原生异步打印并设置横向。两端使用相同版式，内容缩小到 70% 并居中，在分页前缩小，不裁剪正文。复用系统 WebView 和已有 PDF 读取依赖，无需安装打印导出组件或迁移数据库。两端保留系统打印与目录归档作为失败时的备选。操作与失败处理见[材料说明](/guide/materials#在线查验并归档查验单)。
+核心升级后，Windows / macOS / Linux GTK 在线查验可在发票详情出现后自动保存查验单。Windows 使用 WebView2 的异步 PDF 输出，A4 横向；macOS 使用 WKWebView 原生异步打印并设置横向。Linux 使用 WebKitGTK 打印到 PDF。三端使用相同版式，内容缩小到 70% 并居中，在分页前缩小，不裁剪正文。复用系统 WebView 和已有 PDF 读取依赖，无需安装打印导出组件或迁移数据库。两端保留系统打印与目录归档作为失败时的备选。操作与失败处理见[材料说明](/guide/materials#在线查验并归档查验单)。
 
 Windows 原生打印回归可运行 `python tests/verification_windows_smoke.py`：用虚构页面验证 iframe 打印转发、异步输出、缩放和多页正文保留，不联网；结果写入本机 `output/windows-verification/`。日常单元测试不打开原生窗口。
 
@@ -162,7 +166,7 @@ git push origin v0.1.39-beta.1
 - 软件更新窗口在读取本地信息前即显示，并可立即关闭；加载中关闭不会被返回结果重新打开。返回设置后只刷新组件与更新摘要，保留设置表单。
 - 用户在设置里关闭「接收测试版更新」时，已下载但还没安装的测试版核心更新包会被丢弃（正在安装的撤不回，正在下载的下载完后丢弃）；已经装上的测试版不降级。
 
-GitHub Actions 会并行打包 macOS / Windows，汇总后运行
+GitHub Actions 会并行打包 macOS / Windows / Linux，汇总后运行
 `scripts/build_manifest.py` 生成清单和 `upload_plan.tsv`，再通过 `scripts/verify_manifest.py` 确认本次计划上传的可选组件键尚未存在于 COS，随后用腾讯云官方
 `coscli` 上传新增文件。所有清单引用的文件会先经 HTTPS GET 逐一核对大小和 SHA256，校验通过后最后上传 `manifest.json` / `manifest-beta.json` 并再次核对线上清单，避免客户端读到半成品或与 CDN 缓存不一致的清单。
 

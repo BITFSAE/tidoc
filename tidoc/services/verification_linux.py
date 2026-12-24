@@ -33,7 +33,7 @@ def save_pdf(view, operation, session, cleanup):
         session["last_message"] = "自动保存查验单失败，请点击官网“打印”另存 PDF，或上传已有查验单。"
 
     def finished(*args):
-        if not output.is_file():
+        if not output.is_file() and not session.get("auto_save_rejected"):
             failed()
         if session.get("auto_save_rejected"):
             output.unlink(missing_ok=True)
@@ -53,7 +53,9 @@ def save_pdf(view, operation, session, cleanup):
         operation.set_print_settings(settings)
         operation.connect("failed", failed)
         operation.connect("finished", finished)
-        operation.print_()
+        # PyGObject versions differ on escaping the former Python keyword.
+        start = getattr(operation, "print_", None) or getattr(operation, "print")
+        start()
     except Exception as exc:
         failed(exc)
         finished()

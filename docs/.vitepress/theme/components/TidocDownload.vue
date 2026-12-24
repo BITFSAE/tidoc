@@ -56,7 +56,7 @@ onMounted(() => {
         >下载</a>
       </li>
     </ul>
-    <p v-if="mobile" class="dl-note">当前设备是手机或平板。Tidoc 只有 Windows 和 macOS 电脑版，请在电脑上打开本页下载。</p>
+    <p v-if="mobile" class="dl-note">当前设备是手机或平板。Tidoc 提供 Windows、macOS 和 Linux 电脑版，请在电脑上打开本页下载。</p>
   </div>
 </template>
 

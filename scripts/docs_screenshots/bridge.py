@@ -403,6 +403,7 @@ SHIM = """<script>(function () {
       });
     },
     print: function () { openPrint(false); },
+    "print-columns": function () { openPrint("columns"); },
     "print-options": function () { openPrint(true); },
     detail: function () {
       until(function () { return cards()[0]; }, function () {
@@ -621,6 +622,19 @@ SHIM = """<script>(function () {
       AdapterUI.print([cards()[0].dataset.entryId]);
       until(function () { return document.querySelector(".export-dialog"); }, function () {
         if (!options) return settle();
+        if (options === "columns") {
+          var box = document.querySelector('.export-dialog .overview-columns');
+          if (!box) {
+            var label = Array.from(document.querySelectorAll('.export-dialog .export-item'))
+              .find(function (item) { return item.textContent.includes('总览 Excel'); });
+            label.querySelector('input[type=checkbox]').click();
+          }
+          return until(function () { return document.querySelector('.overview-columns'); }, function (node) {
+            node.open = true;
+            node.scrollIntoView({block: 'center'});
+            settle(520);
+          });
+        }
         until(function () {
           return Array.from(document.querySelectorAll(".export-dialog .export-more"))
             .find(function (node) { return node.querySelector("summary").textContent.trim() === "扩展选项"; });

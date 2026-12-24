@@ -1,3 +1,6 @@
+import { nextTick } from 'vue';
+import OverviewColumns from '@/adapter/OverviewColumns.vue';
+import { readHiddenColumns, saveHiddenColumns } from '@/adapter/overviewColumns';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { buildEntryContextMenu, type EntryMenuCallbacks } from '@/actions/contextMenu';
@@ -236,4 +239,41 @@ describe('Actions & Attachment Dialogs SelectField 与领域状态迁移', () =>
     assert.equal(labels.some((text) => text.includes('只看「发票金额」提醒')), false);
     assert.equal(labels.some((text) => text.includes('只看「抬头税号」提醒')), true);
   });
+});
+
+it('总览列默认全选，取消不保存，恢复全选保留未显示的客票偏好', async () => {
+  localStorage.removeItem('tidoc.overview.hiddenColumns');
+  assert.deepEqual(readHiddenColumns(), []);
+  saveHiddenColumns(['passenger']);
+  const { host, unmount } = mountComponent(OverviewColumns, { modelValue: readHiddenColumns(), railway: false });
+  const boxes = host.querySelectorAll<HTMLInputElement>('input');
+  assert.equal(boxes.length, 15);
+  assert.ok([...boxes].every(box => box.checked));
+  boxes[2].click();
+  await nextTick();
+  assert.deepEqual(readHiddenColumns(), ['passenger']);
+  assert.equal(boxes[2].checked, false);
+  host.querySelector('button')!.click();
+  await nextTick();
+  assert.ok(boxes[2].checked);
+  for (const box of [...boxes].slice(1)) {
+    box.click();
+    await nextTick();
+  }
+  assert.ok(boxes[0].disabled);
+  assert.deepEqual(readHiddenColumns(), ['passenger']);
+  unmount();
+  localStorage.removeItem('tidoc.overview.hiddenColumns');
+});
+
+it('重新打开总览时恢复常规列和铁路客票列的选择', async () => {
+  saveHiddenColumns(['reviewer', 'passenger']);
+  const { host, unmount } = mountComponent(OverviewColumns, { modelValue: readHiddenColumns(), railway: true });
+  const unchecked = [...host.querySelectorAll('input:not(:checked)')];
+  assert.deepEqual(unchecked.map(box => box.closest('label')?.textContent?.trim()), ['审核人', '乘车人']);
+  host.querySelector('button')!.click();
+  await nextTick();
+  assert.equal(host.querySelectorAll('input:not(:checked)').length, 0);
+  unmount();
+  localStorage.removeItem('tidoc.overview.hiddenColumns');
 });

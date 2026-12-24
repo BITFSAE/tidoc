@@ -137,7 +137,11 @@ def write_xlsx(context, output, out_path, *, railway_entries=None):
     if output.get('id') == 'generic_overview' and railway_by_id:
         # Keep the ordinary overview unchanged; append ticket facts only when needed.
         existing = {column.get('source') for column in columns}
-        columns = [*columns, *(column for column in RAILWAY_COLUMNS if column['source'] not in existing)]
+        excluded = set(output.get('excluded_columns', ()))
+        columns = columns + [
+            column for column in RAILWAY_COLUMNS
+            if column['source'] not in existing and column['id'] not in excluded
+        ]
     if not columns or len(columns) > 100:
         raise ValueError('Excel 列数应为 1–100')
     for column in columns:

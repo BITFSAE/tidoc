@@ -174,3 +174,12 @@ def test_all_railway_pdf_bundle_defaults_to_four_up_a4_landscape_while_mixed_sta
     assert mixed_plan['ok'], mixed_plan['diagnostics']
     mixed_job = planner.run(mixed_plan['plan_id'])
     assert len(PdfReader(mixed_job['files'][0]['path']).pages) == 6
+
+
+def test_overview_excludes_ticket_column_and_values(tmp_path):
+    entries = [ticket()]
+    output = {**GENERIC_OVERVIEW, 'excluded_columns': ['passenger']}
+    path = write_xlsx(build_export_context(entries), output, tmp_path / 'ticket.xlsx', railway_entries=entries)
+    with zipfile.ZipFile(path) as book:
+        text = ''.join(ET.fromstring(book.read('xl/worksheets/sheet1.xml')).itertext())
+    assert '乘车人' not in text and 'ALEX CHEN' not in text and 'G56' in text

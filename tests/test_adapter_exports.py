@@ -939,14 +939,29 @@ def test_old_print_component_reports_incomplete_payee_before_render(planner_setu
     assert planner.preview([eid],['generic_pdf_invoice'])['ok']
 
 
-def test_default_overviews_disambiguate_same_title_names_with_tax_ids(planner_setup):
+@pytest.mark.parametrize('hidden', [[], ['title', 'reviewer']])
+def test_default_overviews_disambiguate_same_title_names_with_tax_ids(planner_setup, hidden):
     from tidoc.engine import ParsedInvoice
     planner,entries,attachments,adapters,eid,root=planner_setup
     second=entries.create(entries.get(eid)['profile_id'],parsed=ParsedInvoice(
         invoice_no='SECOND-TAX-ID',buyer_name='测试大学',buyer_tax_id='OTHER-TAX',total=Decimal('3')))
-    plan=planner.preview([eid,second],['overview','generic_overview'])
+    plan=planner.preview([eid,second],['overview','generic_overview'], {'excluded_overview_columns': hidden})
     assert plan['ok'],plan['diagnostics']
     saved=planner._plans[plan['plan_id']]
     assert all(any(column.get('source')=='entry.title.tax_id' for column in item['output']['columns'])
                for item in saved['files'])
     assert planner.run(plan['plan_id'])['status']=='completed'
+
+
+@pytest.mark.parametrize('output_id', ['generic_overview', 'overview'])
+def test_overview_column_selection_and_regeneration(planner_setup, output_id):
+    planner, _, _, _, eid, _ = planner_setup
+    plan = planner.preview([eid], [output_id], {'excluded_overview_columns': ['reviewer', 'status']})
+    assert plan['ok'], plan['diagnostics']
+    job = planner.run(plan['plan_id'])
+    for result in (job, planner.regenerate(job['job_id'])):
+        with zipfile.ZipFile(result['files'][0]['path']) as book:
+            sheet = ET.fromstring(book.read('xl/worksheets/sheet1.xml'))
+        headers = list(sheet.find('.//{*}row').itertext())
+        assert '审核人' not in headers and '状态' not in headers
+        assert '报账人' in headers and '价税合计' in headers

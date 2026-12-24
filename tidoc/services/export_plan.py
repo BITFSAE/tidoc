@@ -258,7 +258,7 @@ class ExportPlanner:
                 resources.append({'id':att.get('id') or f'{entry["id"]}-{index}','entry_id':entry['id'],'path':source.relative_to(self.root).as_posix(),'sha256':resource_digest(source),'role_id':role,'original_name':att.get('original_name') or source.name,'label':role_defs.get(role,{}).get('label') or att.get('role_label') or ''})
         return resources
 
-    def _preflight(self,context,definition,output,raw_entries,resources,template=None,generic=False):
+    def _preflight(self,context,definition,output,raw_entries,resources,template=None,generic=False,excluded_columns=()):
         from ..adapters.policy import evaluate_condition,evaluate_policy,validate_field_value
         from ..adapters.models import FieldValidationError
         from tidoc_print.context_validation import validate_context
@@ -364,12 +364,25 @@ class ExportPlanner:
                 pass
         if output['type']=='xlsx':
             titles=[entry['title'] for entry in context['entries']]
-            if len({title_key(title,entry['id']) for title,entry in zip(titles,context['entries'])})>1:
+            multiple_titles = len({title_key(t, e['id']) for t, e in zip(titles, context['entries'])}) > 1
+            standard = generic or not output.get('columns')
+            if standard and excluded_columns:
+                if not isinstance(excluded_columns, list) or not all(isinstance(c, str) for c in excluded_columns):
+                    raise ValueError('总览 Excel 的列选择无效，请重新选择。')
+                hidden = set(excluded_columns)
+                if multiple_titles:
+                    hidden.discard('title')
+                output['columns'] = [c for c in GENERIC_OVERVIEW['columns'] if c['id'] not in hidden]
+                if not output['columns']:
+                    raise ValueError('总览 Excel 至少保留一列常规信息。')
+                if generic:
+                    output['excluded_columns'] = sorted(hidden)
+            if multiple_titles:
                 sources={col.get('source') or col.get('field') or col.get('id') for col in output.get('columns') or GENERIC_OVERVIEW['columns']}
                 if not sources.intersection({'title','row.title','entry.title.name','title.name'}):add('TITLE_COLUMN_REQUIRED','跨抬头总览必须包含抬头列。')
                 if len({title['name'] for title in titles})<len({title_key(title,entry['id']) for title,entry in zip(titles,context['entries'])}) and not sources.intersection({'tax_id','row.tax_id','entry.title.tax_id','title.tax_id'}):
                     # Generic writer always includes an extra tax ID column when ambiguity exists.
-                    if generic or not output.get('columns'):
+                    if standard:
                         output['columns'] = deepcopy(output.get('columns') or GENERIC_OVERVIEW['columns'])
                         output['columns'].append({'id': 'tax_id', 'source': 'entry.title.tax_id',
                                                   'label': '税号', 'width': 24})
@@ -522,7 +535,8 @@ class ExportPlanner:
                             item['template']=template['path'];item['template_sha256']=template['sha256']
                     except Exception:
                         diagnostics.append(_diagnostic('MISSING_RESOURCE','所选输出的模板或材料缺失，请补齐后重新预览。',output_id=output['id'],group_id=group_id))
-                    group_diags=self._preflight(context,definition,item['output'],raw,item['resources'],template)
+                    group_diags=self._preflight(context,definition,item['output'],raw,item['resources'],template,
+                                                excluded_columns=options.get('excluded_overview_columns'))
                     diagnostics.extend({**diag,'group_id':group_id} for diag in group_diags)
                     item['resources']=self._printable_resources(item['resources'],output,group_diags)
                     if output['type']=='pdf_bundle' and not item['resources']:
@@ -544,7 +558,8 @@ class ExportPlanner:
             resources=[]
             try:resources=self._resources(raw,output,diagnostics)
             except Exception:diagnostics.append(_diagnostic('MISSING_RESOURCE','附件已缺失，请补齐后重新预览。',output_id=output['id']))
-            diagnostics.extend(self._preflight(context,{},output,raw,resources,generic=True))
+            diagnostics.extend(self._preflight(context,{},output,raw,resources,generic=True,
+                                               excluded_columns=options.get('excluded_overview_columns')))
             generic_filename=filename_for(output,context)
             if generic_filename.casefold() in used:
                 p=Path(generic_filename);generic_filename=safe_name(p.stem,max_len=95)+'_'+group_id[:8]+p.suffix

@@ -6,6 +6,8 @@ import SchemaFormView from '../schema/SchemaFormView.vue';
 import type { SchemaFormExposed } from '../schema/types';
 import SelectField from '../select/SelectField.vue';
 import type { SelectOptionItem } from '../select/types';
+import OverviewColumns from './OverviewColumns.vue';
+import { readHiddenColumns, saveHiddenColumns } from './overviewColumns';
 import DiagnosticsList from './DiagnosticsList.vue';
 import ExportOutputItem, { type OutputRowModel } from './ExportOutputItem.vue';
 import PrintAdjustSection from './PrintAdjustSection.vue';
@@ -145,6 +147,14 @@ function onModeChange(row: OutputRowModel, nextIndex: number): void {
 }
 
 const selectedRows = computed(() => outputRows.filter((r) => r.checked));
+const standardSheets = computed(() => selectedRows.value.filter(
+  r => r.output.type === 'xlsx' && !r.output.columns?.length,
+));
+const showRailwayColumns = computed(() =>
+  standardSheets.value.some(r => r.output.id === 'generic_overview') &&
+  props.entries.some(e => e.invoice_type === 'railway'),
+);
+const hiddenColumns = ref(readHiddenColumns());
 const rowVisibility = computed(() =>
   exportRowState(
     selectedRows.value.map((r) => ({
@@ -242,7 +252,7 @@ function collect(): Record<string, unknown> {
       batchFieldValues[sec.binding] = extraFormRefs.get(sec.uid)?.values() || {};
     }
   }
-  return collectPrintOptions({
+  const options = collectPrintOptions({
     exportDate: exportDate.value,
     selectedPayeeId: selectedPayeeId.value,
     outputNames,
@@ -253,6 +263,9 @@ function collect(): Record<string, unknown> {
     batchFieldValues,
     exportFieldValues,
   });
+  return standardSheets.value.length && hiddenColumns.value.length
+    ? { ...options, excluded_overview_columns: hiddenColumns.value }
+    : options;
 }
 
 async function morphAsync(applyState: () => void): Promise<void> {
@@ -432,6 +445,7 @@ async function execute(): Promise<void> {
       plan = null;
       return;
     }
+    if (standardSheets.value.length) saveHiddenColumns(hiddenColumns.value);
     rememberOutputMemory(outputRows, builtOutputs.configuredByScope);
     plan = null;
     props.getModal()?.close();
@@ -526,6 +540,14 @@ defineExpose({
       @name-input="onNameInput"
     />
   </section>
+
+  <OverviewColumns
+    v-if="standardSheets.length"
+    v-model="hiddenColumns"
+    @update:model-value="invalidate(false)"
+    @change.stop
+    :railway="showRailwayColumns"
+  />
 
   <details
     v-if="builtOutputs.materialOutputs.length"

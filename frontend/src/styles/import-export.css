@@ -129,3 +129,13 @@
   .export-dialog .settings-row-control > div { flex:1; min-width:0; }
   .export-dialog .settings-row .select-field, .export-dialog .settings-row input[type="date"] { min-width: 0; width: 100%; max-width: none; }
 }
+
+.overview-columns .column-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+.overview-columns .column-list label { display: flex; align-items: center; gap: 6px; }
+.overview-columns > button { margin-top: 12px; }
+.overview-columns > span { display: block; margin-bottom: 12px; color: var(--ink-soft); }

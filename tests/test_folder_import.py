@@ -391,3 +391,52 @@ def test_batch_create_entries(sample_dir, api):
         assert e["has_invoice"]
         assert not e["has_payment"]
         assert not e["has_inspection"]
+
+
+@pytest.mark.parametrize("same_stream", [True, False])
+@pytest.mark.parametrize("with_total", [True, False])
+def test_duplicate_pdf_font_references(tmp_path, same_stream, with_total):
+    import reportlab
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, NameObject
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from tidoc.engine.validator import recognition_issues
+    from reportlab.pdfgen.canvas import Canvas
+
+    path = tmp_path / "invoice.pdf"
+    number = "12345678901234567890"
+    font = Path(reportlab.__file__).parent / "fonts" / "Vera.ttf"
+    pdfmetrics.registerFont(TTFont("TestInvoiceVera", str(font)))
+    canvas = Canvas(str(path))
+    canvas.setFont("TestInvoiceVera", 12)
+    canvas.drawString(30, 500, number)
+    if with_total:
+        pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+        canvas.setFont("STSong-Light", 12)
+        canvas.drawString(30, 470, "价税合计（小写）¥25.04")
+    canvas.save()
+    writer = PdfWriter(clone_from=path)
+    fonts = writer.pages[0]["/Resources"]["/Font"]
+    descriptor = next(f.get_object()["/FontDescriptor"] for f in fonts.values()
+                      if "/FontDescriptor" in f.get_object())
+    descriptor[NameObject("/FontFile3")] = (
+        descriptor.raw_get("/FontFile2") if same_stream else writer._add_object(DecodedStreamObject())
+    )
+    writer.write(path)
+    original = path.read_bytes()
+    result = scan_files([path])
+    assert path.read_bytes() == original
+    assert result["ignored"] == []
+    assert result["groups"][0]["invoice_no"] == number
+    assert result["groups"][0]["warnings"] == []
+    invoice = parse_pdf(path)
+    assert invoice.invoice_no == number
+    assert not invoice.source_warnings
+    codes = {issue.code for issue in recognition_issues(invoice)}
+    if with_total:
+        assert invoice.total == Decimal("25.04")
+        assert "total_missing" not in codes
+    else:
+        assert "total_missing" in codes

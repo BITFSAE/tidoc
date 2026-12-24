@@ -16,6 +16,7 @@ from pathlib import Path
 from pypdf import PdfReader
 from pypdf.errors import DependencyError, PyPdfError
 
+from .pdf_text import extract_page_text
 from .fields import (
     compact_text,
     is_valid_iso_date,
@@ -145,14 +146,14 @@ def parse_xml(path: str | Path) -> ParsedInvoice:
 
 def _pdf_text(path: Path) -> str:
     reader = PdfReader(str(path))
-    return "\n".join((page.extract_text() or "") for page in reader.pages)
+    return "\n".join(extract_page_text(page) for page in reader.pages)
 
 
 def _pdf_layout_text(path: Path) -> str:
     """Extract a second text view that preserves item-column indentation."""
     reader = PdfReader(str(path))
     return "\n\f\n".join(
-        (page.extract_text(extraction_mode="layout") or "")
+        extract_page_text(page, extraction_mode="layout")
         for page in reader.pages
     )
 

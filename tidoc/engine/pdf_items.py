@@ -11,6 +11,7 @@ from pathlib import Path
 from pypdf import PdfReader
 from pypdf.generic import ArrayObject, ByteStringObject, ContentStream, NameObject, NumberObject, TextStringObject
 
+from .pdf_text import extract_page_text
 from .models import ParsedItem
 from .money import money
 
@@ -125,7 +126,7 @@ def _extract_spans(page) -> list[tuple[float, float, str]]:
         y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
         spans.append((x, y, text.strip()))
 
-    page.extract_text(visitor_text=visit, visitor_operand_before=before)
+    extract_page_text(page, visitor_text=visit, visitor_operand_before=before)
     return spans
 
 

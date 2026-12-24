@@ -18,6 +18,7 @@ from pathlib import Path
 from pypdf.errors import DependencyError, PyPdfError
 from xml.etree.ElementTree import ParseError
 
+from ..engine.pdf_text import extract_page_text
 from ..engine.parser import parse_invoice_files
 from ..engine.railway import (
     REPRINTED_RAILWAY_PDF_ERROR,
@@ -416,7 +417,7 @@ def _pdf_page_text(path: Path) -> str:
                 elif value:
                     chunks.append(str(value))
         for page in reader.pages[:1]:
-            text = page.extract_text() or ""
+            text = extract_page_text(page)
             if text:
                 chunks.append(text[:2000])
         return "\n".join(chunks)
@@ -465,7 +466,7 @@ def _pdf_invoice_numbers(path: Path) -> set[str]:
         numbers.update(_LABELED_INVOICE_NO_RE.findall(metadata_text))
 
         for page in reader.pages:
-            text = page.extract_text() or ""
+            text = extract_page_text(page)
             if not _looks_like_invoice_pdf_text(text):
                 continue
             invoice_no = _invoice_no_from_text(text)
@@ -554,7 +555,7 @@ def _scan_file_paths(file_paths: list[Path]) -> dict:
                 continue
             invoice_no, warning = _parse_invoice_no(entry, "invoice_pdf")
             if warning:
-                ignored.append(_file_info(entry, "other", warning="PDF 文件无法读取，请重新获取原文件。"))
+                ignored.append(_file_info(entry, "other", warning="PDF 文件无法读取，请重新获取原件或改用发票 XML。"))
                 continue
             pdfs.append(_file_info(entry, "invoice_pdf", invoice_no, warning))
         elif suffix == ".xml":

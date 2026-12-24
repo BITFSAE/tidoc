@@ -43,25 +43,7 @@ jobs:
       - name: Validate release version
         shell: bash
         run: python scripts/release_version.py "${VERSION#v}"
-      - name: Install test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements-dev.txt
-          pip install -r requirements-print.txt
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-      - name: Typecheck frontend
-        working-directory: frontend
-        run: npm run typecheck
-      - name: Test frontend
-        working-directory: frontend
-        run: npm test
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-      - name: Run tests
-        run: pytest -q
+      - uses: ./.github/actions/test
 
   build-linux:
     needs: test

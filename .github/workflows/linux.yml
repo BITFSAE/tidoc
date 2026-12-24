@@ -34,6 +34,7 @@ jobs:
         with:
           name: tidoc-linux
           path: release/*
+          compression-level: 0
           if-no-files-found: error
   desktop:
     needs: build

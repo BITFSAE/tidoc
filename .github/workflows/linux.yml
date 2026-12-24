@@ -1,0 +1,61 @@
+name: Linux desktop
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgirepository1.0-dev libcairo2-dev desktop-file-utils
+          pip install uv
+      - name: Build Linux desktop packages
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" != tag && -z "${{ inputs.version }}" ]]; then
+            VERSION=$(python -c 'import tidoc; print(tidoc.__version__)')
+          fi
+          bash packaging/linux/build.sh "${VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidoc-linux
+          path: release/*
+          if-no-files-found: error
+  desktop:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04', '26.04']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: tidoc-linux
+          path: release
+      - name: Install and launch both packages as an ordinary user
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /tmp ubuntu:${{ matrix.ubuntu }} bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk
+            useradd -m tester
+            cp -r /src/release .
+            chown -R tester release
+            runuser -u tester -- dbus-run-session -- xvfb-run -a bash /src/packaging/linux/smoke.sh
+          '

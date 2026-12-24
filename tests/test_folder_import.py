@@ -391,3 +391,32 @@ def test_batch_create_entries(sample_dir, api):
         assert e["has_invoice"]
         assert not e["has_payment"]
         assert not e["has_inspection"]
+
+
+def test_linux_verification_ocr_optional_tools(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from tidoc.services import folder_import
+
+    path = tmp_path / "查验 单.pdf"
+    monkeypatch.setattr(folder_import.sys, "platform", "linux")
+    monkeypatch.setattr(folder_import.shutil, "which", lambda name: None)
+    assert folder_import._linux_ocr_tax_verification_invoice_no(path) == ""
+    monkeypatch.setattr(folder_import.shutil, "which", lambda name: "/usr/bin/" + name)
+
+    def run(command, **options):
+        assert options["timeout"] == 10 and options["check"]
+        if command[0].endswith("pdftoppm"):
+            assert command[-1] == str(path.resolve())
+            assert "-singlefile" in command
+            return SimpleNamespace(stdout=b"pixels")
+        assert command[0].endswith("tesseract") and options["input"] == b"pixels"
+        return SimpleNamespace(stdout=b"26952000 001672381651")
+
+    monkeypatch.setattr(folder_import.subprocess, "run", run)
+    assert folder_import._linux_ocr_tax_verification_invoice_no(path) == "26952000001672381651"
+
+    def timeout(*args, **kwargs):
+        raise folder_import.subprocess.TimeoutExpired("pdftoppm", 10)
+
+    monkeypatch.setattr(folder_import.subprocess, "run", timeout)
+    assert folder_import._linux_ocr_tax_verification_invoice_no(path) == ""

@@ -38,7 +38,7 @@ Version: ${version/-beta./~beta.}
 Architecture: amd64
 Maintainer: BITFSAE <noreply@github.com>
 Depends: gir1.2-webkit2-4.1, gir1.2-gtk-3.0, libgirepository-1.0-1, xdg-utils, shared-mime-info, desktop-file-utils
-Recommends: fonts-noto-cjk
+Recommends: fonts-noto-cjk, poppler-utils, tesseract-ocr, tesseract-ocr-eng
 Description: Tidoc invoice and reimbursement manager
 DEB
 dpkg-deb --root-owner-group --build "$app" "release/tidoc-core-linux-v$version.deb"

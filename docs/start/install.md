@@ -69,6 +69,8 @@ chmod +x tidoc-core-linux-appimage-v*.AppImage
 
 如果提示缺少 FUSE，可在启动命令末尾加 `--appimage-extract-and-run`。AppImage 不注册系统文件关联，可将绑定包拖进窗口。两个版本都包含打印导出和 OCR 组件，云识别仍需自行配置密钥。
 
+如果扫描版查验单无法读出发票号码，可安装 `poppler-utils tesseract-ocr tesseract-ocr-eng`，再重新添加查验单。Tidoc 在本机识别第一页上方的号码。识别结果请与原件核对。
+
 ## 首次启动
 
 首次打开 Tidoc 会引导选择报账方案并创建第一位报账人，完成后即可进入主界面。具体选项与五步上手流程见[快速入门](/start/quickstart)。

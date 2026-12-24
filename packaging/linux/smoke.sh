@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 trap 'echo "Desktop smoke failed at $LINENO: $BASH_COMMAND"' ERR
-export HOME=$(mktemp -d)
+HOME=$(mktemp -d)
+export HOME
 export XDG_DATA_HOME=$HOME/data
 export LANG=C.UTF-8
 trap 'rm -rf "$HOME"' EXIT
@@ -15,7 +16,7 @@ smoke() {
     rm -f "$HOME/ready"
     "$@" --update-health-file "$HOME/ready" &
     pid=$!
-    for i in {1..90}; do
+    for i in {1..35}; do
         if test -s "$HOME/ready"; then
             cat "$HOME/ready"
             kill "$pid"
@@ -37,6 +38,18 @@ api = Api(resolve_data_root())
 scheme = next(s for s in api.adapters.list_schemes() if s["package_id"] == "org.tidoc.generic")
 api.adapters.complete_adapter_setup(scheme["id"])
 assert api.create_profile("测试报账人", "测试审核人")["ok"]
+
+from PIL import Image, ImageDraw, ImageFont
+from pathlib import Path
+from tidoc.services.folder_import import extract_pdf_invoice_no
+number = "26952000001672381651"
+scan = Image.new("RGB", (1600, 1100), "white")
+font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 54)
+ImageDraw.Draw(scan).text((140, 200), number, font=font, fill="black")
+path = Path.home() / "查验单扫描件.pdf"
+scan.save(path, quality=95)
+actual = extract_pdf_invoice_no(path)
+assert actual == number, actual
 PYTHON
 smoke tidoc
 chmod +x release/*.AppImage

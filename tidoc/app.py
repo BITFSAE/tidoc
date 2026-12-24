@@ -169,6 +169,15 @@ def _configure_webview_settings() -> None:
         pass
 
 
+def _enable_gtk_main_storage(window) -> None:
+    # pywebview disables localStorage in private mode. Keep the ephemeral
+    # WebContext but allow the offline UI to use its session-local preferences.
+    gtk = sys.modules.get("webview.platforms.gtk")
+    if gtk is not None:
+        view = gtk.BrowserView.instances[window.uid].webview
+        view.get_settings().props.enable_html5_local_storage = True
+
+
 def _system_uses_dark_mode() -> bool:
     """Read the OS app-theme preference before the web view paints its first frame."""
     if sys.platform == "win32":
@@ -384,6 +393,8 @@ def main() -> None:
             min_size=(920, 640),
             background_color=_initial_window_background(api),
         )
+        if sys.platform == "linux":
+            window.events.before_show += _enable_gtk_main_storage
         api.bind_window(window)
         api.enable_native_drop(window)
         window.events.closed += stop_event.set

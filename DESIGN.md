@@ -24,7 +24,7 @@
 
 **前端形态：PyWebView 原生窗口 + Vue 3 / TypeScript 前端。**
 
-Linux x86_64 的 .deb 和 AppImage 共享一套目录。包内带独立 Python 3.12、PyGObject、打印导出和 OCR 组件，使用系统 GTK 3 和 WebKitGTK，前端从本地文件加载。启动器隔离系统 Python 环境，打印子进程沿用隔离模式。两个组件随核心升级，避免在系统 Python 内安装依赖。查验窗口单独处理 WebKitGTK 打印信号，输出到会话临时目录后复用查验单校验与归档流程。
+Linux x86_64 的 .deb 和 AppImage 共享一套目录。包内带独立 Python 3.12、PyGObject、打印导出和 OCR 组件，使用系统 GTK 3 和 WebKitGTK，前端从本地文件加载。启动器隔离系统 Python 环境，打印子进程沿用隔离模式。两个组件随核心升级，避免在系统 Python 内安装依赖。查验窗口单独处理 WebKitGTK 打印信号，输出到会话临时目录后复用查验单校验与归档流程。读取查验单号码时，文本中未找到号码且已安装 Poppler 和 Tesseract 时，调用 pdftoppm 和 tesseract 在本机识别首页上方区域。
 
 macOS 和 Windows 用户拿到的是一个 `tidoc.app`（Mac）/ `tidoc.exe`（Win），**双击即进主界面**，有独立 Dock / 任务栏图标，不进目录、不弹浏览器、不点脚本。这一条专门解决旧仓库"进目录双击脚本再弹浏览器"的别扭体验。
 

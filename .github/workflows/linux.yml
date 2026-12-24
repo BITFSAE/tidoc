@@ -53,7 +53,8 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -w /tmp ubuntu:${{ matrix.ubuntu }} bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y --no-install-recommends /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk libglib2.0-bin
+            apt-get install -y --no-install-recommends /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk libglib2.0-bin \
+              poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
             useradd -m tester
             cp -r /src/release .
             chown -R tester release

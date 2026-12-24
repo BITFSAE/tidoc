@@ -134,3 +134,16 @@ def test_normal_startup_filters_known_native_and_pdf_noise():
     patterns = "\n".join(app._STDERR_SUPPRESS_PATTERNS)
     assert "IMKCFRunLoopWakeUpReliable" in patterns
     assert "Ignoring wrong pointing object" in patterns
+
+
+def test_gtk_enables_storage_for_main_view_only(monkeypatch):
+    def browser():
+        settings = SimpleNamespace(props=SimpleNamespace(enable_html5_local_storage=False))
+        return SimpleNamespace(webview=SimpleNamespace(get_settings=lambda: settings))
+
+    views = {"master": browser(), "verification": browser()}
+    gtk = SimpleNamespace(BrowserView=SimpleNamespace(instances=views))
+    monkeypatch.setitem(sys.modules, "webview.platforms.gtk", gtk)
+    app._enable_gtk_main_storage(SimpleNamespace(uid="master"))
+    assert views["master"].webview.get_settings().props.enable_html5_local_storage
+    assert not views["verification"].webview.get_settings().props.enable_html5_local_storage

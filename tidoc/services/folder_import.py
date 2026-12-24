@@ -150,6 +150,8 @@ def extract_pdf_invoice_no(path: str | Path) -> str:
     invoice_no = _invoice_no_from_text(probe)
     if invoice_no:
         return invoice_no
+    if sys.platform == "linux":
+        return _linux_ocr_tax_verification_invoice_no(path)
     return _macos_ocr_tax_verification_invoice_no(path) or _windows_ocr_tax_verification_invoice_no(path)
 
 
@@ -212,6 +214,28 @@ def _normalized_payment_amount(value) -> Decimal | None:
         return Decimal(text).quantize(Decimal("0.01"))
     except (InvalidOperation, ValueError):
         return None
+
+
+def _linux_ocr_tax_verification_invoice_no(path: Path) -> str:
+    """Read only the top of the first page, with optional local tools."""
+    rasterizer = shutil.which("pdftoppm")
+    ocr = shutil.which("tesseract")
+    if not rasterizer or not ocr:
+        return ""
+    try:
+        # Bound the long edge even for PDFs declaring an unusually large page.
+        image = subprocess.run(
+            [rasterizer, "-singlefile", "-scale-to", "3200", "-H", "1100",
+             "-gray", str(path.resolve())],
+            capture_output=True, check=True, timeout=10,
+        )
+        result = subprocess.run(
+            [ocr, "stdin", "stdout", "-l", "eng", "--psm", "6"],
+            input=image.stdout, capture_output=True, check=True, timeout=10,
+        )
+        return _invoice_no_from_text(result.stdout.decode("utf-8", errors="ignore"))
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def _macos_ocr_tax_verification_invoice_no(path: Path) -> str:

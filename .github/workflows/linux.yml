@@ -24,9 +24,9 @@ jobs:
           pip install uv
       - name: Build Linux desktop packages
         env:
-          VERSION: ${{ inputs.version || github.ref_name }}
+          VERSION: ${{ inputs.version }}
         run: |
-          if [[ "$GITHUB_REF_TYPE" != tag && -z "${{ inputs.version }}" ]]; then
+          if [[ -z "$VERSION" ]]; then
             VERSION=$(python -c 'import tidoc; print(tidoc.__version__)')
           fi
           bash packaging/linux/build.sh "${VERSION#v}"
@@ -53,9 +53,12 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -w /tmp ubuntu:${{ matrix.ubuntu }} bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y --no-install-recommends /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk
+            apt-get install -y --no-install-recommends /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk libglib2.0-bin
             useradd -m tester
             cp -r /src/release .
             chown -R tester release
+            # Docker blocks nested user namespaces. Limit this exception to the offline test container.
+            export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
             runuser -u tester -- dbus-run-session -- xvfb-run -a bash /src/packaging/linux/smoke.sh
           '

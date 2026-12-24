@@ -1,13 +1,14 @@
 #!/bin/bash
-set -euo pipefail
+set -xeuo pipefail
 export HOME=$(mktemp -d)
 export XDG_DATA_HOME=$HOME/data
 export LANG=C.UTF-8
 trap 'rm -rf "$HOME"' EXIT
 tidoc --self-test
-touch "$HOME/测试.tidoc"
-test "$(xdg-mime query filetype "$HOME/测试.tidoc")" = application/x-tidoc
-test "$(xdg-mime query default application/x-tidoc)" = tidoc.desktop
+python=/usr/lib/tidoc/python/bin/python3
+"$python" -IB -m tidoc_print --self-test
+"$python" -IB -m tidoc_ocr --self-test
+echo sample > "$HOME/测试.tidoc"
 smoke() {
     rm -f "$HOME/ready"
     "$@" --update-health-file "$HOME/ready" &
@@ -31,3 +32,6 @@ chmod +x release/*.AppImage
 release/*.AppImage --appimage-extract >/dev/null
 squashfs-root/AppRun --self-test
 smoke squashfs-root/AppRun
+gio info -a standard::content-type "$HOME/测试.tidoc" | grep application/x-tidoc
+gio mime application/x-tidoc | grep tidoc.desktop
+timeout 75 "$python" -IB /src/packaging/linux/check_print.py

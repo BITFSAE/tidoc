@@ -63,6 +63,12 @@ jobs:
       - name: Run tests
         run: pytest -q
 
+  build-linux:
+    needs: test
+    uses: ./.github/workflows/linux.yml
+    with:
+      version: ${{ inputs.version || github.ref_name }}
+
   build-windows:
     needs: test
     runs-on: windows-latest
@@ -380,7 +386,7 @@ jobs:
 
   publish:
     runs-on: ubuntu-latest
-    needs: [build-windows, build-macos]
+    needs: [build-windows, build-macos, build-linux]
     env:
       VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
       COS_BUCKET: bitfsae-1416420925
@@ -504,6 +510,8 @@ jobs:
           tag="v${VERSION}"
           notes="release/release_notes.md"
           assets=(
+            "release/tidoc-core-linux-v${VERSION}.deb"
+            "release/tidoc-core-linux-appimage-v${VERSION}.AppImage"
             "release/tidoc-core-macos-v${VERSION}.dmg"
             "release/tidoc-core-macos-v${VERSION}-update.zip"
             "release/tidoc-core-windows-v${VERSION}.exe"

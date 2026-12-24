@@ -59,7 +59,7 @@ from .api_shared import (
     _remove_empty_dropped_parent
 )
 from .api_schemes import SchemeApi
-from .api_verification import InvoiceVerificationApi
+from .api_verification import InvoiceVerificationApi, supports_pdf_print
 from .api_updates import UpdateApi
 from .api_qr import QrTicketApi
 from .api_payment_ai import PaymentAiApi, payment_result_current
@@ -174,7 +174,7 @@ class Api(SchemeApi, InvoiceVerificationApi, UpdateApi, QrTicketApi, PaymentAiAp
                 INVOICE_VERIFICATION_TRASH_SOURCE_PREF_KEY, "0"
             ) == "1",
             "auto_captcha": self._verification_auto_captcha_enabled(),
-            "auto_captcha_supported": sys.platform in ("darwin", "win32"),
+            "auto_captcha_supported": supports_pdf_print(),
             **self._verification_captcha_usage(),
         }
 

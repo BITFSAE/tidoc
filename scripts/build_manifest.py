@@ -30,9 +30,9 @@ DEFAULT_UPLOAD_PLAN = "upload_plan.tsv"
 # 版本可带预发布后缀（0.1.39-beta.1）。预发布部分按「尽量短」匹配，所以稳定版的 "-update.zip" 不会被当成预发布后缀；
 # 预发布标识只允许字母数字和点（见 release_version.py），否则这里无法和固定的文件后缀区分。
 NAME_RE = re.compile(
-    r"^tidoc-(?P<component>core|print|ocr)-(?P<platform>windows|macos)-v"
+    r"^tidoc-(?P<component>core|print|ocr)-(?P<platform>windows|macos|linux|linux-appimage)-v"
     r"(?P<version>\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*?)??)"
-    r"(?P<suffix>-update\.zip|\.exe|\.dmg|\.zip)$"
+    r"(?P<suffix>-update\.zip|\.exe|\.dmg|\.deb|\.AppImage|\.zip)$"
 )
 
 COMPONENT_META = {
@@ -43,6 +43,8 @@ COMPONENT_META = {
 
 EXECUTABLES = {
     ("core", "windows"): "tidoc.exe",
+    ("core", "linux"): "tidoc",
+    ("core", "linux-appimage"): "tidoc",
     ("core", "macos"): "tidoc.app",
     ("print", "windows"): "tidoc_print.exe",
     ("print", "macos"): "tidoc_print",
@@ -117,6 +119,12 @@ def main() -> int:
         component = info["component"]
         version = info["version"]
         platform = info["platform"]
+        linux_suffix = {"linux": ".deb", "linux-appimage": ".AppImage"}.get(platform)
+        if linux_suffix:
+            if component != "core" or info["suffix"] != linux_suffix:
+                continue
+        elif info["suffix"] in {".deb", ".AppImage"}:
+            continue
         key = f"tidoc/{component}/{platform}/{path.name}"
         url = f"{args.base_url.rstrip('/')}/{component}/{platform}/{path.name}"
 

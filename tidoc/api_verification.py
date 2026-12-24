@@ -33,6 +33,12 @@ BATCH_MAX_ENTRIES = 100
 BATCH_ITEM_TIMEOUT = 600
 
 
+def supports_pdf_print() -> bool:
+    return sys.platform in ("darwin", "win32") or (
+        sys.platform == "linux" and "webview.platforms.gtk" in sys.modules
+    )
+
+
 class InvoiceVerificationApi:
     # 所有自动查验窗口共享验证码刷新节奏。
     _verification_rate_lock = threading.Lock()
@@ -59,7 +65,7 @@ class InvoiceVerificationApi:
 
     def _auto_captcha_blocker(self) -> str:
         """不能用 AI 自动填写验证码的原因；可以使用时返回空字符串。"""
-        if sys.platform not in ("darwin", "win32"):
+        if not supports_pdf_print():
             return "当前系统不支持自动保存查验单，请在官网手动查验"
         if not self._verification_auto_captcha_enabled():
             return "已在「设置 → 开发者选项」里关闭「用 AI 自动填写验证码」"
@@ -79,7 +85,7 @@ class InvoiceVerificationApi:
             raise FileNotFoundError(f"条目不存在：{entry_id}")
         return {
             **build_verification_info(entry),
-            "auto_save": sys.platform in ("darwin", "win32"),
+            "auto_save": supports_pdf_print(),
             "auto_available": not self._auto_captcha_blocker(),
             # 已有的查验单（含第几次查验），重新查验前让用户决定替换哪一份。
             "existing_inspections": [
@@ -134,7 +140,7 @@ class InvoiceVerificationApi:
             raise ValueError(blocker)
 
         session_id = uuid.uuid4().hex
-        auto_save = sys.platform in ("darwin", "win32")
+        auto_save = supports_pdf_print()
         snapshot = new_session_snapshot()
         verification_preferences = self._invoice_verification_preferences()
         custom_watch = verification_preferences["watch_directory"]
@@ -205,6 +211,10 @@ class InvoiceVerificationApi:
                 browser, session
             )
             session["window"] = window
+            if sys.platform == "linux" and auto_save:
+                from .services.verification_linux import install_pdf_print
+
+                install_pdf_print(window, session, self._cleanup_verification_temp)
 
             def on_window_closed() -> None:
                 with self._api_lock:

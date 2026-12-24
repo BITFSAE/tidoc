@@ -20,6 +20,8 @@ find "$lib" -type d -name __pycache__ -prune -exec rm -rf {} +
 cat > "$usr/bin/tidoc" <<'RUN'
 #!/bin/sh
 base=$(dirname "$(readlink -f "$0")")/../lib/tidoc
+export TIDOC_LINUX_PACKAGE=deb
+if [ -f "$base/appimage" ]; then export TIDOC_LINUX_PACKAGE=appimage; fi
 exec "$base/python/bin/python3" -IB -m tidoc "$@"
 RUN
 chmod +x "$usr/bin/tidoc"
@@ -41,6 +43,7 @@ Description: Tidoc invoice and reimbursement manager
 DEB
 dpkg-deb --root-owner-group --build "$app" "release/tidoc-core-linux-v$version.deb"
 rm -r "$app/DEBIAN"
+touch "$lib/appimage"
 cp "$icon" "$app/tidoc.png"
 cp packaging/linux/tidoc.desktop "$app/"
 ln -s usr/bin/tidoc "$app/AppRun"

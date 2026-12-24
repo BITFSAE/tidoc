@@ -49,13 +49,22 @@ jobs:
         with:
           name: tidoc-linux
           path: release
+      # Cache only downloaded distribution packages. Each run still resolves
+      # the current package index and installs into an empty Ubuntu container.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tidoc-apt/*.deb
+          key: tidoc-apt-${{ matrix.ubuntu }}-${{ hashFiles('.github/workflows/linux.yml', 'packaging/linux/build.sh') }}
       - name: Install and launch both packages as an ordinary user
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /tmp ubuntu:${{ matrix.ubuntu }} bash -ec '
+          mkdir -p "$RUNNER_TEMP/tidoc-apt"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/tidoc-apt:/archives" -w /tmp ubuntu:${{ matrix.ubuntu }} bash -ec '
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y --no-install-recommends /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk libglib2.0-bin \
+            apt-get -o Dir::Cache::archives=/archives install -y --no-install-recommends \
+              /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk libglib2.0-bin \
               poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+            test -f /archives/fonts-noto-cjk_*.deb
             useradd -m tester
             cp -r /src/release .
             chown -R tester release

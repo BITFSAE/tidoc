@@ -1,0 +1,75 @@
+name: Linux desktop
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgirepository1.0-dev libcairo2-dev desktop-file-utils
+          pip install uv
+      - name: Build Linux desktop packages
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -z "$VERSION" ]]; then
+            VERSION=$(python -c 'import tidoc; print(tidoc.__version__)')
+          fi
+          bash packaging/linux/build.sh "${VERSION#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tidoc-linux
+          path: release/*
+          compression-level: 0
+          if-no-files-found: error
+  desktop:
+    needs: build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['22.04', '24.04', '26.04']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: tidoc-linux
+          path: release
+      # Cache only downloaded distribution packages. Each run still resolves
+      # the current package index and installs into an empty Ubuntu container.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tidoc-apt/*.deb
+          key: tidoc-apt-${{ matrix.ubuntu }}-${{ hashFiles('.github/workflows/linux.yml', 'packaging/linux/build.sh') }}
+      - name: Install and launch both packages as an ordinary user
+        run: |
+          mkdir -p "$RUNNER_TEMP/tidoc-apt"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/tidoc-apt:/archives" -w /tmp ubuntu:${{ matrix.ubuntu }} bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get -o Dir::Cache::archives=/archives install -y --no-install-recommends \
+              /src/release/*.deb xvfb xauth dbus-x11 fonts-noto-cjk libglib2.0-bin \
+              poppler-utils tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+            test -f /archives/fonts-noto-cjk_*.deb
+            useradd -m tester
+            cp -r /src/release .
+            chown -R tester release
+            # Docker blocks nested user namespaces. Limit this exception to the offline test container.
+            export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+            export WEBKIT_DISABLE_DMABUF_RENDERER=1
+            runuser -u tester -- dbus-run-session -- xvfb-run -a bash /src/packaging/linux/smoke.sh
+          '

@@ -818,7 +818,7 @@ def test_batch_verification_skips_entries_without_required_fields(api, monkeypat
         (cfg["provider"] + "\n" + cfg["base_url"]).encode()).hexdigest()
     api._set_preference_value(payment_ai.CONFIG_KEY, json.dumps(cfg))
     api._set_preference_value(slot, "sk-test")
-    # 自动保存查验单只支持 macOS / Windows；Linux 上会先因平台被拒绝。
+    # 固定使用支持自动保存的平台，避免测试环境未启动 GTK。
     monkeypatch.setattr(sys, "platform", "darwin")
     profile = api.profiles.create("张三", "李老师")
     entry_id = api.entries.create(

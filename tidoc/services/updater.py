@@ -378,6 +378,8 @@ def current_platform() -> str:
         return "macos"
     if sys.platform.startswith("win"):
         return "windows"
+    if sys.platform == "linux" and os.environ.get("TIDOC_LINUX_PACKAGE") == "appimage":
+        return "linux-appimage"
     return "linux"
 
 
@@ -644,6 +646,9 @@ def check_updates(
         "components": manifest.get("components") or {},
     }
     for name in (COMPONENT_CORE, *INSTALLABLE_COMPONENTS):
+        # Both Linux distributions ship the Python components with the core.
+        if plat in {"linux", "linux-appimage"} and name != COMPONENT_CORE and os.environ.get("TIDOC_LINUX_PACKAGE"):
+            continue
         manifest_missing = False
         try:
             asset = get_platform_asset(manifest, name, plat)
@@ -735,6 +740,8 @@ def download_asset(
         actual = sha256_file(tmp_path)
         if actual.lower() != expected:
             raise RuntimeError(f"SHA256 校验失败：期望 {expected}，实际 {actual}")
+        if asset.get("platform") == "linux-appimage":
+            tmp_path.chmod(0o700)
         tmp_path.replace(final)
     finally:
         if tmp_path.exists():
@@ -780,7 +787,8 @@ def launch_core_update_package(path: str | Path) -> None:
     elif sys.platform.startswith("win"):
         os.startfile(str(p))  # type: ignore[attr-defined]
     else:
-        subprocess.Popen(["xdg-open", str(p)])
+        # Do not launch a second instance from the download cache.
+        subprocess.Popen(["xdg-open", str(p.parent if p.suffix == ".AppImage" else p)])
 
 
 def silent_core_update_supported(asset: dict[str, Any] | None = None) -> bool:

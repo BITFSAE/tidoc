@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tidoc
+Exec=tidoc %F
+Icon=tidoc
+Terminal=false
+Categories=Office;Finance;
+MimeType=application/x-tidoc;

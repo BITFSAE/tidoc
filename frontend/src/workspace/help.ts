@@ -57,10 +57,17 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     );
   };
 
-  const installDoneHint = (status: UpdateStatus | null) =>
-    status?.platform === 'macos'
+  const installDoneHint = (status: UpdateStatus | null) => {
+    if (status?.platform === 'linux-appimage') {
+      return '已打开下载目录。退出 Tidoc 后，用下载的 AppImage 替换旧文件，再双击启动。';
+    }
+    if (status?.platform === 'linux') {
+      return '请用系统软件安装器安装下载的 .deb 文件，再退出并重新打开 Tidoc。';
+    }
+    return status?.platform === 'macos'
       ? 'DMG 已打开。请将 tidoc 拖到“应用程序”，再退出并重新打开。'
       : '安装器已打开。完成安装后请退出并重新打开 tidoc。';
+  };
 
   // 上次检查的结果先显示出来，联网检查在后台进行；检查失败时保留这份结果并说明原因。
   const show = async (status: UpdateStatus, message = '', checking = false) => {
@@ -126,7 +133,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     let ok = false;
     try {
       const r = await Api.downloadCoreUpdate();
-      toast('更新包已打开：' + baseName(r.file_path), 'ok');
+      toast('已下载并校验 ' + baseName(r.file_path), 'ok');
       await render(installDoneHint(state.shownStatus));
       ok = true;
     } catch (e) {
@@ -141,7 +148,7 @@ export async function openUpdateDialogImpl(pending: ModalApi): Promise<void> {
     let ok = false;
     try {
       await Api.openDownloadedCoreUpdate();
-      toast('更新包已打开', 'ok');
+      toast(state.shownStatus?.platform === 'linux-appimage' ? '已打开下载目录' : '更新包已打开', 'ok');
       await render(installDoneHint(state.shownStatus));
       ok = true;
     } catch (e) {

@@ -921,3 +921,33 @@ def test_a_beta_still_downloading_when_the_channel_changes_is_dropped_when_it_fi
     assert manager.status()['state'] == 'idle'
     assert downloaded_core_update_info(tmp_path / 'updates', 'windows') == {}
     assert not (tmp_path / 'updates' / 'core' / 'windows' / '9.9.9-beta.1').exists()
+
+
+@pytest.mark.parametrize("package,platform,suffix", [
+    ("deb", "linux", ".deb"),
+    ("appimage", "linux-appimage", ".AppImage"),
+])
+def test_linux_updates_match_installed_package(monkeypatch, tmp_path, package, platform, suffix):
+    from tidoc.services import updater
+
+    monkeypatch.setattr(updater.sys, "platform", "linux")
+    monkeypatch.setenv("TIDOC_LINUX_PACKAGE", package)
+    source = tmp_path / ("tidoc" + suffix)
+    source.write_bytes(b"linux test package")
+    manifest = {"components": {"core": {"latest": "90.0.0", "platforms": {
+        platform: {"filename": source.name, "sha256": sha256_file(source), "url": source.as_uri()},
+    }}}}
+    monkeypatch.setattr(updater, "load_update_manifest", lambda channel: manifest)
+    status = updater.check_updates(tmp_path)
+    assert status["platform"] == platform
+    assert [item["component"] for item in status["updates"]] == ["core"]
+    assert status["updates"][0]["available"]
+    directory = tmp_path / "updates"
+    result = download_update(manifest, "core", directory)
+    assert result.file_path.read_bytes() == source.read_bytes()
+    assert downloaded_core_update_info(directory)["platform"] == platform
+    calls = []
+    monkeypatch.setattr(updater.subprocess, "Popen", calls.append)
+    open_downloaded_core_update(directory)
+    target = directory if package == "appimage" else result.file_path
+    assert calls == [["xdg-open", str(target)]]

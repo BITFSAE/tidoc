@@ -9,6 +9,8 @@ import pytest
 def test_build_manifest_script(tmp_path):
     release = tmp_path / "release"
     release.mkdir()
+    (release / "tidoc-core-linux-v0.3.0.deb").write_bytes(b"deb")
+    (release / "tidoc-core-linux-appimage-v0.3.0.AppImage").write_bytes(b"appimage")
     (release / "tidoc-core-windows-v0.3.0.exe").write_bytes(b"core-win")
     (release / "tidoc-core-windows-v0.3.0-update.zip").write_bytes(b"core-win-update")
     (release / "tidoc-core-macos-v0.3.0.dmg").write_bytes(b"core-mac")
@@ -28,7 +30,10 @@ def test_build_manifest_script(tmp_path):
     assert manifest["components"]["core"]["platforms"]["windows"]["auto_update"]["root_name"] == "tidoc"
     assert manifest["components"]["core"]["platforms"]["macos"]["auto_update"]["root_name"] == "tidoc.app"
     assert manifest["components"]["print"]["platforms"]["windows"]["key"].startswith("tidoc/print/windows/")
-    assert (release / "upload_plan.tsv").read_text("utf-8").count("\n") == 5
+    platforms = manifest["components"]["core"]["platforms"]
+    assert platforms["linux"]["format"] == "deb"
+    assert platforms["linux-appimage"]["format"] == "appimage"
+    assert (release / "upload_plan.tsv").read_text("utf-8").count("\n") == 7
 
 
 def test_build_manifest_keeps_print_version_independent_from_core(tmp_path):

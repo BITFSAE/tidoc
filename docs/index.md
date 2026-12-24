@@ -1,8 +1,8 @@
 ---
 layout: home
-title: Tidoc：报账发票与材料整理软件，支持 Windows 和 macOS
+title: Tidoc：报账发票与材料整理软件，支持 Windows、macOS 和 Linux
 titleTemplate: false
-description: Tidoc 是整理报账发票和相关材料的桌面软件，支持 Windows 和 macOS。默认本机解析数电发票与铁路客票，按报账方案补齐材料、核对并分批整理，支持导出打印、离线绑定包交接和团队共享审核。
+description: Tidoc 是整理报账发票和相关材料的桌面软件，支持 Windows、macOS 和 Linux。默认本机解析数电发票与铁路客票，按报账方案补齐材料、核对并分批整理，支持导出打印、离线绑定包交接和团队共享审核。
 markdownStyles: false
 ---
 
@@ -20,7 +20,7 @@ markdownStyles: false
 <a class="td-btn" data-icon="changelog" href="/update/changelog.html">更新日志</a>
 </div>
 <div class="hero-meta">
-<span>Windows · macOS</span>
+<span>Windows · macOS · Linux</span>
 <span class="meta-sep" aria-hidden="true">/</span>
 <span>默认本机解析</span>
 <span class="meta-sep" aria-hidden="true">/</span>

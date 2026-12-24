@@ -25,7 +25,8 @@ def _command(executable=None):
             candidates=list((path/'Contents'/'MacOS').iterdir())
             path=next((item for item in candidates if item.is_file() and os.access(item,os.X_OK)),path)
         return [str(path)]
-    return [sys.executable,'-m','tidoc_print']
+    flags = ['-IB'] if sys.flags.isolated else []
+    return [sys.executable, *flags, '-m', 'tidoc_print']
 
 
 def _executable_identity(path):

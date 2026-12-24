@@ -155,7 +155,7 @@ def _configure_webview_settings() -> None:
     """在任何原生 WebView 创建前配置查验所需的全局行为。"""
     # WebView2 只会在控件初始化时根据此设置注册证书错误处理器。tidoc 的主
     # 界面是本地文件，唯一的内嵌远程页面是用户主动打开的税务查验平台。
-    webview.settings["IGNORE_SSL_ERRORS"] = True
+    webview.settings["IGNORE_SSL_ERRORS"] = sys.platform != "linux"
     webview.settings["ALLOW_DOWNLOADS"] = True
     try:
         import objc
@@ -167,6 +167,15 @@ def _configure_webview_settings() -> None:
         )
     except (ImportError, AttributeError):
         pass
+
+
+def _enable_gtk_main_storage(window) -> None:
+    # pywebview disables localStorage in private mode. Keep the ephemeral
+    # WebContext but allow the offline UI to use its session-local preferences.
+    gtk = sys.modules.get("webview.platforms.gtk")
+    if gtk is not None:
+        view = gtk.BrowserView.instances[window.uid].webview
+        view.get_settings().props.enable_html5_local_storage = True
 
 
 def _system_uses_dark_mode() -> bool:
@@ -384,6 +393,8 @@ def main() -> None:
             min_size=(920, 640),
             background_color=_initial_window_background(api),
         )
+        if sys.platform == "linux":
+            window.events.before_show += _enable_gtk_main_storage
         api.bind_window(window)
         api.enable_native_drop(window)
         window.events.closed += stop_event.set

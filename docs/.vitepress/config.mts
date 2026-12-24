@@ -6,7 +6,7 @@ import { repo, repoLinks } from './repo-links'
 
 const siteUrl = 'https://tidoc.bitfsae.com'
 const siteName = 'Tidoc'
-const siteDescription = 'Tidoc 是一款整理报账发票和相关材料的桌面软件，支持 Windows 和 macOS，默认在本机解析发票，可选云识别。'
+const siteDescription = 'Tidoc 是一款整理报账发票和相关材料的桌面软件，支持 Windows、macOS 和 Linux，默认在本机解析发票，可选云识别。'
 const ogImage = `${siteUrl}/og-image.png`
 
 // 「简介」「开始使用」「使用指南」和「常见问题」共用一份侧栏，浏览时不会遇到没有侧栏的页面。
@@ -174,7 +174,7 @@ export default defineConfig({
           url: `${siteUrl}/`,
           image: ogImage,
           applicationCategory: 'BusinessApplication',
-          operatingSystem: 'Windows, macOS',
+          operatingSystem: 'Windows, macOS, Linux',
           inLanguage: 'zh-CN',
           downloadUrl: `${siteUrl}/start/install.html`,
           softwareHelp: `${siteUrl}/start/quickstart.html`,

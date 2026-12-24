@@ -67,7 +67,10 @@ def test_switch_and_key_decide_whether_auto_captcha_is_offered(api, supported):
 
 def test_unsupported_system_is_reported_to_settings(api, monkeypatch):
     monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delitem(sys.modules, "webview.platforms.gtk", raising=False)
     assert api.invoice_verification_preferences()["data"]["auto_captcha_supported"] is False
+    monkeypatch.setitem(sys.modules, "webview.platforms.gtk", object())
+    assert api.invoice_verification_preferences()["data"]["auto_captcha_supported"] is True
     monkeypatch.setattr(sys, "platform", "win32")
     assert api.invoice_verification_preferences()["data"]["auto_captcha_supported"] is True
 

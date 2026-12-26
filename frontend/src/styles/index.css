@@ -1,5 +1,6 @@
 /* tidoc 前端样式入口：按业务职责拆分为独立样式模块，由 Vite 在构建期合并为单一 tidoc.css。 */
 @import './tokens.css';
+@import './palettes.css';
 @import './base.css';
 @import './batches.css';
 @import './workspace.css';

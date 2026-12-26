@@ -220,9 +220,9 @@ html[data-engine="blink"] .entry-list[data-density="compact"] .entry-card { cont
 .title-purple { --dot:#9333ea; }
 .title-teal { --dot:#06b6d4; }
 .title-red { --dot:#ef4444; }
-:root[data-theme="dark"] .title-blue { --dot:#60a5fa; }
-:root[data-theme="dark"] .title-green { --dot:#4ade80; }
-:root[data-theme="dark"] .title-amber { --dot:#fbbf24; }
-:root[data-theme="dark"] .title-purple { --dot:#c084fc; }
-:root[data-theme="dark"] .title-teal { --dot:#22d3ee; }
-:root[data-theme="dark"] .title-red { --dot:#f87171; }
+:root[data-theme="dark"] .title-blue { --dot:#78a6d9; }
+:root[data-theme="dark"] .title-green { --dot:#6ec18d; }
+:root[data-theme="dark"] .title-amber { --dot:#dbaf5b; }
+:root[data-theme="dark"] .title-purple { --dot:#b497dd; }
+:root[data-theme="dark"] .title-teal { --dot:#61bac9; }
+:root[data-theme="dark"] .title-red { --dot:#e28585; }

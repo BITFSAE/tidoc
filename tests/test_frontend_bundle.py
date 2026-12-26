@@ -35,6 +35,7 @@ def test_file_bundle_workflow(tmp_path, monkeypatch):
     api = Api(str(tmp_path / "data"))
     api.set_app_preference("tidoc.update.autoCheck", "0")
     api.set_app_preference("tidoc.usageGuide.seen.v2", "1")
+    api.set_app_preference("tidoc.palette", "grove")
     seed(api, tmp_path / "files")
     server = make_server(api, [], [], 0)
     try:

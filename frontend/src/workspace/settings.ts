@@ -2,7 +2,7 @@ import { reactive } from 'vue';
 import { AdapterUI } from '../adapter-ui';
 import { Api } from '../api';
 import { HubUI } from '../hub-ui';
-import { profileState, filterState, preferenceState, updateState } from './state';
+import { profileState, filterState, updateState } from './state';
 import {
   toast,
   configuredTitleNames,
@@ -33,7 +33,6 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
   let settingsData: SettingsData;
   let printStatus: PrintComponentStatus;
   let ocrStatus: OcrComponentStatus;
-  const themeMode = preferenceState.themeMode;
   try {
     const [data, print, ocr] = await Promise.all([
       Api.settingsData(),
@@ -78,7 +77,6 @@ export async function buildSettings(options: BuildSettingsOptions = {}): Promise
     titleOptions,
     defaultTitle: initialDefaultTitle,
     defaultDensity: localStorage.getItem('tidoc.defaultDensity') || 'comfortable',
-    themeMode,
     showCreatedAtMode,
     verificationWatchDir: verificationPrefs.watch_directory || '',
     verificationTrash: !!verificationPrefs.trash_source_after_archive,

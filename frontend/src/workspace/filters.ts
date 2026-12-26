@@ -60,6 +60,10 @@ export function dateRangeOf(range?: DateRangePreset, today: Date = new Date()): 
   return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 0))];
 }
 
+export function reviewFilterVisible(): boolean {
+  return typeof HubUI !== 'undefined' && !!HubUI.reviewFilterAvailable?.();
+}
+
 export function currentFilters(): EntryFilters {
   const f: EntryFilters = { title: filterState.activeTitle || undefined };
   const { checkFilter: check, profileFilter: profile, amountMin: amin, amountMax: amax,
@@ -71,8 +75,7 @@ export function currentFilters(): EntryFilters {
   else if (filterState.quickView === 'modified') f.modified_only = true;
   else if (filterState.quickView === 'ocr_pending') f.ocr_pending = true;
 
-  const hubConnected = typeof HubUI === 'undefined' || (typeof HubUI.isConnected === 'function' && HubUI.isConnected());
-  const hubReview = hubConnected
+  const hubReview = reviewFilterVisible()
     ? (filterState.reviewFilter || (filterState.quickView === 'hub_needs_fix' ? 'needs_fix' : (filterState.quickView === 'hub_updated' ? 'updated' : '')))
     : '';
   if (hubReview) f.hub_review_state = hubReview;

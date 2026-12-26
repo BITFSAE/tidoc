@@ -27,7 +27,6 @@ export interface SettingsDialogState {
   titleOptions: string[];
   defaultTitle: string;
   defaultDensity: string;
-  themeMode: string;
   showCreatedAtMode: boolean;
   verificationWatchDir: string;
   verificationTrash: boolean;

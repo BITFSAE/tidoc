@@ -805,6 +805,7 @@ globalThis.RailwayUI = {
 };
 globalThis.HubUI = {
   isConnected: () => true,
+  reviewFilterAvailable: () => true,
   renderBatchBar() {},
 };
 batchState.batchFilter = 'batch-1';

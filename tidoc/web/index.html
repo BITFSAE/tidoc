@@ -3,18 +3,21 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>tidoc</title>
+  <title>Tidoc</title>
   <link rel="icon" type="image/png" href="assets/favicon.png" />
   <script>
     (() => {
       const key = 'tidoc.themeMode';
-      let mode = 'system';
+      let mode = 'system', palette = 'paper';
       try {
+        palette = localStorage.getItem('tidoc.palette') || 'paper';
         const saved = localStorage.getItem(key);
         if (saved === 'light' || saved === 'dark' || saved === 'system') mode = saved;
       } catch (e) {}
       const dark = mode === 'dark'
         || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      const [lightPalette, darkPalette = lightPalette] = palette.split(':');
+      document.documentElement.dataset.palette = dark ? darkPalette : lightPalette;
       document.documentElement.dataset.themeMode = mode;
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
       document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
@@ -22,7 +25,7 @@
       document.documentElement.dataset.engine = /\b(Edg|Chrome)\//.test(navigator.userAgent) ? 'blink' : 'webkit';
     })();
   </script>
-  <link rel="stylesheet" href="dist/tidoc.css?v=0.1.44-beta.13" />
+  <link rel="stylesheet" href="dist/tidoc.css?v=0.1.44" />
 </head>
 <body>
   <div id="app" class="app"></div>
@@ -30,6 +33,6 @@
   <div id="modalRoot"></div>
   <div id="toastRoot" class="toast-root" aria-live="polite"></div>
 
-  <script src="dist/tidoc.js?v=0.1.44-beta.13"></script>
+  <script src="dist/tidoc.js?v=0.1.44"></script>
 </body>
 </html>

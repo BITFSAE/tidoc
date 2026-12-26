@@ -87,6 +87,7 @@ class Shot:
     expect_width: int = 0  # 弹窗的 CSS 宽度；用于确认弹窗真的打开且内容已替换
     full_width: bool = False  # 有意占满窗口宽度的隔离图，不做宽度上限检查
     scale: float = SCALE
+    palette: str = "paper"
     lossless: bool = False  # True 时保持全彩无损 PNG，不做 256 色抖动量化
 
     @property
@@ -103,7 +104,7 @@ class Shot:
 
     @property
     def query(self) -> str:
-        params = f"?theme={self.theme}"
+        params = f"?theme={self.theme}&palette={self.palette}"
         if self.kind == "sprite":
             params += "&sprite=1"
         elif self.scene:
@@ -125,6 +126,7 @@ SHOTS = [
     Shot("bindle-batch", scene="bindle-batch", kind="dialog", expect_width=880),
     Shot("bindle-preview", scene="bindle", kind="dialog", expect_width=880),
     Shot("settings", scene="settings", kind="dialog", expect_width=880, size=(1200, 1950)),
+    Shot("appearance", scene="appearance", kind="dialog", expect_width=680, palette="grove:ocean", lossless=True),
     Shot("scheme-settings", scene="scheme", kind="dialog", expect_width=880, size=(1200, 1400)),
     Shot("card-actions", scene="card-actions", kind="isolate"),
     Shot("first-run-scheme", scene="first-run", kind="dialog", expect_width=680, size=(1200, 1000)),

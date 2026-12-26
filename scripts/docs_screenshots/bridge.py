@@ -38,6 +38,7 @@ SHIM = """<script>(function () {
   window.addEventListener("unhandledrejection", function (event) { reportError(event.reason); });
   var query = new URLSearchParams(location.search);
   try {
+    localStorage.setItem("tidoc.palette", query.get("palette") || "paper");
     localStorage.setItem("tidoc.themeMode", query.get("theme") || "dark");
     localStorage.setItem("tidoc.usageGuide.seen.v2", "1");
     localStorage.removeItem("tidoc.settings.devOptionsOpen");
@@ -409,6 +410,15 @@ SHIM = """<script>(function () {
       until(function () { return cards()[0]; }, function () {
         openEntryDetail(cards()[0].dataset.entryId);
         until(function () { return document.querySelector(".modal .modal-body input"); }, settle);
+      });
+    },
+    appearance: function () {
+      until(function () { return cards().length; }, function () {
+        document.getElementById("settingsBtn").click();
+        until(function () { return document.getElementById("setAppearance"); }, function (button) {
+          button.click();
+          until(function () { return document.querySelector(".appearance"); }, function () { settle(); });
+        });
       });
     },
     settings: function () {

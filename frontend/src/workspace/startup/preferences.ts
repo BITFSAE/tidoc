@@ -6,6 +6,8 @@ import {
   MULTI_CLAIMANT_KEY,
   DEFAULT_ENTRY_TITLE_KEY,
   THEME_KEY,
+  PALETTE_KEY,
+  applyPalette,
   VERIFICATION_WATCH_DIR_KEY,
   SHOW_CREATED_AT_KEY,
   VIEW_BATCH_FILTER_KEY,
@@ -26,14 +28,16 @@ export async function loadWorkflowPreferences(): Promise<void> {
   const legacyVerificationWatch = localStorage.getItem(VERIFICATION_WATCH_DIR_KEY) || '';
   profileState.multiClaimantMode = local === '1';
   try {
-    const [multiMode, themeMode, verification, showCreatedAt] = await Promise.all([
+    const [multiMode, themeMode, palette, verification, showCreatedAt] = await Promise.all([
       Api.appPreference(MULTI_CLAIMANT_KEY, local || ''),
       Api.appPreference(THEME_KEY, localTheme),
+      Api.appPreference(PALETTE_KEY, localStorage.getItem(PALETTE_KEY) || 'paper'),
       Api.invoiceVerificationPreferences(),
       Api.appPreference(SHOW_CREATED_AT_KEY, '0'),
     ]);
     profileState.multiClaimantMode = multiMode === '1';
     preferenceState.showCreatedAt = showCreatedAt === '1';
+    applyPalette(palette, true);
     applyTheme(themeMode, { persist: true });
     await AdapterUI.refresh();
     preferenceState.verificationWatchDirectory = verification.watch_directory || '';
@@ -109,6 +113,7 @@ export async function loadViewPreferences(): Promise<void> {
 
 // 启动时套用用户在设置里选的默认抬头 / 密度
 export function applyPreferences(): void {
+  applyPalette(localStorage.getItem(PALETTE_KEY));
   applyTheme(localStorage.getItem(THEME_KEY));
   const dt = localStorage.getItem('tidoc.defaultTitle') || '';
   if (dt) filterState.activeTitle = dt;

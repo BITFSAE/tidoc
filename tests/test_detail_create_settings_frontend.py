@@ -722,7 +722,6 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
     titleOptions: ['北京理工大学'],
     defaultTitle: '',
     defaultDensity: 'comfortable',
-    themeMode: 'system',
     showCreatedAtMode: false,
     verificationWatchDir: '',
     verificationTrash: false,
@@ -779,9 +778,49 @@ def test_settings_dialog_switches_ocr_keys_and_about_links():
   await chooseById('setDefaultDensity', 'compact');
   assert.equal(state.defaultDensity, 'compact');
   assert.equal(preferenceState.density, 'compact');
-  await chooseById('setThemeMode', 'dark');
-  assert.equal(state.themeMode, 'dark');
+  let appearance;
+  observeDialogs(dialog => { if (dialog.key === 'appearance') appearance = dialog; });
+  host.querySelector('#setAppearance').click();
+  await Vue.nextTick();
+  const chooseAppearance = async selector => {
+    appearance.body.querySelector(selector).click();
+    await new Promise(r => setTimeout(r, 0));
+    await Vue.nextTick();
+  };
+  assert.equal(appearance.body.querySelectorAll('[data-preset]').length, 6);
+  assert.equal(appearance.body.querySelectorAll('.palette-orb').length, 12);
+  await chooseAppearance('[data-mode="dark"]');
   assert.equal(preferenceState.themeMode, 'dark');
+  for (const id of ['grove', 'ocean', 'amber', 'iris', 'graphite', 'paper']) {
+    await chooseAppearance('[data-preset="' + id + '"]');
+    assert.equal(document.documentElement.dataset.palette, id);
+    assert.equal(document.documentElement.dataset.theme, 'dark');
+    assert.equal(appearance.body.querySelector('[data-preset][aria-pressed="true"]').dataset.preset, id);
+  }
+  failToggle = true;
+  await chooseAppearance('[data-preset="iris"]');
+  assert.equal(paletteValue(), 'paper');
+  await chooseAppearance('[data-preset="iris"]');
+  await chooseAppearance('[data-mode="system"]');
+  assert.equal(paletteValue(), 'iris');
+  assert.match(host.querySelector('#setAppearance').parentNode.textContent, /鸢尾 · 跟随系统/);
+  const orb = (id, tone) => '[data-preset="' + id + '"] + .palette-pair [data-theme="' + tone + '"]';
+  await chooseAppearance(orb('ocean', 'dark'));
+  assert.equal(paletteValue(), 'iris:ocean');
+  assert.equal(preferenceState.themeMode, 'system');
+  assert.equal(appearance.body.querySelectorAll('.palette-choice[aria-pressed="true"]').length, 2);
+  await chooseAppearance('[data-mode="dark"]');
+  assert.equal(document.documentElement.dataset.palette, 'ocean');
+  failToggle = true;
+  await chooseAppearance(orb('amber', 'light'));
+  assert.equal(paletteValue(), 'iris:ocean');
+  await chooseAppearance(orb('grove', 'light'));
+  assert.equal(document.documentElement.dataset.palette, 'ocean');
+  await chooseAppearance('[data-mode="light"]');
+  assert.equal(document.documentElement.dataset.palette, 'grove');
+  await chooseAppearance('[data-preset="paper"]');
+  assert.equal(paletteValue(), 'paper');
+  appearance.close();
   await chooseById('paymentAiProvider', 'qwen');
   assert.equal(savedPaymentAi.at(-1).provider, 'qwen');
 

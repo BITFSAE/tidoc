@@ -385,7 +385,7 @@ def main() -> None:
         document_requests = SimpleQueue()
         install_document_handler(document_requests.put)
         window = webview.create_window(
-            "tidoc",
+            "Tidoc",
             url=web_app_url(index),
             js_api=api,
             width=1160,

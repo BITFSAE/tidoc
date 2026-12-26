@@ -224,7 +224,8 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
     assert.equal(updatedCards[2].querySelector('.entry-item-title')?.textContent, '碳纤维板材');
   });
 
-  it('已报销锁定卡片拦截修改类按钮并保留详情按钮可用', () => {
+  it('已报销锁定卡片拦截修改类按钮并保留详情按钮可用', t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const actions: EntryCardAction[] = [];
     let lockedCount = 0;
 
@@ -255,6 +256,8 @@ describe('EntryListView / EntryGroupSection / EntryCard 列表渲染与交互', 
       onJumpArchived: () => {},
     });
 
+    // Vue 在捕获后会跳过与监听器挂载同毫秒的冒泡事件。
+    t.mock.timers.tick(1);
     (host.querySelector('[data-card-action="paid"]') as HTMLButtonElement).click();
     assert.equal(lockedCount, 1);
     assert.deepEqual(actions, []);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import SelectField from '../select/SelectField.vue';
 import type { SelectOptionItem } from '../select/types';
 import { HubUI } from '../hub-ui';
@@ -9,7 +9,7 @@ import RailwayFiltersBar from '../railway/RailwayFiltersBar.vue';
 import { filterState, selectionState } from './state';
 import { VIEW_SORT_KEY, VIEW_SORT_DIR_KEY } from './common';
 import { filterOptionsState, invoiceCloudOcrVisible, persistViewPreference } from './startup';
-import { dateRangeOf, refreshEntries, SORT_DEFAULT_DIR, sortDirLabel } from './filters';
+import { dateRangeOf, refreshEntries, reviewFilterVisible, SORT_DEFAULT_DIR, sortDirLabel } from './filters';
 import { focusEntryCard, hasAnyFilter, toggleEntryGrouping, syncFilterControlStates, setQuickView } from './entries';
 import { clearAllFilters } from './events';
 
@@ -66,7 +66,14 @@ const isTagChipHidden = computed(() => (
   filterOptionsState.tags.length <= 1 && !filterState.tagFilter && filterState.groupBy !== 'tag'
 ));
 const currentSortDirLabel = computed(() => sortDirLabel(filterState.sortField, filterState.sortDir));
-const isHubConnected = computed(() => typeof HubUI !== 'undefined' && typeof HubUI.isConnected === 'function' && HubUI.isConnected());
+const showReviewFilter = computed(() => reviewFilterVisible());
+watch(showReviewFilter, visible => {
+  if (visible) return;
+  filterState.reviewFilter = '';
+  if (filterState.quickView === 'hub_needs_fix' || filterState.quickView === 'hub_updated') {
+    filterState.quickView = 'all';
+  }
+}, { flush: 'sync' });
 
 const titleOptions = computed<SelectOptionItem[]>(() => [
   { value: '', label: '全部' },
@@ -295,7 +302,7 @@ function stepPreset(event: KeyboardEvent) {
             @change="relist"
           />
         </div>
-        <div class="chip-select" :class="{ hidden: !isHubConnected, 'is-filtered': !!filterState.reviewFilter }" id="hubReviewChip">
+        <div class="chip-select" :class="{ hidden: !showReviewFilter, 'is-filtered': !!filterState.reviewFilter }" id="hubReviewChip">
           <span class="chip-label">审核</span>
           <SelectField
             id="filterHubReview"

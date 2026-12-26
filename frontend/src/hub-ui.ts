@@ -31,6 +31,7 @@ import {
 import {
   batchInfo,
   batchReviewAvailable,
+  reviewFilterAvailable,
   canSyncBatch,
   hubHandlers,
   isAdmin,
@@ -70,6 +71,7 @@ export const HubUI = {
   openBatchChanges,
   isAdmin,
   batchReviewAvailable,
+  reviewFilterAvailable,
   matchesCurrentHub,
   canQuickApprove,
   canQuickReturn,

@@ -47,11 +47,16 @@ async function until(condition, description) {
 }
 
 async function run() {
+  storage.set('tidoc.palette', 'amber:iris');
   for (const script of document.scripts) {
+    if (script.src) assert.equal(document.documentElement.dataset.palette, 'amber');
     assert.notEqual(script.type, 'module');
     window.eval(script.src ? fs.readFileSync(fileURLToPath(script.src), 'utf8') : script.text);
   }
   await until(() => ready && cards().length === 8, 'startup');
+  assert.equal(document.title, 'Tidoc');
+  assert.equal(document.documentElement.dataset.palette, 'grove');
+  assert.equal(storage.get('tidoc.palette'), 'grove');
   assert.equal(typeof window.handleSecondaryLaunch, 'function');
   assert.equal(window.State, undefined);
   // Exercise the compiled template and actual bridge together. The empty-state

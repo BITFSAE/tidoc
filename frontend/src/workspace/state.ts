@@ -76,6 +76,7 @@ export const batchState = shallowReactive({
 
 export const preferenceState = shallowReactive({
   density: 'comfortable',
+  palettes: { light: 'paper', dark: 'paper' },
   themeMode: document.documentElement.dataset.themeMode || 'system',
   paymentAiEnabled: false,   // 添加付款截图时自动识别
   paymentAiAvailable: false, // Key 已保存，可在「云识别」里手动识别

@@ -186,7 +186,11 @@ export function activeBatchObject(): TidocBatch | null {
 
 // 「未进批次」看板不是批次；聚焦本地批次但未共享时也没有可审核的条目。
 export function batchReviewAvailable(): boolean {
-  if (!isAdmin()) return false;
+  return isAdmin() && reviewFilterAvailable();
+}
+
+export function reviewFilterAvailable(): boolean {
+  if (!isConnected()) return false;
   if (typeof batchState === 'undefined') return false;
   if (String(batchState.batchFilter || '') === 'unbatched') return false;
   const batchId = activeBatchIdFromState();

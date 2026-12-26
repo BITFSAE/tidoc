@@ -4,9 +4,12 @@ import App from '@/App.vue';
 import { railwayBarState } from '@/railway/state';
 import { RailwayUI } from '@/railway-ui';
 import { filterOptionsState } from '@/workspace/startup';
-import { filterState } from '@/workspace/state';
+import { hubStore } from '@/hub/state';
+import { currentFilters } from '@/workspace/filters';
+import { batchState, filterState } from '@/workspace/state';
 import {
   flush,
+  makeBatch,
   makeEntry,
   mountComponent,
   resetBridge,
@@ -61,6 +64,39 @@ describe('FilterToolbar 筛选面板、关键字防抖与键盘切换', () => {
     resetWorkspaceState();
     railwayBarState.invoiceType = '';
     RailwayUI.clearConditions();
+  });
+
+  it('审核筛选随共享范围变化，切到本地批次清除审核条件并保留关键词', async t => {
+    const connected = hubStore.state.connected;
+    t.after(() => { hubStore.state.connected = connected; });
+    hubStore.state.connected = true;
+    batchState.batches = [makeBatch({ id: 'local' }), makeBatch({ id: 'shared' })];
+    hubStore.batchLinks.shared = { space_id: 'team' };
+    t.after(() => { delete hubStore.batchLinks.shared; });
+    mountComponent(App, {}, document.getElementById('app') as HTMLElement);
+    const visible = () => !document.querySelector('#hubReviewChip')!.classList.contains('hidden');
+    assert.ok(visible());
+    batchState.batchFilter = 'shared';
+    filterState.keyword = '材料';
+    filterState.reviewFilter = 'updated';
+    filterState.quickView = 'hub_updated';
+    assert.equal(currentFilters().hub_review_state, 'updated');
+    batchState.batchFilter = 'local';
+    await flush();
+    assert.equal(visible(), false);
+    assert.equal(currentFilters().hub_review_state, undefined);
+    assert.equal(filterState.reviewFilter, '');
+    assert.equal(filterState.quickView, 'all');
+    assert.equal(filterState.keyword, '材料');
+    batchState.batchFilter = 'unbatched';
+    await flush();
+    assert.equal(visible(), false);
+    batchState.batchFilter = 'shared';
+    await flush();
+    assert.ok(visible());
+    hubStore.state.connected = false;
+    await flush();
+    assert.equal(visible(), false);
   });
 
   it('高级筛选折叠面板与过滤状态徽标响应式更新', async () => {

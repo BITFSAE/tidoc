@@ -97,7 +97,7 @@
 .topbar-actions { margin-left: auto; }
 
 .workspace-tips { flex: 1 1 0; min-width: 0; container-type: inline-size; }
-.tip-controls { display: flex; align-items: center; gap: 2px; }
+.tip-controls { display: flex; width: fit-content; max-width: 100%; align-items: center; gap: 2px; }
 .workspace-tips button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   color: var(--ink-soft); border: 0; background: transparent; border-radius: 6px;
@@ -105,6 +105,25 @@
 }
 .workspace-tips button:hover { color: var(--primary); }
 .workspace-tips button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.tip-next { min-width: 0; }
+.tip-next svg, .tip-close { flex: none; }
+#workspaceTip { width: 22em; min-width: 0; text-align: left; }
+.tip-text { display: grid; }
+.tip-text > span, .tip-text::before {
+  grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tip-text[data-previous]::before {
+    content: attr(data-previous) / "";
+    opacity: 0;
+    animation: tipFadeOut var(--dur-press) var(--ease-out) both;
+  }
+  .tip-text[data-previous] > span {
+    animation: tipFadeIn var(--dur-fast) var(--ease-out) var(--dur-press) both;
+  }
+}
+@keyframes tipFadeOut { from { opacity: 1; } }
+@keyframes tipFadeIn { from { opacity: 0; } }
 .tip-close { width: 24px; height: 24px; }
 @container (max-width: 320px) { .tip-controls { display: none; } }
 

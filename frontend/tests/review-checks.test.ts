@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { reactive } from 'vue';
+import { nextTick, reactive } from 'vue';
 import App from '@/App.vue';
 import CheckLines from '@/entries/CheckLines.vue';
 import SelectionBar from '@/workspace/SelectionBar.vue';
 import TopBar from '@/workspace/TopBar.vue';
+import { MOD_KEY } from '@/workspace/common';
 import {
   entryState,
   filterState,
@@ -218,6 +219,91 @@ describe('CheckLines / ReviewNotices / SelectionBar 核对交互与响应式状�
     preferenceState.verificationAutoCaptcha = false;
     await flush();
     assert.equal((host.querySelector('#batchVerificationBtn') as HTMLElement).classList.contains('hidden'), true);
+  });
+
+  it('顶栏提示循环显示 23 条，复制、粘贴和全选使用系统快捷键', async () => {
+    localStorage.removeItem('tidoc.workspaceTips');
+    const { host } = mountComponent(TopBar);
+    const next = host.querySelector<HTMLButtonElement>('.tip-next')!;
+    const tips: string[] = [];
+    for (let i = 0; i < 23; i++) {
+      tips.push(next.textContent!);
+      next.click();
+      await flush();
+    }
+    assert.equal(new Set(tips).size, 23);
+    assert.equal(next.textContent, tips[0]);
+    for (const text of ['多张付款截图和实物图', '实际支付的金额', '筛选条件', `${MOD_KEY}C`, `${MOD_KEY}V`, '微信', `${MOD_KEY}A`, 'Esc', '取消批次筛选']) {
+      assert.ok(tips.some(tip => tip.includes(text)), text);
+    }
+    localStorage.removeItem('tidoc.workspaceTips');
+  });
+
+  it('顶栏每 10 秒换一条，悬停、键盘聚焦和收起时暂停，卸载后停止', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    localStorage.removeItem('tidoc.workspaceTips');
+    const { host, unmount } = mountComponent(TopBar);
+    const controls = host.querySelector('.tip-controls')!;
+    const next = host.querySelector<HTMLButtonElement>('.tip-next')!;
+    const advance = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await nextTick();
+    };
+    await advance(9999);
+    assert.match(next.textContent!, /一个条目，对应一张发票/);
+    await advance(1);
+    assert.match(next.textContent!, /同一订单/);
+    controls.dispatchEvent(new MouseEvent('mouseenter'));
+    await nextTick();
+    await advance(10000);
+    assert.match(next.textContent!, /同一订单/);
+    controls.dispatchEvent(new MouseEvent('mouseleave'));
+    next.focus();
+    await nextTick();
+    await advance(10000);
+    assert.match(next.textContent!, /同一订单/);
+    next.blur();
+    await nextTick();
+    await advance(9000);
+    next.click();
+    await nextTick();
+    await advance(9999);
+    assert.match(next.textContent!, /多张付款截图/);
+    await advance(1);
+    assert.match(next.textContent!, /实付有优惠/);
+    host.querySelector<HTMLButtonElement>('.tip-close')!.click();
+    await nextTick();
+    await advance(10000);
+    assert.equal(localStorage.getItem('tidoc.workspaceTips'), 'hidden');
+    next.click();
+    next.blur();
+    await nextTick();
+    unmount();
+    await advance(10000);
+    assert.equal(localStorage.getItem('tidoc.workspaceTips'), '3');
+    localStorage.removeItem('tidoc.workspaceTips');
+  });
+
+  it('系统开启减少动态效果时只手动换提示，关闭后恢复轮播', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    localStorage.removeItem('tidoc.workspaceTips');
+    const motion = Object.assign(new window.EventTarget(), { matches: true });
+    t.mock.method(window, 'matchMedia', () => motion);
+    const { host } = mountComponent(TopBar);
+    const next = host.querySelector<HTMLButtonElement>('.tip-next')!;
+    t.mock.timers.tick(10000);
+    await nextTick();
+    assert.match(next.textContent!, /一个条目，对应一张发票/);
+    next.click();
+    await nextTick();
+    assert.match(next.textContent!, /同一订单/);
+    motion.matches = false;
+    motion.dispatchEvent(new Event('change'));
+    await nextTick();
+    t.mock.timers.tick(10000);
+    await nextTick();
+    assert.match(next.textContent!, /多张付款截图/);
+    localStorage.removeItem('tidoc.workspaceTips');
   });
 
   it('顶栏提示可以切换、收起并从灯泡恢复', async () => {

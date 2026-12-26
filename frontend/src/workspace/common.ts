@@ -64,6 +64,32 @@ export const CHECK_CATEGORY_LABEL = Object.fromEntries(CHECK_CATEGORIES);
 export const USAGE_GUIDE_SEEN_KEY = 'tidoc.usageGuide.seen.v2';
 export const MULTI_CLAIMANT_KEY = 'tidoc.multiClaimantMode';
 export const DEFAULT_ENTRY_TITLE_KEY = 'tidoc.defaultEntryTitle';
+export const PALETTE_KEY = 'tidoc.palette';
+export const PALETTES = [
+  { id: 'paper', name: '原纸' },
+  { id: 'grove', name: '松林' },
+  { id: 'ocean', name: '海盐' },
+  { id: 'amber', name: '琥珀' },
+  { id: 'iris', name: '鸢尾' },
+  { id: 'graphite', name: '石墨' },
+] as const;
+
+export function paletteValue({ light, dark } = preferenceState.palettes) {
+  return light === dark ? light : light + ':' + dark;
+}
+
+export function applyPalette(value: string | null, persist = false) {
+  // 旧版的单个主题同时适用于两种模式。
+  const [light, dark = light] = (value || '').split(':');
+  const normalize = (id: string) => PALETTES.find(item => item.id === id)?.id ?? 'paper';
+  preferenceState.palettes = { light: normalize(light), dark: normalize(dark) };
+  const root = document.documentElement;
+  root.dataset.palette = preferenceState.palettes[root.dataset.theme === 'dark' ? 'dark' : 'light'];
+  if (persist) {
+    try { localStorage.setItem(PALETTE_KEY, paletteValue()); } catch { /* 本地缓存不可用 */ }
+  }
+}
+
 export const THEME_KEY = 'tidoc.themeMode';
 export const VERIFICATION_WATCH_DIR_KEY = 'tidoc.invoiceVerification.watchDirectory';
 export const AUTO_UPDATE_KEY = 'tidoc.update.autoCheck';
@@ -96,6 +122,7 @@ export function applyTheme(mode: string | null | undefined, { persist = false } 
   preferenceState.themeMode = nextMode;
   document.documentElement.dataset.themeMode = nextMode;
   document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.palette = preferenceState.palettes[resolved];
   document.documentElement.style.colorScheme = resolved;
   syncThemeToggle();
   if (persist) {
@@ -104,9 +131,13 @@ export function applyTheme(mode: string | null | undefined, { persist = false } 
 }
 
 export async function animateThemeChange(mode: string, trigger: Element | null, options: { persist?: boolean } = {}) {
+  return animateAppearance(() => applyTheme(mode, options), trigger);
+}
+
+export async function animateAppearance(apply: () => void, trigger: Element | null) {
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (reduceMotion || !document.body) {
-    applyTheme(mode, options);
+    apply();
     return;
   }
 
@@ -123,7 +154,7 @@ export async function animateThemeChange(mode: string, trigger: Element | null, 
     root.style.setProperty('--theme-origin-y', `${y}px`);
     root.style.setProperty('--theme-reveal-radius', `${Math.ceil(radius)}px`);
     try {
-      const transition = document.startViewTransition(() => applyTheme(mode, options));
+      const transition = document.startViewTransition(apply);
       await transition.updateCallbackDone;
       return;
     } catch (e) {}
@@ -131,7 +162,7 @@ export async function animateThemeChange(mode: string, trigger: Element | null, 
 
   root.classList.add('theme-transition');
   document.body.offsetWidth;
-  applyTheme(mode, options);
+  apply();
   window.setTimeout(() => root.classList.remove('theme-transition'), 280);
 }
 

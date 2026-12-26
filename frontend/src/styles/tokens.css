@@ -150,7 +150,7 @@
   --card-purple: #211c2b;
   --card-teal: #162425;
   --card-red: #2a1a1b;
-  --ink: #e6e6e6;
+  --ink: #dedede;
   --ink-soft: #a6a6a6;
   --ink-faint: #7b7b7b;
   --ink-on-color: #f8f8f8;
@@ -158,17 +158,17 @@
   --line-soft: #262626;
   --line-hover: #484848;
 
-  --primary: #59a6f8;
+  --primary: #7caee2;
   --primary-ink: #0b1928;
   --primary-soft: #172e45;
   --primary-hover: #222b35;
   --primary-line: #47739e;
   --primary-line-soft: #395979;
-  --primary-ring: rgba(89, 166, 248, .22);
-  --primary-ring-strong: rgba(89, 166, 248, .38);
-  --primary-tint: rgba(89, 166, 248, .13);
-  --primary-tint-strong: rgba(89, 166, 248, .20);
-  --card-selected-wash: rgba(89, 166, 248, .13);
+  --primary-ring: rgba(124, 174, 226, .22);
+  --primary-ring-strong: rgba(124, 174, 226, .38);
+  --primary-tint: rgba(124, 174, 226, .13);
+  --primary-tint-strong: rgba(124, 174, 226, .20);
+  --card-selected-wash: rgba(124, 174, 226, .13);
   --primary-shadow: rgba(14, 36, 60, .55);
   --selection-hover: rgba(255, 255, 255, .08);
   --selection-divider: #3b5268;
@@ -177,9 +177,9 @@
   --univ-soft: #19334d;
   --univ-ink: #afd6fd;
   --univ-line: rgba(106, 178, 251, .28);
-  --found: #5bcaa0;
-  --found-soft: #173a31;
-  --found-ink: #9ae4c5;
+  --found: #82bda6;
+  --found-soft: #233932;
+  --found-ink: #a3cebd;
   --found-line: rgba(91, 202, 160, .26);
   --purple: #c0a2f0;
   --purple-soft: #2d2145;
@@ -188,16 +188,16 @@
   --teal-soft: #163a38;
   --teal-line: rgba(98, 207, 201, .26);
 
-  --warn: #efb35e;
-  --warn-soft: #3b2c19;
-  --warn-line: #6c512a;
+  --warn: #d9b074;
+  --warn-soft: #372e23;
+  --warn-line: #5e4c34;
   --blocked: #ff8581;
   --blocked-soft: #452426;
   --blocked-line: #75403e;
-  --pass: #62cf8b;
-  --pass-soft: #1a2a22;
-  --pass-line: #2c463a;
-  --modified: #f0a35a;
+  --pass: #89bd9a;
+  --pass-soft: #202d28;
+  --pass-line: #34483e;
+  --modified: #dfa573;
   --modified-soft: #3c2b1d;
   --modified-line: #6e4f32;
 
@@ -206,9 +206,9 @@
   --canvas-grid: rgba(255, 255, 255, .012);
   --modal-scrim: rgba(0, 0, 0, .66);
   --neutral-chip: #282828;
-  --person-bg: #19362d;
-  --person-ink: #80d8b4;
-  --person-line: rgba(128, 216, 180, .24);
+  --person-bg: #22352f;
+  --person-ink: #93c5af;
+  --person-line: rgba(147, 197, 175, .24);
   --draft-bg: #282828;
   --draft-ink: #aaaaaa;
   --ocr: #89c7e6;
@@ -225,7 +225,7 @@
   --toast-ok: #236340;
   --toast-error: #9c3836;
   --toast-ink: #f8f8f8;
-  --toast-dot: #59a6f8;
+  --toast-dot: #7caee2;
 
   --tooltip-bg: #2c2c2c;
   --tooltip-ink: #f0f0f0;

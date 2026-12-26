@@ -24,12 +24,9 @@ import {
   DOC_GUIDE_URL,
   DOCS_SITE_URL,
   MULTI_CLAIMANT_KEY,
-  THEME_KEY,
+  PALETTES,
   AUTO_UPDATE_KEY,
   SHOW_CREATED_AT_KEY,
-  normalizeThemeMode,
-  applyTheme,
-  animateThemeChange,
   OCR_CONSOLE_URL,
   fmtBytes,
   I,
@@ -43,7 +40,8 @@ import {
 } from '../workspace/startup';
 import { refreshEntries } from '../workspace/filters';
 import { renderEntries } from '../workspace/entries';
-import { confirmDialog } from '../workspace/modal';
+import AppearanceDialog from './AppearanceDialog.vue';
+import { confirmDialog, modal, mkBtn } from '../workspace/modal';
 import type { SettingsDialogState } from './types';
 
 const props = defineProps<{
@@ -55,18 +53,10 @@ const props = defineProps<{
   onOpenShortcuts: () => void;
 }>();
 
-const THEME_OPTIONS: readonly SelectOptionItem[] = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-];
-
 const DENSITY_OPTIONS: readonly SelectOptionItem[] = [
   { value: 'comfortable', label: '标准' },
   { value: 'compact', label: '精简' },
 ];
-
-const themeSelectRef = ref<InstanceType<typeof SelectField> | null>(null);
 
 const defaultTitleOptions = computed<SelectOptionItem[]>(() => [
   { value: '', label: '全部' },
@@ -90,7 +80,6 @@ const devOptionsOpen = ref(readDevOptionsOpen());
 
 
 const multiClaimantBusy = ref(false);
-const themeBusy = ref(false);
 const showCreatedAtBusy = ref(false);
 const watchPickBusy = ref(false);
 const watchClearBusy = ref(false);
@@ -196,26 +185,19 @@ function onChangeDefaultDensity(value: string): void {
   toast('已保存', 'ok');
 }
 
-async function onChangeThemeMode(value: string): Promise<void> {
-  const nextMode = normalizeThemeMode(value);
-  if (nextMode === preferenceState.themeMode) {
-    props.state.themeMode = nextMode;
-    return;
-  }
-  const previousMode = preferenceState.themeMode;
-  themeBusy.value = true;
-  await animateThemeChange(nextMode, themeSelectRef.value?.trigger ?? null, { persist: true });
-  try {
-    await Api.setAppPreference(THEME_KEY, nextMode);
-    props.state.themeMode = nextMode;
-    toast('外观主题已保存', 'ok');
-  } catch (e) {
-    applyTheme(previousMode, { persist: true });
-    props.state.themeMode = previousMode;
-    toast((e as Error).message, 'err');
-  } finally {
-    themeBusy.value = false;
-  }
+const paletteName = computed(() => {
+  const { light, dark } = preferenceState.palettes;
+  const name = (id: string) => PALETTES.find(item => item.id === id)?.name ?? '原纸';
+  return light === dark ? name(light) : `浅色 · ${name(light)} / 深色 · ${name(dark)}`;
+});
+
+function openAppearance() {
+  const dialog = modal({
+    title: '外观',
+    key: 'appearance',
+    bodyComponent: AppearanceDialog,
+    footer: [mkBtn('完成', 'primary', () => dialog.close())],
+  });
 }
 
 async function runSwitchToggle(
@@ -555,19 +537,10 @@ async function onCleanupBackups(): Promise<void> {
       </div>
       <div class="settings-row">
         <div class="settings-row-copy">
-          <b>外观主题</b>
-          <span>跟随系统时会随电脑的浅色、深色外观切换</span>
+          <b>外观</b>
+          <span>{{ paletteName }} · {{ preferenceState.themeMode === 'system' ? '跟随系统' : preferenceState.themeMode === 'dark' ? '深色' : '浅色' }}</span>
         </div>
-        <SelectField
-          id="setThemeMode"
-          ref="themeSelectRef"
-          v-model="state.themeMode"
-          class="settings-select"
-          :options="THEME_OPTIONS"
-          :disabled="themeBusy"
-          aria-label="外观主题"
-          @change="onChangeThemeMode"
-        />
+        <button type="button" class="btn small" id="setAppearance" @click="openAppearance">选择主题</button>
       </div>
       <div class="settings-row">
         <div class="settings-row-copy">

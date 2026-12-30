@@ -11,6 +11,46 @@ CDN 缓存规则：
 - `/tidoc/manifest.json` 和 `/tidoc/manifest-beta.json` 不缓存
 - `zip` / `exe` / `dmg` 缓存 30 天
 
+## 本地下载统计
+
+维护者可在仓库根目录生成离线 HTML 看板。桌面客户端不参与统计。默认输出到 `~/.tidoc-cdn/index.html`，用浏览器打开即可。每次运行重新汇总所选日志。
+
+```bash
+# 从腾讯云 CDN 控制台的「日志服务」下载 img.bitfsae.com 日志后，指定存放目录
+python scripts/cdn_dashboard.py ~/Downloads/tidoc-logs
+
+# 或用已配置只读权限的腾讯云 CLI 拉取最近 7 天的境内、境外日志
+python scripts/cdn_dashboard.py --fetch 7
+
+# 使用模拟数据预览，单独写入 ~/.tidoc-cdn/demo.html
+python scripts/cdn_dashboard.py --demo
+```
+
+本地导入支持 .gz、.log、.txt，目录会递归读取。请将同一日志包只保留一份。只有 `--fetch` 联网，需要安装并配置 `tccli`，允许调用 `cdn:DescribeCdnDomainLogs`。可指定 1 至 30 天，重复拉取会替换同名包。拉取后汇总 `~/.tidoc-cdn/logs/` 下的全部历史日志，不带参数可离线重新生成。日志包含整个域名的访问路径和 IP，请限制访问并按需清理。HTML 只包含汇总数据。
+
+按日、周或月切换趋势，点击柱形查看对应时段。文件下载按同一 IP、同一文件的 200 和 206 响应估算，相邻间隔不超过 30 分钟则合并。各时段独立去重。共享网络、重试和未完成的下载都会影响估算。检查更新统计清单 GET 请求，不能据此确定实际人数或安装结果。统计不含 GitHub Releases。[腾讯云 CDN 日志](https://cloud.tencent.com/document/product/228/6316)默认保留 30 天，最近一天的日志可能仍在追加。
+
+### 手动从 GitHub Actions 获取看板
+
+在仓库根目录运行以下命令。需要 GitHub CLI、OpenSSL 和运行工作流的权限。首次使用时在本机生成密钥，已有密钥时跳过生成步骤。只将公开证书传给工作流，私钥仅保存在本机。
+
+```bash
+mkdir -p ~/.tidoc-cdn/ci
+chmod 700 ~/.tidoc-cdn/ci
+cd ~/.tidoc-cdn/ci
+if [ ! -e key.pem ]; then
+  openssl req -x509 -newkey rsa:3072 -nodes -subj /CN=tidoc-dashboard -keyout key.pem -out cert.pem -days 365
+fi
+gh workflow run cdn-dashboard.yml -R BITFSAE/tidoc --ref main -f days=1 -f certificate="$(openssl base64 -A -in cert.pem)"
+```
+
+工作流只在 main 手动运行，使用仓库已有的腾讯云密钥。运行成功后，将下方的 RUN_ID 替换为该次运行编号，在同一目录下载并解密。公开仓库的加密产物保留一天，运行结束后清理日志和明文。每次看板仅包含该次拉取的日志。
+
+```bash
+gh run download RUN_ID -R BITFSAE/tidoc -n cdn-dashboard -D RUN_ID
+openssl cms -decrypt -binary -inform DER -in RUN_ID/dashboard.cms -inkey key.pem -out index.html
+```
+
 ## 铁路电子客票
 
 核心从原版铁路 PDF 内嵌的 XBRL XML 或独立 XML 读取客票，全部在本机处理。铁路类型和结构化字段保存在现有 `recognition_data` 中，没有新增依赖或数据库迁移。已有文件不自动改写，用户在条目或批量栏点「重新识别」后生效，人工修改和报账归属保留。

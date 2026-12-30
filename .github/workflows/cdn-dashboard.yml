@@ -1,0 +1,59 @@
+name: CDN dashboard
+on:
+  workflow_dispatch:
+    inputs:
+      certificate:
+        description: Base64-encoded PEM public certificate for the local dashboard
+        type: string
+        required: true
+      days:
+        description: Days to fetch (1–30)
+        type: string
+        default: '1'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare encryption and Tencent Cloud CLI
+        env:
+          CERTIFICATE: ${{ inputs.certificate }}
+        run: |
+          printf '%s' "$CERTIFICATE" | base64 -d > "$RUNNER_TEMP/cert.pem"
+          openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout
+          python -m pip install -q tccli==3.1.232.1
+      - name: Fetch CDN logs and aggregate locally
+        env:
+          TENCENTCLOUD_SECRET_ID: ${{ secrets.TENCENT_SECRET_ID }}
+          TENCENTCLOUD_SECRET_KEY: ${{ secrets.TENCENT_SECRET_KEY }}
+          TENCENTCLOUD_REGION: ap-beijing
+          DAYS: ${{ inputs.days }}
+        run: |
+          if ! python scripts/cdn_dashboard.py --fetch "$DAYS" -o "$RUNNER_TEMP/report.html" > "$RUNNER_TEMP/report.log" 2>&1; then
+            grep -Eo 'AuthFailure(\.[A-Za-z]+)?|UnauthorizedOperation(\.[A-Za-z]+)?|InvalidParameter(Value)?(\.[A-Za-z]+)?|ResourceNotFound|HTTP Error [0-9]+|未找到匹配的 GET 请求|Expecting value|No such file or directory|timed out' "$RUNNER_TEMP/report.log" | sort -u || true
+            exit 1
+          fi
+      - name: Encrypt aggregate report
+        run: |
+          openssl cms -encrypt -binary -aes256 -in "$RUNNER_TEMP/report.html" -outform DER -out dashboard.cms "$RUNNER_TEMP/cert.pem"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cdn-dashboard
+          path: dashboard.cms
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove logs and plaintext
+        if: always()
+        run: rm -rf "$HOME/.tidoc-cdn/logs" "$RUNNER_TEMP/report.html" "$RUNNER_TEMP/report.log"

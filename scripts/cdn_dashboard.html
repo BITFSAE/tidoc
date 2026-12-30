@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Tidoc · 下载与更新</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;padding:32px 5%;max-width:1280px;background:#f5f8fb;color:#142b44;font:14px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #ccd8e2;padding-bottom:18px}
+strong{font-size:20px;letter-spacing:-.5px}
+small,footer,summary{color:#526881;font-size:13px}
+h1{font-size:29px;margin:24px 0 0}h2{font-size:17px;margin:0}
+mark{background:#ffedbe;padding:4px 10px;border-radius:4px}
+nav{gap:3px;background:#e3ebf3;padding:4px;border-radius:8px}
+button,select{border:0;border-radius:5px;color:inherit;font:inherit;background:transparent;padding:5px 16px;cursor:pointer}
+select,button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #142b4420}
+section{background:white;margin:20px 0;padding:22px;border-radius:12px}
+#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:16px;margin:22px 0}
+b{display:block;font-size:26px;line-height:1.4}
+#chart{display:flex;align-items:end;gap:5px;overflow:auto;padding-top:12px;background:repeating-linear-gradient(to top,transparent 0 44px,#e7edf2 44px 45px);background-position:0 -26px}
+#chart button{flex:1;min-width:28px;padding:0;box-shadow:none;border-radius:0}
+#chart button:hover,#chart button[aria-pressed=true]{background:#eaf1fa}
+span.bar{display:block;width:65%;max-width:58px;margin:auto}
+.install{background:#2367cf}.update{background:#0b9386}
+#chart small{display:block;height:26px;font-size:11px;white-space:nowrap}
+#chart em{font:12px system-ui}
+.grid{display:grid;grid-template-columns:1fr 2fr;gap:20px}
+.grid section{margin:0;min-width:0;max-height:420px;overflow:auto}
+table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap}
+td,th{padding:9px 8px;border-bottom:1px solid #e7edf2}
+th{position:sticky;top:0;background:white;color:#526881;font-weight:500}td:last-child,th:last-child{text-align:right}
+i{display:inline-block;width:10px;height:10px;margin:0 5px 0 14px;border-radius:2px}
+meter{width:100%;height:14px;accent-color:#2367cf}
+footer{padding:20px 0}summary{cursor:pointer}
+@media(max-width:720px){.grid{grid-template-columns:1fr}section{padding:14px}body{padding:16px}b{font-size:22px}}
+</style>
+<header><strong>Tidoc　<small>img.bitfsae.com / tidoc</small></strong><div id="source"></div></header>
+<div class="row"><div><h1>下载与更新</h1><small id="range"></small></div><nav aria-label="趋势粒度"></nav></div>
+<section>
+<div class="row"><h2>下载趋势</h2><div><i class="install"></i>安装包<i class="update"></i>核心更新</div></div>
+<div id="chart"></div>
+</section>
+<div class="row"><h2 id="period"></h2><select aria-label="查看统计时段"></select></div>
+<div id="metrics"></div>
+<div class="grid">
+<section><h2>安装包平台分布</h2><div id="platforms"></div></section>
+<section><h2>文件下载排行</h2>
+<table><thead><tr><th>类型</th><th>版本</th><th>平台</th><th>次数</th></tr></thead><tbody></tbody></table></section>
+</div>
+<footer><div id="quality"></div>
+<details><summary>统计口径与限制</summary>
+仅统计导入日志中可识别的 Tidoc GET 请求。柱顶为安装包与核心更新包合计。点击柱形查看该时段，周一为每周起点。仅展示有记录的时段，缺失日志不补零。<br>
+下载按 HTTP 200 / 206 估算。同一 IP 对同一文件相邻请求间隔不超过 30 分钟时合并。各时段独立去重，合计可能不同。安装包也可能用于更新。IP 数无法代表实际人数、安装量或更新成功数。<br>
+检查更新包含正式版和测试版清单请求。失败率为文件请求中 4xx 和 5xx 的占比。流量包含清单、分段、重试和响应头，与计费流量有差异。</details></footer>
+<script>
+const [data,demo,stats]=__DATA__;
+const $=selector=>document.querySelector(selector);
+const dates=Object.keys(data.日), select=$('select');
+$('#source').innerHTML=demo?'<mark>模拟数据</mark>':'本地日志汇总';
+$('#range').textContent=dates[0]+' 至 '+dates.at(-1)+'　有记录的日期共 '+dates.length+' 天';
+$('#quality').textContent='无法解析 '+(stats.skipped||0)+' 行，未识别路径 '+(stats.unknown||0)+' 条';
+const names={windows:'Windows',macos:'macOS',linux:'Linux','linux-appimage':'Linux AppImage'};
+let unit='日';
+function detail(){
+  const key=select.value, d=key?data[unit][key]:data.全部;
+  $('#period').textContent=key?label(key):'全部记录';
+  document.querySelectorAll('#chart button').forEach(btn=>btn.setAttribute('aria-pressed',btn.dataset.date===key));
+  const metrics={'安装包':d.安装包,'安装包 IP':d.ips,'核心更新':d.核心更新,'可选组件':(d.OCR||0)+(d.打印导出||0),
+    '检查更新':d.检查更新,'检查更新 IP':d.active,'文件请求失败率':d.requests?((d.errors||0)*100/d.requests).toFixed(2)+'%':'—',
+    '流量':d.bytes>=1073741824?(d.bytes/1073741824).toFixed(2)+' GB':d.bytes>=1048576?(d.bytes/1048576).toFixed(1)+' MB':(d.bytes/1024).toFixed(1)+' KB'};
+  $('#metrics').innerHTML=Object.entries(metrics).map(([k,v])=>`<div><small>${k}</small><b>${(v||0).toLocaleString()}</b></div>`).join('');
+  const platforms={};
+  $('tbody').innerHTML=d.ranking.map(([kind,p,v,n])=>{
+    if(kind==='安装包') platforms[p]=(platforms[p]||0)+n;
+    return `<tr><td>${kind}</td><td>${v}</td><td>${names[p]}</td><td>${n}</td></tr>`;
+  }).join('')||'<tr><td colspan="4">该时段没有下载记录</td></tr>';
+  $('#platforms').innerHTML=Object.entries(platforms).sort((a,b)=>b[1]-a[1]).map(([p,n])=>
+    `<p class="row">${names[p]}<span>${n} 次 · ${Math.round(100*n/d.安装包)}%</span><meter value="${n}" max="${d.安装包}"></meter></p>`).join('')||'该时段没有安装包下载';
+}
+function label(k){return unit==='月'?k.slice(0,7):k+(unit==='周'?' 当周':'')}
+function draw(next){
+  unit=next;
+  document.querySelectorAll('nav button').forEach(b=>b.setAttribute('aria-pressed',b.textContent==='按'+unit));
+  select.replaceChildren(new Option('全部记录',''));
+  const rows=Object.entries(data[unit]).map(([k,d])=>[k,d.安装包||0,d.核心更新||0]);
+  const peak=Math.max(1,...rows.map(([,a,b])=>a+b));
+  $('#chart').replaceChildren();
+  for(const [k,a,b] of rows){
+    select.add(new Option(label(k),k));
+    const btn=document.createElement('button');
+    btn.dataset.date=k;
+    btn.title=label(k)+'　安装包 '+a+'　核心更新 '+b;
+    btn.setAttribute('aria-label',btn.title);
+    btn.innerHTML=`<em>${a+b}</em><span class="bar update" style="height:${180*b/peak}px"></span><span class="bar install" style="height:${180*a/peak}px"></span><small>${unit==='月'?k.slice(0,7):k.slice(5)}</small>`;
+    btn.style.minWidth=unit==='月'?'54px':'34px';
+    btn.onclick=()=>{select.value=select.value===k?'':k;detail()};
+    $('#chart').append(btn);
+  }
+  $('#chart').scrollLeft=$('#chart').scrollWidth;
+  detail();
+}
+for(const u of '日周月'){
+  const btn=document.createElement('button');
+  btn.textContent='按'+u;
+  btn.onclick=()=>draw(u);
+  $('nav').append(btn);
+}
+select.onchange=detail;
+draw('日');
+</script>
+</html>
